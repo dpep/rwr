@@ -5530,7 +5530,7 @@ fn python_find_reports_matches_and_what_it_does_not_compute() {
         .iter()
         .filter_map(|n| n["what"].as_str())
         .collect();
-    assert_eq!(not_computed, ["residue", "suppressions"]);
+    assert_eq!(not_computed, ["residue"]);
     // A Python-only repo says nothing about Ruby.
     assert_eq!(doc["not_searched"], serde_json::json!([]));
 
@@ -5541,6 +5541,44 @@ fn python_find_reports_matches_and_what_it_does_not_compute() {
         stderr(&text)
     );
     assert!(!stderr(&text).contains("Ruby"), "{}", stderr(&text));
+}
+
+/// A directive means the same in Python as in Ruby under `find`: a bare
+/// pattern has no rule id to name, so neither language's directives suppress,
+/// go stale or report unknown -- and every match is still listed (D72).
+#[test]
+fn python_find_treats_directives_as_ruby_find_does() {
+    let dir = files(&[
+        (
+            "a.rb",
+            "# rwr:ignore style/no-sleep\nsleep(1)\nsleep(2) # rwr:ignore\n",
+        ),
+        (
+            "a.py",
+            "# rwr:ignore style/no-sleep\nsleep(1)\nsleep(2)  # rwr:ignore\n",
+        ),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "sleep($X)", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let langs: Vec<&str> = doc["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .filter_map(|m| m["lang"].as_str())
+        .collect();
+    assert_eq!(langs, ["python", "python", "ruby", "ruby"], "{doc}");
+    for field in [
+        "suppressed",
+        "stale_suppressions",
+        "unknown_suppressions",
+        "malformed_directives",
+    ] {
+        assert_eq!(doc[field], serde_json::json!([]), "{field}: {doc}");
+    }
+    let text = rwr(&["find", "sleep($X)", path]);
+    assert!(!stderr(&text).contains("rwr:ignore"), "{}", stderr(&text));
 }
 
 /// Runs, repeated metavariables and nesting, through the binary.

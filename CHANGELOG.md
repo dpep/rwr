@@ -7,9 +7,16 @@ parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders,
 a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments
 included. A pattern valid in only one language searches that one and
 reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
-built for Python yet: `check`, `rewrite`, residue and `# rwr:ignore` directives. Python reports
+built for Python yet: `check`, `rewrite` and residue. Python reports
 say so in `not_computed` rather than leaving them out. Statement patterns are refused. See
 [Getting started](docs/getting-started.md#python-experimental).
+
+**`# rwr:ignore` reads the same in Python as in Ruby.** Same marker, rule ids and reasons; a
+directive covers the widest statement starting on its line. Above a decorated `def` or `class`, or
+on its header line, it covers the whole definition, decorators included. Trailing an `if x:` header
+it covers the block; an `else:`/`elif` line starts no statement and covers nothing. A marker inside
+a string is never a directive. `find` honours none in either language, since a bare pattern has no
+rule id. See [Suppressing findings](docs/suppressing.md#in-python).
 
 **JSON consumers: the report schema is 7.** Every `find` row carries `lang`, and the `find`
 document adds `languages`, `not_searched` and `not_computed`. A repo with no Python files gets the

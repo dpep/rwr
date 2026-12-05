@@ -1275,16 +1275,13 @@ struct NotComputed {
 }
 
 /// What Python `find` does not compute yet, said rather than left absent.
-const PYTHON_NOT_COMPUTED: [NotComputed; 2] = [
-    NotComputed {
-        lang: "python",
-        what: "residue",
-    },
-    NotComputed {
-        lang: "python",
-        what: "suppressions",
-    },
-];
+///
+/// Suppressions are not among them: a bare pattern has no rule id for a
+/// directive to name, so `find` reads none in either language (D72).
+const PYTHON_NOT_COMPUTED: [NotComputed; 1] = [NotComputed {
+    lang: "python",
+    what: "residue",
+}];
 
 fn report_not_searched(not_searched: &[NotSearched]) {
     for n in not_searched {
@@ -1518,8 +1515,8 @@ fn cmd_find(
             report_not_searched(&not_searched);
             if python_searched {
                 eprintln!(
-                    "rwr: Python support is experimental -- residue and `rwr:ignore` directives \
-                     are not computed for Python files"
+                    "rwr: Python support is experimental -- residue is not computed for Python \
+                     files"
                 );
             }
         }

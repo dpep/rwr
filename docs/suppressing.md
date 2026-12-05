@@ -91,6 +91,34 @@ rule is probably mis-scoped — narrow it instead.
 `rewrite` honours directives exactly as `check` does, because `check` is its
 preview.
 
+### In Python
+
+A directive in a `.py` file is written and read exactly as in Ruby: same
+marker, same rule ids, same reasons after `--`, same narrowest-wins rule.
+Python's own shapes map onto Ruby's:
+
+```python
+# rwr:ignore style/no-sleep
+@retry(times=3)          # covered -- above the decorators means the definition
+def wait_for_worker():
+    sleep(0.1)           # covered
+
+if flaky:  # rwr:ignore style/no-sleep -- trailing a header covers the block
+    sleep(0.1)           # covered
+else:  # rwr:ignore style/no-sleep
+    sleep(0.2)           # NOT covered -- an else/elif line starts no statement
+```
+
+A directive on the `def`/`class` line of a decorated definition, or directly
+above it below the decorators, also covers the whole definition — the same
+reach Ruby gives `memoize def m # rwr:ignore ...`. Between two decorators it
+covers nothing and is reported stale. A marker inside a string is never a
+directive: rwr reads comments from the Python tokenizer, not the text.
+
+`find` takes a bare pattern, which has no rule id for a directive to name, so it
+reads no directives in either language. Python `check` and `rewrite` are not
+built yet.
+
 ## A rename cannot be accepted in part
 
 A rename is **one edit** spread over a definition and every call site. Accept

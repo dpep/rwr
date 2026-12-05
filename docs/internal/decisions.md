@@ -4186,3 +4186,48 @@ it.
 *Reverses if:* patterns need "positional arguments only, and no keywords", which a lone run can no
 longer say. Then that needs a spelling of its own, because Ruby parity for `f(*_)` stays. Or if a
 mixed repository's `not_searched` turns out to be noise rather than signal.
+
+## DNEXT - Python directives: Ruby's rule, one implementation, Python's shapes mapped onto it
+
+**Decided.** Amends D133's `not_computed`. `# rwr:ignore` in a Python file means exactly what it
+means in Ruby (D72). An agent that learned it on one language gets the same coverage on the other,
+because the part that decides coverage exists once.
+
+**One attachment, two inputs.** `suppress::attach` owns everything about a directive except two
+language facts: where the comments are, and which spans are statements. Ruby passes Prism's
+comments and the children of each `StatementsNode`. Python passes ruff's `Comment` tokens and every
+statement at every depth. Both offer their statements to `suppress::Units`, which keeps the widest
+one starting on each line. So the blank-line stop, comment skipping, rule-name parsing, malformed
+reporting and narrowest-wins resolution cannot drift between languages. Comments come from the
+tokenizer, so a marker inside a string, including a triple-quoted one or an f-string, is never a
+directive.
+
+**Python's shapes, each mapped to its nearest Ruby analogue.** Pinned in a table that runs every
+shape in both languages and asserts the same answer (`python::directives::tests::scope_units_match_ruby`):
+
+| Shape | Covers | Ruby analogue |
+|---|---|---|
+| above a decorated `def`/`class` | the definition, decorators included | above `memoize def m` |
+| on the `def`/`class` line of a decorated one, or directly above it below the decorators | the same definition | `memoize def m # rwr:ignore` covers the whole call |
+| between two decorators | nothing, so it reports stale | a line inside a statement starts nothing |
+| trailing an `if x:` / `while x:` / `def` header | the whole compound statement | trailing `if x` / `while x` / `def m` |
+| trailing `else:` / `elif y:` | nothing | `else` / `elsif` start no statement in Prism either |
+| above the first statement or a module docstring | that statement only | architecture §5's whole-file trap |
+
+The decorated header is the one place Python offers an extra unit. ruff starts a decorated
+definition at its first decorator, so under the bare rule the `def` line would start nothing, and
+`def m():  # rwr:ignore x` (the most natural spelling in Python) would cover nothing at all. The
+header names one definition unambiguously, so offering it is not a guess. In Ruby, the decorator
+and the `def` share a line, and there the directive already covers both.
+
+**No file-level form.** Ruby has none, deliberately (D72's "no block form"), so Python has none.
+
+**`find` reads no directives in either language.** A bare pattern has no rule id for a directive to
+name (D72), and Python cannot take a designator (D133). So the Python `find` audit is empty for the
+same reason Ruby's is. `not_computed` lists only `residue`. Listing `suppressions` there implied
+that Python lacked something a Ruby `find` has, and it lacks nothing. Directives take effect when
+Python `check`/`rewrite` call `python::directives::directives`.
+
+*Reverses if:* Python users routinely put directives between decorators, or on `elif`/`else` lines,
+and expect them to cover something. That would argue for a wider Python unit, but only together
+with the same change to Ruby's `elsif`/`else`, never for Python alone.

@@ -210,7 +210,9 @@ real, *silent* bug:
   line swallowed a whole file, because above the first statement the widest node
   is the program itself (comments are not in the tree). When attaching anything
   to "the thing on this line", the tree offers several wrong answers that work in
-  every test not sitting at a boundary.
+  every test not sitting at a boundary. Each language only offers statements to
+  `suppress::Units`; the widest-wins rule and attachment live once in
+  `suppress::attach`, and `python::directives`'s table pins Ruby parity.
 - **Flag grammar.** `--diff [REV]` with an optional value consumed a following
   path as its revision. The convention now: no optional-value flags.
 

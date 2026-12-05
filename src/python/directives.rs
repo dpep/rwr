@@ -136,6 +136,12 @@ mod tests {
                 true,
             ),
             (
+                "trailing a loop header covers the loop",
+                "while x # rwr:ignore a/b\n  sleep 1\nend\n",
+                "while x:  # rwr:ignore a/b\n    sleep(1)\n",
+                true,
+            ),
+            (
                 "an else header starts no statement",
                 "if x\n  nil\nelse # rwr:ignore a/b\n  sleep 1\nend\n",
                 "if x:\n    pass\nelse:  # rwr:ignore a/b\n    sleep(1)\n",
