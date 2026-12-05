@@ -1764,7 +1764,7 @@ fn structured_output_names_its_own_shape() {
         // the accounting `check` had and added `unreadable` and
         // `unknown_suppressions` to both; 7 made `find` multi-language, with
         // `lang` on every row.
-        assert_eq!(doc["schema"], 7, "{text}");
+        assert_eq!(doc["schema"], 8, "{text}");
         assert_eq!(doc["rwr_version"], env!("CARGO_PKG_VERSION"), "{text}");
     }
 }
@@ -5785,4 +5785,242 @@ fn diff_scoping_applies_to_python() {
         .filter_map(|m| m["line"].as_u64())
         .collect();
     assert_eq!(lines, [2], "only the added line");
+}
+
+// ------------------------------------------------------- Python check/rewrite
+
+fn read(dir: &tempfile::TempDir, name: &str) -> String {
+    std::fs::read_to_string(dir.path().join(name)).expect("readable")
+}
+
+fn arg(dir: &tempfile::TempDir, name: &str) -> String {
+    dir.path().join(name).to_str().expect("utf-8").to_string()
+}
+
+const HAS_KEY: &str = "lang: python\nid: py/has-key\nmatch: $D.has_key($K)\nrewrite: $K in $D\n";
+
+/// A `lang: python` rule file rewrites Python files, and the report is the
+/// one `check` always gave, with the languages it ran.
+#[test]
+fn a_python_rule_file_rewrites_with_a_full_report() {
+    let dir = files(&[
+        ("rule.yml", HAS_KEY),
+        (
+            "app/widget.py",
+            "if d.has_key(k):\n    pass\nx = e.has_key(1)\n",
+        ),
+        ("app/widget.rb", "d.has_key(k)\n"),
+    ]);
+    let (rule, app) = (arg(&dir, "rule.yml"), arg(&dir, "app"));
+    let check = rwr(&["check", &rule, &app, "-j"]);
+    assert_eq!(check.status.code(), Some(1), "{}", stderr(&check));
+    let out = rwr(&["rewrite", &rule, &app, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["schema"], 8);
+    assert_eq!(doc["languages"], serde_json::json!(["python"]));
+    assert_eq!(doc["not_computed"], serde_json::json!([]));
+    let changed = doc["changed"].as_array().expect("changed");
+    assert_eq!(changed.len(), 1, "{doc}");
+    assert_eq!(changed[0]["sites"], 2);
+    assert_eq!(changed[0]["rules"][0]["rule"], "py/has-key");
+    assert_eq!(changed[0]["at"][1]["replacement"], "x = 1 in e");
+    assert_eq!(
+        read(&dir, "app/widget.py"),
+        "if k in d:\n    pass\nx = 1 in e\n"
+    );
+    // A Python rule never touches Ruby.
+    assert_eq!(read(&dir, "app/widget.rb"), "d.has_key(k)\n");
+}
+
+/// An inline pattern runs on each language it is valid in, and names the
+/// files of a language it is not valid in.
+#[test]
+fn an_inline_rewrite_infers_the_language_per_file() {
+    let dir = files(&[
+        ("a.py", "w = q.filter(a, b=1).first()\n"),
+        ("a.rb", "w = q.filter(a).first()\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&[
+        "rewrite",
+        "$X.filter(*$A).first()",
+        "-r",
+        "$X.filter(*$A)[:1]",
+        path,
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(read(&dir, "a.py"), "w = q.filter(a, b=1)[:1]\n");
+    assert_eq!(read(&dir, "a.rb"), "w = q.filter(a).first()\n");
+    assert_eq!(doc["languages"], serde_json::json!(["python"]));
+    assert_eq!(doc["not_searched"][0]["lang"], "ruby", "{doc}");
+    assert_eq!(doc["not_searched"][0]["files"], 1);
+
+    // Valid in both: both run, each on its own files.
+    let both = files(&[("a.py", "puts(1)\n"), ("a.rb", "puts(1)\n")]);
+    let p = both.path().to_str().unwrap();
+    let out = rwr(&["rewrite", "puts($X)", "-r", "print($X)", p, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        json(&out)["languages"],
+        serde_json::json!(["ruby", "python"])
+    );
+    assert_eq!(read(&both, "a.py"), "print(1)\n");
+    assert_eq!(read(&both, "a.rb"), "print(1)\n");
+}
+
+/// A rule without `lang:` is Ruby, and never touches a `.py` file even where
+/// its pattern parses as Python and matches the code there.
+#[test]
+fn a_ruby_rule_never_touches_python() {
+    let dir = files(&[
+        ("rule.yml", "id: r\nmatch: puts($X)\nrewrite: print($X)\n"),
+        ("src/a.py", "puts(1)\n"),
+        ("src/a.rb", "puts(1)\n"),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "rule.yml"), &arg(&dir, "src"), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "src/a.py"), "puts(1)\n");
+    assert_eq!(read(&dir, "src/a.rb"), "print(1)\n");
+    assert_eq!(json(&out)["languages"], serde_json::json!(["ruby"]));
+}
+
+/// Keys that read Ruby semantics are refused at load for a Python rule, by
+/// name, rather than loading and doing nothing.
+#[test]
+fn ruby_only_keys_are_refused_for_python_rules() {
+    let cases = [
+        (
+            "match: $X.f()\nwhere:\n  $X: { type: Account }\n",
+            "`type:`",
+        ),
+        (
+            "match: $X.f()\nscope:\n  inside: Account\n",
+            "`scope: inside:`",
+        ),
+        ("match: $X.f()\nruby: '3.1'\n", "`ruby:`"),
+        (
+            "match: $X.f()\nwhere:\n  $X: { contains: g() }\n",
+            "`contains:`",
+        ),
+        ("method: 'Account#f'\nrename: g\n", "`method:`"),
+        ("match: f()\nrewrite: ''\n", "deletes"),
+    ];
+    for (body, needle) in cases {
+        let rule = format!("lang: python\n{body}");
+        let dir = files(&[("rule.yml", &rule), ("a.py", "f()\n")]);
+        let out = rwr(&["check", &arg(&dir, "rule.yml"), &arg(&dir, "a.py")]);
+        assert_eq!(out.status.code(), Some(3), "{body}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{body}: {}", stderr(&out));
+    }
+    let mixed = files(&[
+        ("rule.yml", "- match: f()\n  lang: python\n- match: f()\n"),
+        ("a.py", "f()\n"),
+    ]);
+    let out = rwr(&["check", &arg(&mixed, "rule.yml"), &arg(&mixed, "a.py")]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(stderr(&out).contains("mixes"), "{}", stderr(&out));
+}
+
+/// Python fixtures run through the same evaluator, and a fixture another rule
+/// rewrote names that rule (D130).
+#[test]
+fn python_fixtures_pass_fail_and_attribute() {
+    let dir = files(&[(
+        "rules.yml",
+        "- lang: python\n  id: first\n  match: f($X)\n  rewrite: g($X)\n  tests:\n    - input: \"f(1)\\n\"\n      output: \"g(1)\\n\"\n\
+         - lang: python\n  id: second\n  match: g($X)\n  rewrite: h($X)\n  tests:\n    - input: \"g(1)\\n\"\n      output: \"h(1)\\n\"\n    - input: \"def broken(:\\n\"\n      unchanged: true\n",
+    )]);
+    let out = rwr(&["test", &arg(&dir, "rules.yml"), "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["passed"], 1, "{doc}");
+    assert_eq!(doc["failed"], 2, "{doc}");
+    let cases = doc["cases"].as_array().expect("cases");
+    assert_eq!(cases[0]["kind"], "output_mismatch");
+    assert_eq!(cases[0]["actual"], "h(1)\n");
+    assert_eq!(cases[0]["rewritten_by"][0], "second", "{doc}");
+    assert_eq!(cases[1]["outcome"], "pass");
+    assert_eq!(cases[2]["kind"], "invalid_python");
+}
+
+/// A rewrite whose output would not parse discards the file's whole
+/// transformation and refuses, naming the file.
+#[test]
+fn a_python_rewrite_that_would_not_parse_is_discarded() {
+    let source = "c.b\na.b += 1\n";
+    let dir = files(&[("a.py", source)]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["rewrite", "$O.b", "-r", "$O.c()", path, "-j"]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(stderr(&out).contains("did not verify"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("a.py"), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "a.py"),
+        source,
+        "nothing written, not even the valid site"
+    );
+}
+
+/// A multi-line template is indented to where it lands, except inside its
+/// triple-quoted string, whose value must not change. A naive re-indenter
+/// fails this (`rewrite::tests::reindentation_skips_lines_inside_strings`).
+#[test]
+fn a_multiline_template_keeps_its_string_value() {
+    let dir = files(&[
+        (
+            "rule.yml",
+            "lang: python\nmatch: warn($X)\nrewrite: |\n  log(\n      \"\"\"warning:\n  see docs\n  \"\"\",\n      $X,\n  )\n",
+        ),
+        (
+            "a.py",
+            "class Widget:\n    def save(self):\n        if self.dirty:\n            warn(self.name)\n",
+        ),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "rule.yml"), &arg(&dir, "a.py")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "a.py"),
+        "class Widget:\n    def save(self):\n        if self.dirty:\n            log(\n                \"\"\"warning:\nsee docs\n\"\"\",\n                self.name,\n            )\n"
+    );
+}
+
+/// Enclosing parentheses stay put and are never doubled; a splice that would
+/// bind differently gets exactly one pair.
+#[test]
+fn python_rewrites_handle_parentheses() {
+    let dir = files(&[("a.py", "y = a.add(b) * 2\nz = (a.add(b))\nw = a.add(b)\n")]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["rewrite", "$A.add($B)", "-r", "$A + $B", path]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "a.py"),
+        "y = (a + b) * 2\nz = (a + b)\nw = a + b\n"
+    );
+}
+
+/// `# rwr:ignore` works for Python rules as for Ruby: it accepts a site, a
+/// directive accepting nothing is stale, and an unknown id gets a suggestion.
+#[test]
+fn python_directives_suppress_and_are_audited() {
+    let dir = files(&[
+        ("rule.yml", HAS_KEY),
+        (
+            "a.py",
+            "# rwr:ignore py/has-key\nx = d.has_key(k)\ny = d.has_key(k)\n# rwr:ignore py/has-key\nz = 1\nw = 2  # rwr:ignore has_key\n",
+        ),
+    ]);
+    let out = rwr(&["check", &arg(&dir, "rule.yml"), &arg(&dir, "a.py"), "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["changed"][0]["sites"], 1, "{doc}");
+    assert_eq!(doc["suppressed"][0]["line"], 2, "{doc}");
+    assert_eq!(doc["stale_suppressions"][0]["line"], 4, "{doc}");
+    assert_eq!(
+        doc["unknown_suppressions"][0]["did_you_mean"], "py/has-key",
+        "{doc}"
+    );
+    assert_eq!(doc["not_computed"], serde_json::json!([]));
 }

@@ -8,55 +8,93 @@
 use super::pattern::{Arity, Pattern, Var};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableKeyword};
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
-use ruff_python_ast::{Expr, ExprLambda, Identifier, Keyword, ModModule};
+use ruff_python_ast::{Arguments, Expr, ExprLambda, Identifier, Keyword, ModModule};
 use ruff_text_size::{Ranged, TextRange};
 
 /// What a capture holds.
 #[derive(Debug, Clone)]
-enum Bound<'t> {
+pub(crate) enum Bound<'t> {
     Node(&'t Expr),
     /// A `*$NAME` run: its positional elements, plus the call's keyword
     /// arguments when it is the trailing run of a call pattern naming none.
     Run {
         elts: &'t [Expr],
         keywords: &'t [Keyword],
+        /// The call the run sits in, when it is one: what a span must not
+        /// reach across.
+        call: Option<&'t Arguments>,
     },
-    Ident(&'t str),
-    Keywords(Vec<&'t Keyword>),
+    Ident(&'t Identifier),
+    /// What a `**$NAME` took: the keyword arguments the pattern did not name.
+    Keywords {
+        left: Vec<&'t Keyword>,
+        call: &'t Arguments,
+    },
+}
+
+/// Where a capture's source text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Span {
+    At(TextRange),
+    /// A run or keyword rest that took nothing.
+    Empty,
+    /// Its parts are not adjacent in the source -- another argument sits
+    /// between them -- so no one range is the capture.
+    Scattered,
 }
 
 /// D16: a repeated metavariable binds AST-equal values, never textual ones.
-fn same(a: &Bound<'_>, b: &Bound<'_>) -> bool {
+pub(crate) fn same(a: &Bound<'_>, b: &Bound<'_>) -> bool {
+    let keywords_equal = |x: &mut dyn ExactSizeIterator<Item = &Keyword>,
+                          y: &mut dyn ExactSizeIterator<Item = &Keyword>| {
+        x.len() == y.len()
+            && x.zip(y)
+                .all(|(x, y)| ComparableKeyword::from(x) == ComparableKeyword::from(y))
+    };
     match (a, b) {
         (Bound::Node(x), Bound::Node(y)) => ComparableExpr::from(*x) == ComparableExpr::from(*y),
         (
             Bound::Run {
                 elts: x,
                 keywords: xk,
+                ..
             },
             Bound::Run {
                 elts: y,
                 keywords: yk,
+                ..
             },
         ) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
                     .all(|(x, y)| ComparableExpr::from(x) == ComparableExpr::from(y))
-                && xk.len() == yk.len()
-                && xk
-                    .iter()
-                    .zip(yk.iter())
-                    .all(|(x, y)| ComparableKeyword::from(x) == ComparableKeyword::from(y))
+                && keywords_equal(&mut xk.iter(), &mut yk.iter())
         }
-        (Bound::Ident(x), Bound::Ident(y)) => x == y,
-        (Bound::Keywords(x), Bound::Keywords(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .zip(y.iter())
-                    .all(|(x, y)| ComparableKeyword::from(*x) == ComparableKeyword::from(*y))
+        (Bound::Ident(x), Bound::Ident(y)) => x.as_str() == y.as_str(),
+        (Bound::Keywords { left: x, .. }, Bound::Keywords { left: y, .. }) => {
+            keywords_equal(&mut x.iter().copied(), &mut y.iter().copied())
         }
         _ => false,
+    }
+}
+
+/// The range covering `parts`, unless some argument of `call` that is not
+/// one of them lies inside it.
+fn contiguous(parts: Vec<TextRange>, call: Option<&Arguments>) -> Span {
+    let Some(cover) = parts.iter().copied().reduce(TextRange::cover) else {
+        return Span::Empty;
+    };
+    let foreign = call.is_some_and(|args| {
+        args.iter_source_order()
+            .map(|a| a.range())
+            .filter(|r| !parts.contains(r))
+            .any(|r| cover.contains_range(r))
+    });
+    if foreign {
+        Span::Scattered
+    } else {
+        Span::At(cover)
     }
 }
 
@@ -65,53 +103,228 @@ impl Bound<'_> {
     /// elements and the keywords together, from the first to the last in
     /// source order: they are the tail of the argument list, so the span is
     /// contiguous and a splice through it replaces every argument it took.
-    #[cfg(test)]
-    fn span(&self) -> Option<TextRange> {
+    pub(crate) fn span(&self) -> Span {
         match self {
-            Bound::Node(e) => Some(e.range()),
-            Bound::Run { elts, keywords } => elts
-                .iter()
-                .map(Ranged::range)
-                .chain(keywords.iter().map(Ranged::range))
-                .reduce(TextRange::cover),
-            Bound::Ident(_) | Bound::Keywords(_) => None,
+            Bound::Node(e) => Span::At(e.range()),
+            Bound::Ident(i) => Span::At(i.range()),
+            Bound::Run {
+                elts,
+                keywords,
+                call,
+            } => contiguous(
+                elts.iter()
+                    .map(Ranged::range)
+                    .chain(keywords.iter().map(Ranged::range))
+                    .collect(),
+                *call,
+            ),
+            Bound::Keywords { left, call } => {
+                contiguous(left.iter().map(|k| k.range()).collect(), Some(call))
+            }
+        }
+    }
+
+    /// The identifier a capture is, when it is one: an attribute's name, or a
+    /// bare name standing as an expression.
+    pub(crate) fn identifier(&self) -> Option<&str> {
+        match self {
+            Bound::Ident(i) => Some(i.as_str()),
+            Bound::Node(Expr::Name(n)) => Some(n.id.as_str()),
+            _ => None,
         }
     }
 }
 
-type Bindings<'t> = Vec<Option<Bound<'t>>>;
+/// What a capture must satisfy beyond matching structurally: the
+/// language-neutral half of a rule's `where:`.
+#[derive(Debug, Default)]
+pub(crate) struct Check {
+    pub(crate) name: Option<Vec<String>>,
+    pub(crate) name_not: Option<Vec<String>>,
+    /// Literals, each compared as `match:` compares a literal written in the
+    /// capture's place (D131).
+    pub(crate) value: Option<Vec<Expr>>,
+}
 
-fn bind<'t>(b: &mut Bindings<'t>, var: &Var, value: Bound<'t>) -> bool {
-    let Some(slot) = var.slot else { return true };
-    match &b[slot] {
-        Some(existing) => same(existing, &value),
-        None => {
-            b[slot] = Some(value);
-            true
+/// Which predicate declined a binding, and why.
+#[derive(Debug, Clone)]
+pub(crate) struct Declined {
+    pub(crate) constraint: &'static str,
+    pub(crate) detail: String,
+}
+
+impl Check {
+    pub(crate) fn admits(&self, bound: &Bound<'_>) -> Result<(), Declined> {
+        let ident = bound.identifier();
+        if let Some(names) = &self.name
+            && !ident.is_some_and(|i| names.iter().any(|n| n == i))
+        {
+            return Err(Declined {
+                constraint: "name",
+                detail: format!(
+                    "wanted one of [{}], got {}",
+                    names.join(", "),
+                    ident.map_or("no identifier".to_string(), |i| format!("`{i}`"))
+                ),
+            });
+        }
+        // Passes when there is no identifier: nothing that is not one can be
+        // one of the excluded ones.
+        if let (Some(names), Some(i)) = (&self.name_not, ident)
+            && names.iter().any(|n| n == i)
+        {
+            return Err(Declined {
+                constraint: "name_not",
+                detail: format!("`{i}` is excluded"),
+            });
+        }
+        if let Some(values) = &self.value {
+            let hit = match bound {
+                Bound::Node(e) => {
+                    let e = ComparableExpr::from(*e);
+                    values.iter().any(|v| ComparableExpr::from(v) == e)
+                }
+                _ => false,
+            };
+            if !hit {
+                return Err(Declined {
+                    constraint: "value",
+                    detail: "not one of the listed literals".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a match bound, by slot.
+#[derive(Debug, Clone)]
+pub(crate) struct Bindings<'t> {
+    slots: Vec<Option<Bound<'t>>>,
+    /// Some call in the match had its arguments matched out of source order:
+    /// keywords by name in another order, or a positional argument written
+    /// after a keyword. Harmless to `find`; a rewrite that re-renders the call
+    /// would change what evaluates first, so it must refuse (D127).
+    reordered: bool,
+}
+
+impl<'t> Bindings<'t> {
+    fn new(slots: usize) -> Self {
+        Bindings {
+            slots: vec![None; slots],
+            reordered: false,
         }
     }
+
+    pub(crate) fn get(&self, slot: usize) -> Option<&Bound<'t>> {
+        self.slots.get(slot).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn reordered(&self) -> bool {
+        self.reordered
+    }
+}
+
+/// A match: the expression, and what each capture bound in it.
+#[derive(Debug)]
+pub(crate) struct Hit<'t> {
+    pub(crate) node: &'t Expr,
+    pub(crate) bindings: Bindings<'t>,
+}
+
+/// A site the pattern matched, then a `where:` predicate declined.
+#[derive(Debug)]
+pub(crate) struct Rejected {
+    pub(crate) range: TextRange,
+    pub(crate) slot: usize,
+    pub(crate) bound: Option<TextRange>,
+    pub(crate) why: Declined,
 }
 
 /// The range of every expression in `module` the pattern matches, nested
 /// matches included (D15), in source order.
 pub(crate) fn search(pattern: &Pattern, module: &ModModule) -> Vec<TextRange> {
+    hits(pattern, module, &[], false)
+        .0
+        .into_iter()
+        .map(|h| h.node.range())
+        .collect()
+}
+
+/// Every match, with its bindings, in source order (D15). `checks` is per
+/// slot and applied inside the search, so a declined binding drives
+/// backtracking to another rather than discarding the site. Under `explain`,
+/// a site only a check stopped is reported as rejected.
+pub(crate) fn hits<'t>(
+    pattern: &Pattern,
+    module: &'t ModModule,
+    checks: &[Option<Check>],
+    explain: bool,
+) -> (Vec<Hit<'t>>, Vec<Rejected>) {
     let mut search = Search {
-        matcher: Matcher { pattern },
+        constrained: Matcher { pattern, checks },
+        explain,
         hits: Vec::new(),
+        rejected: Vec::new(),
     };
     search.visit_body(&module.body);
-    search.hits
+    (search.hits, search.rejected)
 }
 
-struct Search<'p> {
-    matcher: Matcher<'p>,
-    hits: Vec<TextRange>,
+/// The bindings `pattern` makes at `target` itself, or `None` when it does
+/// not match there. No checks: this answers what a template rendered to.
+pub(crate) fn match_at<'t>(pattern: &Pattern, target: &'t Expr) -> Option<Bindings<'t>> {
+    Matcher {
+        pattern,
+        checks: &[],
+    }
+    .matches(target)
 }
 
-impl<'a> SourceOrderVisitor<'a> for Search<'_> {
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if self.matcher.matches(expr) {
-            self.hits.push(expr.range());
+struct Search<'p, 't> {
+    constrained: Matcher<'p>,
+    explain: bool,
+    hits: Vec<Hit<'t>>,
+    rejected: Vec<Rejected>,
+}
+
+impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
+    fn visit_expr(&mut self, expr: &'t Expr) {
+        match self.constrained.matches(expr) {
+            Some(bindings) => self.hits.push(Hit {
+                node: expr,
+                bindings,
+            }),
+            None if self.explain && !self.constrained.checks.is_empty() => {
+                let free = Matcher {
+                    pattern: self.constrained.pattern,
+                    checks: &[],
+                };
+                if let Some(b) = free.matches(expr) {
+                    let declined =
+                        self.constrained
+                            .checks
+                            .iter()
+                            .enumerate()
+                            .find_map(|(slot, check)| {
+                                let bound = b.get(slot)?;
+                                let why = check.as_ref()?.admits(bound).err()?;
+                                Some((slot, bound, why))
+                            });
+                    if let Some((slot, bound, why)) = declined {
+                        self.rejected.push(Rejected {
+                            range: expr.range(),
+                            slot,
+                            bound: match bound.span() {
+                                Span::At(r) => Some(r),
+                                _ => None,
+                            },
+                            why,
+                        });
+                    }
+                }
+            }
+            None => {}
         }
         walk_expr(self, expr);
     }
@@ -119,12 +332,30 @@ impl<'a> SourceOrderVisitor<'a> for Search<'_> {
 
 struct Matcher<'p> {
     pattern: &'p Pattern,
+    /// Per slot; empty when nothing is constrained.
+    checks: &'p [Option<Check>],
 }
 
 impl Matcher<'_> {
-    fn matches(&self, target: &Expr) -> bool {
-        let mut b: Bindings<'_> = vec![None; self.pattern.slots()];
-        self.expr(self.pattern.root(), target, &mut b)
+    fn matches<'t>(&self, target: &'t Expr) -> Option<Bindings<'t>> {
+        let mut b = Bindings::new(self.pattern.slots());
+        self.expr(self.pattern.root(), target, &mut b).then_some(b)
+    }
+
+    fn bind<'t>(&self, b: &mut Bindings<'t>, var: &Var, value: Bound<'t>) -> bool {
+        let Some(slot) = var.slot else { return true };
+        match &b.slots[slot] {
+            Some(existing) => same(existing, &value),
+            None => {
+                if let Some(Some(check)) = self.checks.get(slot)
+                    && check.admits(&value).is_err()
+                {
+                    return false;
+                }
+                b.slots[slot] = Some(value);
+                true
+            }
+        }
     }
 
     fn opt<'t>(&self, p: Option<&Expr>, t: Option<&'t Expr>, b: &mut Bindings<'t>) -> bool {
@@ -137,7 +368,7 @@ impl Matcher<'_> {
 
     fn ident<'t>(&self, p: &Identifier, t: &'t Identifier, b: &mut Bindings<'t>) -> bool {
         match self.pattern.var(p.as_str()) {
-            Some(var) => bind(b, var, Bound::Ident(t.as_str())),
+            Some(var) => self.bind(b, var, Bound::Ident(t)),
             None => p.as_str() == t.as_str(),
         }
     }
@@ -153,7 +384,7 @@ impl Matcher<'_> {
                 Arity::One,
                 "prepare places runs only in sequences"
             );
-            return bind(b, var, Bound::Node(t));
+            return self.bind(b, var, Bound::Node(t));
         }
         if !self.pattern.has_meta(p.range()) {
             return ComparableExpr::from(p) == ComparableExpr::from(t);
@@ -165,6 +396,13 @@ impl Matcher<'_> {
             (Expr::Call(p), Expr::Call(t)) => {
                 if !self.expr(&p.func, &t.func, b) {
                     return false;
+                }
+                // `f(k=1, *a)` evaluates `1` first, and any re-rendering puts
+                // positional arguments first.
+                if let Some(first) = t.arguments.keywords.first()
+                    && t.arguments.args.iter().any(|a| a.start() > first.start())
+                {
+                    b.reordered = true;
                 }
                 // As in Ruby, where keywords are a trailing hash: a call
                 // pattern that names no keyword and ends in a run lets the run
@@ -180,15 +418,22 @@ impl Matcher<'_> {
                         &p.arguments.args,
                         &t.arguments.args,
                         &t.arguments.keywords,
+                        Some(&t.arguments),
                         b,
                     );
                 }
-                self.keywords(&p.arguments.keywords, &t.arguments.keywords, b)
-                    && self.seq(&p.arguments.args, &t.arguments.args, &[], b)
+                self.keywords(&p.arguments.keywords, &t.arguments, b)
+                    && self.seq(
+                        &p.arguments.args,
+                        &t.arguments.args,
+                        &[],
+                        Some(&t.arguments),
+                        b,
+                    )
             }
-            (Expr::List(p), Expr::List(t)) => self.seq(&p.elts, &t.elts, &[], b),
-            (Expr::Tuple(p), Expr::Tuple(t)) => self.seq(&p.elts, &t.elts, &[], b),
-            (Expr::Set(p), Expr::Set(t)) => self.seq(&p.elts, &t.elts, &[], b),
+            (Expr::List(p), Expr::List(t)) => self.seq(&p.elts, &t.elts, &[], None, b),
+            (Expr::Tuple(p), Expr::Tuple(t)) => self.seq(&p.elts, &t.elts, &[], None, b),
+            (Expr::Set(p), Expr::Set(t)) => self.seq(&p.elts, &t.elts, &[], None, b),
             (Expr::Starred(p), Expr::Starred(t)) => self.expr(&p.value, &t.value, b),
             (Expr::Subscript(p), Expr::Subscript(t)) => {
                 self.expr(&p.value, &t.value, b) && self.expr(&p.slice, &t.slice, b)
@@ -243,6 +488,7 @@ impl Matcher<'_> {
         ps: &[Expr],
         ts: &'t [Expr],
         tail: &'t [Keyword],
+        call: Option<&'t Arguments>,
         b: &mut Bindings<'t>,
     ) -> bool {
         let Some((p, rest)) = ps.split_first() else {
@@ -255,8 +501,11 @@ impl Matcher<'_> {
                 let run = Bound::Run {
                     elts: &ts[..k],
                     keywords,
+                    call,
                 };
-                if bind(&mut trial, var, run) && self.seq(rest, &ts[k..], tail, &mut trial) {
+                if self.bind(&mut trial, var, run)
+                    && self.seq(rest, &ts[k..], tail, call, &mut trial)
+                {
                     *b = trial;
                     return true;
                 }
@@ -266,7 +515,7 @@ impl Matcher<'_> {
         let Some((t, trest)) = ts.split_first() else {
             return false;
         };
-        self.expr(p, t, b) && self.seq(rest, trest, tail, b)
+        self.expr(p, t, b) && self.seq(rest, trest, tail, call, b)
     }
 
     /// Keyword arguments match by name, in any order: they are a mapping, and
@@ -274,10 +523,14 @@ impl Matcher<'_> {
     /// `f` is called with `a`. `**x` unpackings keep their relative order. A
     /// keyword the pattern does not name fails the match unless the pattern
     /// has a `**` metavariable to take it.
-    fn keywords<'t>(&self, ps: &[Keyword], ts: &'t [Keyword], b: &mut Bindings<'t>) -> bool {
+    fn keywords<'t>(&self, ps: &[Keyword], call: &'t Arguments, b: &mut Bindings<'t>) -> bool {
+        let ts = &call.keywords[..];
         let mut used = vec![false; ts.len()];
         let mut rest = None;
         let mut next_unpack = 0;
+        // Which target each pattern keyword took, in pattern order; `None`
+        // stands for whatever the `**` metavariable takes.
+        let mut order: Vec<Option<usize>> = Vec::with_capacity(ps.len());
         for kw in ps {
             match &kw.arg {
                 Some(name) => {
@@ -289,12 +542,14 @@ impl Matcher<'_> {
                         return false;
                     }
                     used[j] = true;
+                    order.push(Some(j));
                 }
                 None => {
                     if let Some(var) = self.pattern.var_at(&kw.value)
                         && var.arity == Arity::Keywords
                     {
                         rest = Some(var);
+                        order.push(None);
                         continue;
                     }
                     let Some(j) = (next_unpack..ts.len()).find(|&j| ts[j].arg.is_none()) else {
@@ -305,17 +560,30 @@ impl Matcher<'_> {
                     }
                     used[j] = true;
                     next_unpack = j + 1;
+                    order.push(Some(j));
                 }
             }
         }
-        let left: Vec<&Keyword> = ts
+        let left: Vec<usize> = (0..ts.len()).filter(|&j| !used[j]).collect();
+        let sequence: Vec<usize> = order
             .iter()
-            .zip(&used)
-            .filter(|(_, u)| !**u)
-            .map(|(k, _)| k)
+            .flat_map(|o| match o {
+                Some(j) => vec![*j],
+                None => left.clone(),
+            })
             .collect();
+        if sequence.windows(2).any(|w| w[0] > w[1]) {
+            b.reordered = true;
+        }
         match rest {
-            Some(var) => bind(b, var, Bound::Keywords(left)),
+            Some(var) => self.bind(
+                b,
+                var,
+                Bound::Keywords {
+                    left: left.iter().map(|&j| &ts[j]).collect(),
+                    call,
+                },
+            ),
             None => left.is_empty(),
         }
     }
@@ -340,16 +608,21 @@ mod tests {
     use super::*;
     use ruff_python_ast::Stmt;
 
+    fn first_expr(parsed: &ruff_python_parser::Parsed<ModModule>) -> &Expr {
+        let Stmt::Expr(stmt) = &parsed.syntax().body[0] else {
+            panic!("an expression")
+        };
+        &stmt.value
+    }
+
     /// What `$NAME` binds against the first statement of `src`, as text.
     fn captured(pattern: &str, src: &str, slot: usize) -> String {
         let pattern = Pattern::prepare(pattern).expect("valid");
         let parsed = ruff_python_parser::parse_module(src).expect("parses");
-        let Stmt::Expr(stmt) = &parsed.syntax().body[0] else {
-            panic!("an expression")
+        let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
+        let Span::At(span) = b.get(slot).expect("bound").span() else {
+            panic!("a span")
         };
-        let mut b: Bindings<'_> = vec![None; pattern.slots()];
-        assert!(Matcher { pattern: &pattern }.expr(pattern.root(), &stmt.value, &mut b));
-        let span = b[slot].as_ref().and_then(Bound::span).expect("a span");
         src[span].to_string()
     }
 
@@ -363,5 +636,66 @@ mod tests {
         );
         assert_eq!(captured("f(*$A)", "f(k=3)", 0), "k=3");
         assert_eq!(captured("f($X, *$A)", "f(1, 2)", 1), "2");
+    }
+
+    /// A keyword rest whose parts another argument separates has no one span:
+    /// splicing a cover would carry the named argument along twice.
+    #[test]
+    fn a_keyword_rest_split_by_a_named_keyword_is_scattered() {
+        let pattern = Pattern::prepare("f(a=$A, **$K)").expect("valid");
+        let cases = [
+            ("f(c=3, a=1, d=4)", None),
+            ("f(a=1, c=3, d=4)", Some("c=3, d=4")),
+            ("f(a=1)", Some("")),
+        ];
+        for (src, want) in cases {
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
+            let got = match b.get(1).expect("bound").span() {
+                Span::At(r) => Some(&src[r]),
+                Span::Empty => Some(""),
+                Span::Scattered => None,
+            };
+            assert_eq!(got, want, "{src}");
+        }
+    }
+
+    /// Reordering is recorded wherever a re-rendering would change what
+    /// evaluates first, and nowhere else.
+    #[test]
+    fn keyword_order_is_recorded() {
+        let cases = [
+            ("f(a=$A, b=$B)", "f(a=1, b=2)", false),
+            ("f(a=$A, b=$B)", "f(b=2, a=1)", true),
+            ("f(a=$A, **$K)", "f(a=1, c=3)", false),
+            ("f(a=$A, **$K)", "f(c=3, a=1)", true),
+            ("f(*$A)", "f(k=1, *a)", true),
+            ("f(*$A)", "f(1, k=2)", false),
+        ];
+        for (pattern, src, want) in cases {
+            let p = Pattern::prepare(pattern).expect("valid");
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let b = match_at(&p, first_expr(&parsed)).expect("matches");
+            assert_eq!(b.reordered(), want, "{pattern} over {src}");
+        }
+    }
+
+    /// A check runs inside the backtracking: a declined split is retried.
+    #[test]
+    fn a_check_drives_backtracking() {
+        let p = Pattern::prepare("f(*$A, $X, *$B)").expect("valid");
+        let slot = p.slot("X").expect("bound");
+        let mut checks: Vec<Option<Check>> = (0..p.slots()).map(|_| None).collect();
+        checks[slot] = Some(Check {
+            name: Some(vec!["b".to_string()]),
+            ..Check::default()
+        });
+        let parsed = ruff_python_parser::parse_module("f(a, b, c)\n").expect("parses");
+        let (hits, _) = hits(&p, parsed.syntax(), &checks, false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].bindings.get(slot).and_then(Bound::identifier),
+            Some("b")
+        );
     }
 }

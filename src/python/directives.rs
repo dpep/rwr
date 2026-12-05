@@ -19,10 +19,6 @@ use crate::suppress::{Directive, Units};
 ///
 /// Recurses with the statement nesting, so call it on a thread with
 /// `python::STACK`, as the parse itself is.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Python check/rewrite path is its caller")
-)]
 pub(crate) fn directives(
     parsed: &Parsed<ModModule>,
     source: &[u8],

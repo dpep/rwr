@@ -8,6 +8,35 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// The language a rule is written in, and so the files it runs on (D132).
+///
+/// Many Ruby patterns also parse as Python with another meaning, so a rule
+/// never crosses: a Ruby rule never touches a `.py` file, nor a Python rule an
+/// `.rb` one.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Lang {
+    #[default]
+    Ruby,
+    Python,
+}
+
+impl Lang {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Lang::Ruby => "ruby",
+            Lang::Python => "python",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Lang::Ruby => "Ruby",
+            Lang::Python => "Python",
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
@@ -29,6 +58,10 @@ pub(crate) struct Rule {
     /// The replacement template. Absent for a find-only rule.
     #[serde(default)]
     pub rewrite: Option<String>,
+    /// Which language `match:` and `rewrite:` are written in. Ruby when absent,
+    /// so every rule written before Python existed keeps its meaning.
+    #[serde(default)]
+    pub lang: Lang,
     /// Constraints source syntax cannot express, keyed by metavariable.
     #[serde(default, rename = "where")]
     pub constraints: HashMap<String, Constraint>,
@@ -1085,6 +1118,40 @@ impl MethodRename {
 }
 
 impl Rule {
+    /// The first key a `lang: python` rule sets that only Ruby can honour.
+    ///
+    /// Refused at load: a key that loads and silently does nothing turns a
+    /// narrowed rule into an unnarrowed one. `contains:` and `same_name_as:`
+    /// are syntactic and could be supported; they are refused until they are.
+    pub(crate) fn ruby_only_key(&self) -> Option<&'static str> {
+        if self.lang != Lang::Python {
+            return None;
+        }
+        let rule_level = [
+            (self.ruby.is_some(), "ruby:"),
+            (self.scope.inside.is_some(), "scope: inside:"),
+            (self.scope.singleton.is_some(), "scope: singleton:"),
+            (self.scope.subclasses.is_some(), "scope: subclasses:"),
+        ];
+        let per_capture = self.constraints.values().flat_map(|c| {
+            [
+                (c.receiver_type.is_some(), "type:"),
+                (c.type_not.is_some(), "type_not:"),
+                (c.kind.is_some(), "kind:"),
+                (c.subclasses.is_some(), "subclasses:"),
+                (c.is.is_some(), "is:"),
+                (c.length.is_some(), "length:"),
+                (c.contains.is_some(), "contains:"),
+                (c.same_name_as.is_some(), "same_name_as:"),
+            ]
+        });
+        rule_level
+            .into_iter()
+            .chain(per_capture)
+            .find(|(set, _)| *set)
+            .map(|(_, key)| key)
+    }
+
     /// The class this rule is about, if it names one.
     ///
     /// Used to scope the rule's own residue report. Per rule rather than per
@@ -1395,7 +1462,22 @@ fn load_file(path: &Path, id: &str) -> Result<Vec<Rule>, RuleError> {
 /// a rule id for the built-in pack.
 fn parse(raw: &str, id: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
     // The method-notation shorthand expands to a rule set.
+    // `MethodRename` ignores keys it does not know, `lang:` among them, so the
+    // shorthand would read a Python rename as a Ruby one.
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        lang: Lang,
+    }
     let mut rules = if let Ok(rename) = serde_yaml::from_str::<MethodRename>(raw) {
+        if serde_yaml::from_str::<Probe>(raw).is_ok_and(|p| p.lang == Lang::Python) {
+            return Err(RuleError::Malformed {
+                path: origin.to_string(),
+                message: "`method:` is not available for a `lang: python` rule -- a Python \
+                          rename needs the scope resolver, which does not exist yet"
+                    .to_string(),
+            });
+        }
         rename.validate().map_err(|message| RuleError::Malformed {
             path: origin.to_string(),
             message,
@@ -1413,6 +1495,25 @@ fn parse(raw: &str, id: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
             })?,
         ]
     };
+
+    let malformed = |message: String| RuleError::Malformed {
+        path: origin.to_string(),
+        message,
+    };
+    // A file is one unit (D54) and its fixtures run the whole set (D69), so a
+    // set holding both languages has no one language to read a snippet in.
+    if rules.iter().any(|r| r.lang != rules[0].lang) {
+        return Err(malformed(
+            "mixes `lang: ruby` and `lang: python` rules -- put each language in its own file"
+                .to_string(),
+        ));
+    }
+    if let Some(key) = rules.iter().find_map(Rule::ruby_only_key) {
+        return Err(malformed(format!(
+            "`{key}` is not available for a `lang: python` rule -- it reads Ruby semantics, \
+             or its Python support does not exist yet"
+        )));
+    }
 
     // The file is the unit of identity: a rename expands to several rules but
     // is one thing a user turned on, and reports as one.

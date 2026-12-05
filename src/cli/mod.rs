@@ -11,6 +11,7 @@ use crate::python;
 use crate::residue;
 use crate::rewrite;
 use crate::rule;
+use crate::rule::Lang;
 use crate::source;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -930,7 +931,7 @@ fn report_spread(classes: &[&String], write: bool) {
 ///
 /// At the moment of the edit, not in a config file -- the caveat is only useful
 /// where the diff is.
-fn report_unsafe(changed: &[Changed], rules: &[rule::Rule]) {
+fn report_unsafe<'a>(changed: &[Changed], rules: impl Iterator<Item = &'a rule::Rule>) {
     let fired: Vec<&str> = changed
         .iter()
         .flat_map(|c| &c.rules)
@@ -1205,7 +1206,7 @@ impl From<&Finding> for Found {
             byte_end: f.byte_end,
             text: f.text.clone(),
             via: f.via,
-            lang: "ruby",
+            lang: f.lang,
         }
     }
 }
@@ -1230,29 +1231,6 @@ struct Found {
     via: Option<&'static str>,
     /// `ruby` or `python`.
     lang: &'static str,
-}
-
-/// A language `find` can search.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum Lang {
-    Ruby,
-    Python,
-}
-
-impl Lang {
-    fn as_str(self) -> &'static str {
-        match self {
-            Lang::Ruby => "ruby",
-            Lang::Python => "python",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Lang::Ruby => "Ruby",
-            Lang::Python => "Python",
-        }
-    }
 }
 
 /// Files of a language that were in scope and not searched, and why.
@@ -1889,7 +1867,9 @@ struct Changed {
 /// 7 searches Python as well: every `find` row carries `lang`, and the document
 /// says which `languages` it searched, what it did `not_searched`, and what it
 /// has `not_computed`.
-const REPORT_SCHEMA: u32 = 7;
+/// 8 gives `check` and `rewrite` the same three fields, since they run Python
+/// rules and infer an inline pattern's language; findings carry `lang`.
+const REPORT_SCHEMA: u32 = 8;
 
 /// Everything a `check` or `rewrite` run has to say, for machine consumers.
 ///
@@ -1926,6 +1906,12 @@ struct Report<'a> {
     /// document it always did.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     wrote_beyond_scope: &'a [crate::engine::Widened],
+    /// The languages whose files this run searched, as on `find`.
+    languages: &'a [&'static str],
+    /// Files of a language present in scope that were not searched, and why.
+    not_searched: &'a [NotSearched],
+    /// What this run does not compute for a language it searched.
+    not_computed: &'a [NotComputed],
     #[serde(flatten)]
     audit: Audit<'a>,
     #[serde(flatten)]
@@ -2207,42 +2193,148 @@ fn cmd_apply(
     // "no edit proposed" plainly enough that a missing `rewrite:` announces
     // itself. A bare pattern with no `-r` never reaches here: it is not a path,
     // so it fails to resolve as a rule at all.
-    let engine = match crate::engine::Engine::new(rules) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("rwr: {e}");
-            return Exit::PatternError.into();
-        }
+    // Each language runs its own rules over its own files (D132). An inline
+    // pattern belongs to neither, so like `find` it runs wherever it is valid:
+    // one rule per language, and a language it is not valid in is reported as
+    // not searched -- but only when that language has files here.
+    let inline = replace.is_some() && designator.is_none();
+    let (python_rules, rules): (Vec<rule::Rule>, Vec<rule::Rule>) = if inline {
+        let python = rules
+            .iter()
+            .map(|r| rule::Rule {
+                pattern: r.pattern.clone(),
+                rewrite: r.rewrite.clone(),
+                lang: Lang::Python,
+                ..rule::Rule::default()
+            })
+            .collect();
+        (python, rules)
+    } else {
+        rules.into_iter().partition(|r| r.lang == Lang::Python)
     };
-    let rules = engine.rules();
+    // The Ruby engine first meets a template at `verify`, file by file; an
+    // inline one has to be valid Ruby before Ruby files are chosen for it.
+    let ruby_template_error = replace
+        .filter(|t| inline && !t.trim().is_empty())
+        .and_then(|t| match prepare::prepare(t) {
+            Err(e) => Some(e.to_string()),
+            Ok(p) => ruby_prism::parse(p.source.as_bytes())
+                .errors()
+                .next()
+                .map(|e| format!("the template does not parse: {}", e.message())),
+        });
+    let ruby_engine = match ruby_template_error {
+        Some(e) => Some(Err(e)),
+        None if rules.is_empty() && !inline => None,
+        None => Some(crate::engine::Engine::new(rules)),
+    };
+    let python_engine = (!python_rules.is_empty()).then(|| python::Engine::new(python_rules));
+    if !inline
+        && let Some(e) = ruby_engine
+            .as_ref()
+            .and_then(|e| e.as_ref().err())
+            .or_else(|| python_engine.as_ref().and_then(|e| e.as_ref().err()))
+    {
+        eprintln!("rwr: {e}");
+        return Exit::PatternError.into();
+    }
 
-    let (files, templates, python_files) = profile::span_noted(
+    let (walked_ruby, walked_templates, walked_python) = profile::span_noted(
         "walk",
         || {
             let walked = source::walk_all(&scoped, common.include_vendored);
-            let python = if note_python {
-                only_changed(walked.python, changed.as_ref()).len()
-            } else {
-                0
-            };
             (
                 only_changed(walked.ruby, changed.as_ref()),
                 walked.templates,
-                python,
+                only_changed(walked.python, changed.as_ref()),
             )
         },
-        |(f, t, _)| format!("{} files, {} template(s)", f.len(), t.len()),
+        |(f, t, p)| {
+            format!(
+                "{} files, {} template(s), {} Python file(s)",
+                f.len(),
+                t.len(),
+                p.len()
+            )
+        },
     );
-    let not_searched: Vec<NotSearched> = (python_files > 0)
-        .then(|| NotSearched {
+
+    // Which languages run. With no files at all, Ruby stands in, so an empty
+    // scope gives the error it always did (D133).
+    let has_ruby = !walked_ruby.is_empty() || !walked_templates.is_empty();
+    let has_python = !walked_python.is_empty();
+    let present_ruby = has_ruby || !has_python;
+    let ruby_error = ruby_engine.as_ref().and_then(|e| e.as_ref().err());
+    let python_error = python_engine.as_ref().and_then(|e| e.as_ref().err());
+    let run_ruby = ruby_engine.as_ref().is_some_and(Result::is_ok) && present_ruby;
+    let run_python = python_engine.as_ref().is_some_and(Result::is_ok) && has_python;
+    let mut not_searched: Vec<NotSearched> = Vec::new();
+    if inline {
+        let failed = [
+            (Lang::Ruby, present_ruby, ruby_error),
+            (Lang::Python, has_python, python_error),
+        ];
+        if !run_ruby && !run_python {
+            for (_, present, error) in failed {
+                if let (true, Some(e)) = (present, error) {
+                    eprintln!("rwr: {e}");
+                }
+            }
+            return Exit::PatternError.into();
+        }
+        for (lang, present, error) in failed {
+            if let (true, Some(e)) = (present, error) {
+                not_searched.push(NotSearched {
+                    lang: lang.as_str(),
+                    files: match lang {
+                        Lang::Ruby => walked_ruby.len() + walked_templates.len(),
+                        Lang::Python => walked_python.len(),
+                    },
+                    reason: format!("the pattern or template is not valid {}: {e}", lang.title()),
+                });
+            }
+        }
+    }
+    // A method designator names a Ruby method: say how many Python files its
+    // rule set did not read, rather than letting them look searched.
+    if (note_python || designator.is_some()) && has_python {
+        not_searched.push(NotSearched {
             lang: "python",
-            files: python_files,
-            reason: "a method designator names a Ruby method -- for a Python attribute, \
-                     add --lang python"
-                .to_string(),
-        })
-        .into_iter()
-        .collect();
+            files: walked_python.len(),
+            reason: if mode == Mode::Find {
+                "a method designator names a Ruby method -- for a Python attribute, add --lang \
+                 python"
+            } else {
+                "a method designator names a Ruby method, and Python renames are not supported \
+                 yet"
+            }
+            .to_string(),
+        });
+    }
+
+    let engine = match ruby_engine.filter(|_| run_ruby) {
+        Some(Ok(e)) => e,
+        // Ruby does not run: an empty set, over no files.
+        _ => match crate::engine::Engine::new(Vec::new()) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("rwr: {e}");
+                return Exit::Error.into();
+            }
+        },
+    };
+    let python_engine = python_engine.and_then(Result::ok).filter(|_| run_python);
+    let (files, templates) = if run_ruby {
+        (walked_ruby, walked_templates)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let python_files = if python_engine.is_some() {
+        walked_python
+    } else {
+        Vec::new()
+    };
+    let rules = engine.rules();
 
     // Read once and shared between the hierarchy and the scan. Each phase
     // reading independently doubled the I/O, which profiling showed was most of
@@ -2395,6 +2487,8 @@ fn cmd_apply(
     }
 
     let mut refused = false;
+    // The `--diff` scope, under a name the report list below does not shadow.
+    let scope: Option<&crate::diff::Changed> = changed.as_ref();
     let mut changed: Vec<Changed> = Vec::new();
     for outcome in &outcomes {
         if let Some(reason) = &outcome.refusal {
@@ -2613,51 +2707,150 @@ fn cmd_apply(
         }
     }
 
+    // Python: its own engine over its own files, reporting into the same
+    // `Outcome`s (D132). Kept apart from `outcomes` because `by_rule` indexes
+    // the engine that produced it, and the Ruby rename accounting below reads
+    // `outcomes`' indices as Ruby rules.
+    let python_outcomes: Vec<Outcome> = match &python_engine {
+        None => Vec::new(),
+        Some(py) => {
+            // ruff's parser and the search recurse over a file's nesting, and
+            // a stack overflow aborts the whole run.
+            let pool = match rayon::ThreadPoolBuilder::new()
+                .stack_size(python::STACK)
+                .build()
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("rwr: cannot start the Python workers: {e}");
+                    return Exit::Error.into();
+                }
+            };
+            let scanning = profile::now();
+            let found: Vec<Outcome> = pool.install(|| {
+                python_files
+                    .par_iter()
+                    .filter_map(|path| {
+                        let Ok(bytes) = std::fs::read(path) else {
+                            note(&unreadable, path);
+                            return None;
+                        };
+                        let file = path.display().to_string();
+                        let absolute =
+                            scope.map(|_| path.canonicalize().unwrap_or_else(|_| path.clone()));
+                        let only = scope
+                            .zip(absolute.as_ref())
+                            .map(|(changed, absolute)| crate::engine::Only { changed, absolute });
+                        match py.scan(&file, &bytes, only, common.explain) {
+                            crate::engine::ScanOutcome::Unparseable => {
+                                note(&unparsed, path);
+                                None
+                            }
+                            crate::engine::ScanOutcome::Quiet => None,
+                            crate::engine::ScanOutcome::Refused(reason) => Some(Outcome {
+                                file,
+                                scanned: crate::engine::Scanned::default(),
+                                refusal: Some(reason),
+                            }),
+                            crate::engine::ScanOutcome::Scanned(scanned) => Some(Outcome {
+                                file,
+                                scanned: *scanned,
+                                refusal: None,
+                            }),
+                        }
+                    })
+                    .collect()
+            });
+            profile::mark("scan python", scanning, || {
+                format!("{} of {} files", found.len(), python_files.len())
+            });
+            found
+        }
+    };
+    let python_rules = python_engine.as_ref().map_or(&[][..], |p| p.rules());
+    for outcome in &python_outcomes {
+        if let Some(reason) = &outcome.refusal {
+            refused = true;
+            eprintln!("rwr: refused {}: {reason}", outcome.file);
+            continue;
+        }
+        if write
+            && let Some(text) = &outcome.scanned.rewritten
+            && let Err(e) = std::fs::write(&outcome.file, text)
+        {
+            eprintln!("rwr: cannot write {}: {e}", outcome.file);
+            return Exit::Error.into();
+        }
+        if outcome.scanned.sites == 0 {
+            continue;
+        }
+        changed.push(Changed {
+            file: outcome.file.clone(),
+            sites: outcome.scanned.sites,
+            at: outcome.scanned.rewrites.clone(),
+            rules: outcome
+                .scanned
+                .by_rule
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .filter_map(|(i, n)| {
+                    python_rules[i].id.as_ref().map(|id| RuleHits {
+                        rule: id.clone(),
+                        sites: *n,
+                    })
+                })
+                .collect(),
+        });
+    }
+    // Nothing is left uncomputed for Python here: its rules move no name, so
+    // residue does not apply (D7), and its directives are read (D134).
+    let not_computed: &[NotComputed] = &[];
+    let languages: Vec<&'static str> = [(Lang::Ruby, run_ruby), (Lang::Python, run_python)]
+        .iter()
+        .filter(|(_, ran)| *ran)
+        .map(|(l, _)| l.as_str())
+        .collect();
+    // Every account below reads both languages' outcomes.
+    let every = || outcomes.iter().chain(&python_outcomes);
+
     let mut unparsed = unparsed.into_inner().unwrap_or_default();
     unparsed.sort();
     let mut unreadable = unreadable.into_inner().unwrap_or_default();
     unreadable.sort();
 
-    let suppressed: Vec<crate::suppress::Suppressed> = outcomes
-        .iter()
+    let suppressed: Vec<crate::suppress::Suppressed> = every()
         .flat_map(|o| o.scanned.suppressed.iter().cloned())
         .collect();
-    let stale: Vec<crate::suppress::Stale> = outcomes
-        .iter()
+    let stale: Vec<crate::suppress::Stale> = every()
         .flat_map(|o| o.scanned.stale.iter().cloned())
         .collect();
-    let unknown: Vec<crate::suppress::Unknown> = outcomes
-        .iter()
+    let unknown: Vec<crate::suppress::Unknown> = every()
         .flat_map(|o| o.scanned.unknown.iter().cloned())
         .collect();
-    let malformed: Vec<crate::suppress::Malformed> = outcomes
-        .iter()
+    let malformed: Vec<crate::suppress::Malformed> = every()
         .flat_map(|o| o.scanned.malformed.iter().cloned())
         .collect();
     // Over every template the walk found, not only the ones that parsed: a
     // directive is as inert in a template rwr could not read as in one it could.
     let in_templates = template_directives(&templates);
 
-    let mut widened: Vec<crate::engine::Widened> = outcomes
-        .iter()
+    let mut widened: Vec<crate::engine::Widened> = every()
         .flat_map(|o| o.scanned.widened.iter().cloned())
         .collect();
     widened.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
 
-    let mut rejections: Vec<Rejection> = outcomes
-        .iter()
+    let mut rejections: Vec<Rejection> = every()
         .flat_map(|o| o.scanned.rejections.iter().cloned())
         .collect();
     rejections.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
 
-    let mut findings: Vec<Finding> = outcomes
-        .iter()
+    let mut findings: Vec<Finding> = every()
         .flat_map(|o| o.scanned.flagged.iter().cloned())
         .collect();
     findings.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
 
-    let mut left_over: Vec<Residue> = outcomes
-        .iter()
+    let mut left_over: Vec<Residue> = every()
         .flat_map(|o| o.scanned.residue.iter().cloned())
         .collect();
     left_over.extend(
@@ -2692,7 +2885,7 @@ fn cmd_apply(
                     .collect::<Vec<_>>(),
                 write,
             );
-            report_unsafe(&changed, rules);
+            report_unsafe(&changed, rules.iter().chain(python_rules));
             report_widened(&widened);
             report_rejections(&rejections);
             report_suppressions(&suppressed, &stale, &unknown, &malformed, &in_templates);
@@ -2714,11 +2907,11 @@ fn cmd_apply(
                     &Matches {
                         schema: REPORT_SCHEMA,
                         rwr_version: env!("CARGO_PKG_VERSION"),
-                        languages: &["ruby"],
+                        languages: &languages,
                         matches: &rows,
                         residue: &left_over,
                         not_searched: &not_searched,
-                        not_computed: &[],
+                        not_computed,
                         audit: Audit {
                             suppressed: &suppressed,
                             stale_suppressions: &stale,
@@ -2751,6 +2944,9 @@ fn cmd_apply(
                 findings: &findings,
                 residue: engine.claims_completeness().then_some(left_over.as_slice()),
                 rejections: common.explain.then_some(rejections.as_slice()),
+                languages: &languages,
+                not_searched: &not_searched,
+                not_computed,
                 wrote_beyond_scope: &widened,
                 audit: Audit {
                     suppressed: &suppressed,
@@ -2837,7 +3033,7 @@ fn cmd_apply(
     }
 
     profile::report();
-    let deferred: usize = outcomes.iter().map(|o| o.scanned.deferred).sum();
+    let deferred: usize = every().map(|o| o.scanned.deferred).sum();
     if deferred > 0 {
         eprintln!(
             "rwr: {deferred} further match(es) sat inside a rewritten range; rerun to apply them"
@@ -3024,6 +3220,15 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         .enumerate()
         .flat_map(|(i, r)| (1..=r.tests.len()).map(move |n| (i, n)))
         .collect();
+    // Each case runs through its own language's engine, over that language's
+    // rules -- a file holds one language, so that is the case's whole set.
+    let langs: Vec<Lang> = rules.iter().map(|r| r.lang).collect();
+    let (python_rules, rules): (Vec<rule::Rule>, Vec<rule::Rule>) =
+        rules.into_iter().partition(|r| r.lang == Lang::Python);
+    // Where each engine's rules sit among all of them.
+    let positions =
+        |lang: Lang| -> Vec<usize> { (0..langs.len()).filter(|&i| langs[i] == lang).collect() };
+    let (ruby_at, python_at) = (positions(Lang::Ruby), positions(Lang::Python));
     let engine = match crate::engine::Engine::new(rules) {
         Ok(e) => e,
         Err(e) => {
@@ -3031,8 +3236,19 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
             return Exit::PatternError.into();
         }
     };
+    let python_engine = match python::Engine::new(python_rules) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("rwr: {e}");
+            return Exit::PatternError.into();
+        }
+    };
+    let python_residue = cases
+        .iter()
+        .zip(&owners)
+        .any(|(c, (owner, _))| c.residue.is_some() && langs[*owner] == Lang::Python);
 
-    if wants_residue && !engine.claims_completeness() {
+    if python_residue || (wants_residue && !engine.claims_completeness()) {
         eprintln!(
             "rwr: {rule_arg}: `residue:` needs a rule that moves a name; this set moves none, \
              so it has no leftovers to count"
@@ -3045,16 +3261,53 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         let bytes = case.input.as_bytes();
         // The snippet supplies its own context: a rule needing a class or a
         // signature writes it into the input, rather than being handed one.
-        let sources = [source::Source::Owned(bytes.to_vec())];
-        let context = engine.context(&sources);
-        let outcome = engine.scan("fixture.rb", bytes, &context, None, false);
+        let python = langs[owners[index].0] == Lang::Python;
+        let outcome = if python {
+            // ruff's parser recurses over the snippet's nesting.
+            match std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .stack_size(python::STACK)
+                    .spawn_scoped(s, || python_engine.scan("fixture.py", bytes, None, false))
+                    .map(|h| h.join())
+            }) {
+                Ok(Ok(outcome)) => outcome,
+                _ => {
+                    eprintln!("rwr: cannot run a Python fixture");
+                    return Exit::Error.into();
+                }
+            }
+        } else {
+            let sources = [source::Source::Owned(bytes.to_vec())];
+            let context = engine.context(&sources);
+            engine.scan("fixture.rb", bytes, &context, None, false)
+        };
+        // Sites per rule, indexed like `rules` was before the split.
+        let by_rule: Vec<usize> = match &outcome {
+            crate::engine::ScanOutcome::Scanned(s) => {
+                let at = if python { &python_at } else { &ruby_at };
+                let mut all = vec![0; langs.len()];
+                for (i, n) in s.by_rule.iter().enumerate() {
+                    all[at[i]] = *n;
+                }
+                all
+            }
+            _ => Vec::new(),
+        };
 
         let residue_count = match &outcome {
             crate::engine::ScanOutcome::Scanned(s) => s.residue.len(),
             _ => 0,
         };
         let (kind, actual, findings) = match &outcome {
-            crate::engine::ScanOutcome::Unparseable => ("invalid_ruby", None, 0),
+            crate::engine::ScanOutcome::Unparseable => (
+                if python {
+                    "invalid_python"
+                } else {
+                    "invalid_ruby"
+                },
+                None,
+                0,
+            ),
             crate::engine::ScanOutcome::Refused(reason) => ("refused", Some(reason.clone()), 0),
             crate::engine::ScanOutcome::Quiet => ("no_match", None, 0),
             crate::engine::ScanOutcome::Scanned(s) => (
@@ -3073,8 +3326,8 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         let mut failure: Option<(&'static str, Option<String>, Option<String>)> = None;
         let mut passed_as = "no_match";
 
-        if kind == "invalid_ruby" {
-            failure = Some(("invalid_ruby", None, None));
+        if matches!(kind, "invalid_ruby" | "invalid_python") {
+            failure = Some((kind, None, None));
         } else if kind == "refused" {
             failure = Some(("refused", None, actual.clone()));
         } else {
@@ -3133,10 +3386,10 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         // rule's fixture fail; without naming it the diff reads as an rwr bug.
         let (owner, number) = owners[index];
         let rewritten_by = match &outcome {
-            crate::engine::ScanOutcome::Scanned(s)
+            crate::engine::ScanOutcome::Scanned(_)
                 if matches!(kind, "output_mismatch" | "unexpected_rewrite") =>
             {
-                s.by_rule
+                by_rule
                     .iter()
                     .enumerate()
                     .filter(|&(i, &sites)| sites > 0 && i != owner)
@@ -3242,7 +3495,7 @@ fn case_rule_names(rules: &[rule::Rule]) -> Vec<String> {
 /// One line on what a failure kind means, so the diff is not the only clue.
 fn explain_kind(kind: &str) -> &'static str {
     match kind {
-        "invalid_ruby" => {
+        "invalid_ruby" | "invalid_python" => {
             "the snippet does not parse; a fixture that cannot be read cannot test anything"
         }
         "refused" => "the rule refused to edit this snippet",

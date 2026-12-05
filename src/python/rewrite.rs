@@ -1,0 +1,831 @@
+//! Python rewrites: rendering a template at a match, and splicing it in.
+//!
+//! **The splice range is the matched expression's own range** (D132's effective
+//! range for expressions). ruff's expression range excludes enclosing
+//! parentheses, so `(a + b)` keeps its parentheses whatever replaces `a + b`,
+//! and no splice can unbalance or double them. rwr adds parentheses of its own
+//! in exactly one case: when a reparse proves the bare text binds differently
+//! where it lands (`x.add(y) * 2` -> `x + y * 2`) or where a capture lands in
+//! the template (`$X * 2` with `a + b`). Then it adds one pair, and the reparse
+//! decides again.
+//!
+//! **Every site re-renders whole.** The template is written over the matched
+//! range with each capture's own source text spliced in, so a capture keeps
+//! its bytes and its internal layout. What the template spells out is written
+//! the template's way. A site whose rendering is AST-equal to what is there is
+//! a no-op and is left byte-identical.
+//!
+//! **Indentation is Python's heredoc** (D132). A multi-line template has every
+//! line after its first indented to the line the match starts on, except a
+//! line that begins inside a string: there the indentation would be part of
+//! the string's value, and the result would still parse.
+//!
+//! **Verified, then verified again.** A rendering must match its own template
+//! with every capture AST-equal to what it captured; the rewritten file must
+//! reparse, with each edit standing as one expression equal to its rendering.
+//! Anything else refuses the file, and the refusal is reported.
+
+use super::matcher::{self, Bound, Hit, Span};
+use super::pattern::{Arity, Pattern};
+use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::token::TokenKind;
+use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
+use ruff_python_ast::{Expr, ModModule};
+use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+
+/// A `rewrite:` template, prepared against the pattern it rewrites.
+#[derive(Debug)]
+pub(crate) struct Template {
+    pattern: Pattern,
+    /// The template is the pattern itself, so every site is already what it
+    /// would become. Spelled-out text would re-render to the template's
+    /// layout; an identity rule must leave every byte alone.
+    identity: bool,
+}
+
+/// Why a Python rewrite was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Keyword arguments matched in another order than the template writes
+    /// them, so re-rendering would change what evaluates first (D127).
+    Reordered { at: String },
+    /// A capture's parts are not adjacent, so no one range is its text.
+    Scattered { capture: String, at: String },
+    /// A comment inside the match is in no capture the template writes back.
+    Commented { at: String },
+    /// An edit inside an f-string would write a quote, backslash, `#` or
+    /// newline into a replacement field, which Python before 3.12 rejects.
+    InsideFString { at: String },
+    /// The rendering is not its template with the captures put back: valid
+    /// Python that means something other than the rule says.
+    TemplateMismatch { at: String, text: String },
+    /// The rewritten source does not parse.
+    VerifyFailed { message: String },
+    /// Two edits overlap partially (D15). Unreachable for expression ranges,
+    /// which nest or are disjoint; kept so a bug refuses rather than corrupts.
+    Overlap { at: String },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Reordered { at } => write!(
+                f,
+                "{at}: the call's arguments matched out of source order, so re-rendering it \
+                 would change what evaluates first"
+            ),
+            Refusal::Scattered { capture, at } => write!(
+                f,
+                "{at}: what {capture} captured is split by another argument, so it has no one \
+                 span to write back"
+            ),
+            Refusal::Commented { at } => write!(
+                f,
+                "{at}: a comment inside the match is in no capture the template writes back, \
+                 so the rewrite would delete it"
+            ),
+            Refusal::InsideFString { at } => write!(
+                f,
+                "{at}: the replacement would put a quote, backslash, `#` or newline inside an \
+                 f-string, which Python before 3.12 cannot parse"
+            ),
+            Refusal::TemplateMismatch { at, text } => write!(
+                f,
+                "{at}: `{text}` does not read back as the template with its captures, even \
+                 parenthesized"
+            ),
+            Refusal::VerifyFailed { message } => {
+                write!(f, "the rewritten source did not verify: {message}")
+            }
+            Refusal::Overlap { at } => write!(f, "{at}: two edits overlap"),
+        }
+    }
+}
+
+/// One replacement of a source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
+}
+
+/// A rule's edits to one source, verified.
+#[derive(Debug)]
+pub(crate) struct Planned {
+    /// Disjoint and sorted, against the source `plan` was given.
+    pub(crate) edits: Vec<Edit>,
+    /// The source with every edit applied.
+    pub(crate) text: String,
+    /// Matches dropped because a wider edit covered them (D15).
+    pub(crate) dropped: usize,
+}
+
+fn at(src: &str, offset: usize) -> String {
+    let (line, col) = crate::source::line_col(src.as_bytes(), offset);
+    format!("line {line}:{col}")
+}
+
+impl Template {
+    /// Refuses, before any file is read, what could only render wrongly.
+    pub(crate) fn prepare(text: &str, matched: &Pattern) -> Result<Template, String> {
+        // Surrounding whitespace means nothing in an expression, and YAML's
+        // `|` adds a trailing newline that would otherwise be spliced in.
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(
+                "an empty `rewrite:` deletes, and deleting a Python expression needs \
+                        statement-level edits, which rwr does not make yet"
+                    .to_string(),
+            );
+        }
+        let pattern = Pattern::prepare(text).map_err(|e| format!("`rewrite:` {e}"))?;
+        for v in pattern.vars() {
+            let Some(name) = &v.name else {
+                return Err(
+                    "`rewrite:` writes `_`, which names nothing to write back -- name \
+                            the capture in `match:` and use the name"
+                        .to_string(),
+                );
+            };
+            let Some(bound) = matched
+                .vars()
+                .iter()
+                .find(|m| m.name.as_deref() == Some(name))
+            else {
+                return Err(format!(
+                    "`rewrite:` uses ${name}, which `match:` never captures"
+                ));
+            };
+            if bound.arity != v.arity {
+                let says = |a: Arity| match a {
+                    Arity::One => format!("${name}"),
+                    Arity::Many => format!("*${name}"),
+                    Arity::Keywords => format!("**${name}"),
+                };
+                return Err(format!(
+                    "`rewrite:` writes {}, but `match:` binds {}",
+                    says(v.arity),
+                    says(bound.arity)
+                ));
+            }
+        }
+        let identity = pattern.vars().len() == matched.vars().len()
+            && pattern
+                .vars()
+                .iter()
+                .zip(matched.vars())
+                .all(|(t, m)| t.name == m.name && t.arity == m.arity)
+            && ComparableExpr::from(pattern.root()) == ComparableExpr::from(matched.root());
+        Ok(Template { pattern, identity })
+    }
+}
+
+/// Whether a capture spliced into a template could bind differently than it
+/// did where it stood, so that wrapping it in parentheses could matter.
+fn may_need_parens(bound: &Bound<'_>) -> bool {
+    let Bound::Node(e) = bound else { return false };
+    !matches!(
+        e,
+        Expr::Name(_)
+            | Expr::Attribute(_)
+            | Expr::Call(_)
+            | Expr::Subscript(_)
+            | Expr::Starred(_)
+            | Expr::Slice(_)
+            | Expr::List(_)
+            | Expr::Dict(_)
+            | Expr::Set(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::FString(_)
+            | Expr::TString(_)
+            | Expr::IpyEscapeCommand(_)
+    ) && !matches!(e, Expr::Tuple(t) if t.parenthesized)
+        && !matches!(e, Expr::Generator(g) if g.parenthesized)
+}
+
+/// Spans of `src` that are string literals: a line starting strictly inside
+/// one is part of the string's value. An f-string or t-string counts whole,
+/// replacement fields included: its content token ends exactly where its
+/// closing quote begins, so a line starting there is still inside (D132).
+fn string_spans(src: &str, mode: Mode) -> Vec<TextRange> {
+    let parsed = parse_unchecked(src, ParseOptions::from(mode));
+    let mut spans = Vec::new();
+    let mut open: Vec<TextSize> = Vec::new();
+    for t in parsed.tokens().iter() {
+        match t.kind() {
+            TokenKind::String => spans.push(t.range()),
+            TokenKind::FStringStart | TokenKind::TStringStart => open.push(t.start()),
+            TokenKind::FStringEnd | TokenKind::TStringEnd => {
+                if let Some(start) = open.pop() {
+                    spans.push(TextRange::new(start, t.end()));
+                }
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+/// The offsets of every line start in `src` after the first that does not
+/// begin inside a string literal: where a re-indenter may insert.
+fn indentable_line_starts(src: &str) -> Vec<usize> {
+    let spans = string_spans(src, Mode::Expression);
+    src.match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .filter(|&o| {
+            let o = TextSize::try_from(o).unwrap_or_default();
+            !spans.iter().any(|s| s.start() < o && o < s.end())
+        })
+        .collect()
+}
+
+/// The leading whitespace of the line holding `offset`.
+fn indentation(src: &str, offset: usize) -> &str {
+    let start = src[..offset].rfind('\n').map_or(0, |n| n + 1);
+    let line = &src[start..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// Whether two bindings are the same capture: AST-equal, where a name that
+/// is an attribute in one place and an expression in the other still counts.
+fn equivalent(a: &Bound<'_>, b: &Bound<'_>) -> bool {
+    matcher::same(a, b)
+        || matches!(
+            (a, b),
+            (Bound::Ident(_), Bound::Node(Expr::Name(_)))
+                | (Bound::Node(Expr::Name(_)), Bound::Ident(_))
+        ) && a.identifier() == b.identifier()
+}
+
+/// A template rendered at one match, and the expression it parses to alone.
+struct Rendered {
+    text: String,
+    root: Expr,
+}
+
+struct Site<'a, 't> {
+    src: &'a str,
+    hit: &'a Hit<'t>,
+    matched: &'a Pattern,
+    template: &'a Template,
+}
+
+impl Site<'_, '_> {
+    fn bound(&self, name: &str) -> Option<&Bound<'_>> {
+        self.matched
+            .slot(name)
+            .and_then(|slot| self.hit.bindings.get(slot))
+    }
+
+    /// The template's text with every capture written back, re-indented to
+    /// `indent`. `wrap` parenthesizes each capture that might need it.
+    fn render(&self, indent: &str, wrap: bool) -> Result<String, Refusal> {
+        let t = self.template.pattern.source();
+        let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+        for var in self.template.pattern.vars() {
+            let name = var.name.as_deref().unwrap_or_default();
+            let sigil = match var.arity {
+                Arity::One => 0,
+                Arity::Many => 1,
+                Arity::Keywords => 2,
+            };
+            let mut start = usize::from(var.at.start()) - sigil;
+            let mut end = usize::from(var.at.end());
+            let bound = self.bound(name);
+            let span = bound.map_or(Span::Empty, Bound::span);
+            let text = match span {
+                Span::At(r) => {
+                    let text = &self.src[r];
+                    if wrap && bound.is_some_and(may_need_parens) {
+                        format!("({text})")
+                    } else {
+                        text.to_string()
+                    }
+                }
+                Span::Scattered => {
+                    return Err(Refusal::Scattered {
+                        capture: format!("${name}"),
+                        at: at(self.src, self.hit.node.start().to_usize()),
+                    });
+                }
+                // An empty run must not leave a separator dangling on either
+                // side: `f($A, *$R)` with nothing in `$R` renders `f(a)`.
+                Span::Empty => {
+                    let head = t[..start].trim_end();
+                    if head.ends_with(',') {
+                        start = head.len() - 1;
+                    } else if let Some(rest) = t[end..].trim_start().strip_prefix(',') {
+                        end = t.len() - rest.trim_start().len();
+                    }
+                    String::new()
+                }
+            };
+            replacements.push((start, end, text));
+        }
+        replacements.sort_by_key(|r| r.0);
+
+        let inserts: Vec<usize> = indentable_line_starts(t)
+            .into_iter()
+            .filter(|&o| !replacements.iter().any(|(s, e, _)| *s < o && o < *e))
+            .collect();
+        let mut out = String::with_capacity(t.len() + 16);
+        let mut cursor = 0;
+        let mut ins = inserts.iter().peekable();
+        for (start, end, text) in &replacements {
+            while let Some(&&o) = ins.peek()
+                && o <= *start
+            {
+                out.push_str(&t[cursor..o]);
+                out.push_str(indent);
+                cursor = o;
+                ins.next();
+            }
+            out.push_str(&t[cursor..*start]);
+            out.push_str(text);
+            cursor = *end;
+            while ins.peek().is_some_and(|&&o| o < *end) {
+                ins.next();
+            }
+        }
+        for &o in ins {
+            out.push_str(&t[cursor..o]);
+            out.push_str(indent);
+            cursor = o;
+        }
+        out.push_str(&t[cursor..]);
+        Ok(out)
+    }
+
+    /// Whether `text` parses alone to the template with every capture
+    /// AST-equal to what it captured here.
+    fn reads_back(&self, text: &str) -> Option<Expr> {
+        let root = *parse_expression(text).ok()?.into_syntax().body;
+        let ok = {
+            let b = matcher::match_at(&self.template.pattern, &root)?;
+            self.template.pattern.vars().iter().all(|v| {
+                let name = v.name.as_deref().unwrap_or_default();
+                let got = v.slot.and_then(|s| b.get(s));
+                match (self.bound(name), got) {
+                    (Some(want), Some(got)) => equivalent(want, got),
+                    _ => false,
+                }
+            })
+        };
+        ok.then_some(root)
+    }
+
+    fn rendered(&self, indent: &str) -> Result<Rendered, Refusal> {
+        let bare = self.render(indent, false)?;
+        if let Some(root) = self.reads_back(&bare) {
+            return Ok(Rendered { text: bare, root });
+        }
+        let wrapped = self.render(indent, true)?;
+        match self.reads_back(&wrapped) {
+            Some(root) => Ok(Rendered {
+                text: wrapped,
+                root,
+            }),
+            None => Err(Refusal::TemplateMismatch {
+                at: at(self.src, self.hit.node.start().to_usize()),
+                text: bare,
+            }),
+        }
+    }
+
+    /// The source spans of the captures the template writes back.
+    fn written_back(&self) -> Vec<TextRange> {
+        self.template
+            .pattern
+            .vars()
+            .iter()
+            .filter_map(|v| self.bound(v.name.as_deref()?))
+            .filter_map(|b| match b.span() {
+                Span::At(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Ranges of every f-string and t-string in the module.
+struct Literals(Vec<TextRange>);
+
+impl<'a> SourceOrderVisitor<'a> for Literals {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if matches!(expr, Expr::FString(_) | Expr::TString(_)) {
+            self.0.push(expr.range());
+        }
+        walk_expr(self, expr);
+    }
+}
+
+/// One proposed edit and the expression it must read back as in place.
+struct Proposed {
+    edit: Edit,
+    expected: Expr,
+}
+
+/// Turn a rule's matches in `src` into verified edits, or `None` when none
+/// changes anything. Outermost wins on nesting; a contained match is dropped
+/// and counted (D15).
+pub(crate) fn plan(
+    src: &str,
+    parsed: &Parsed<ModModule>,
+    hits: &[Hit<'_>],
+    matched: &Pattern,
+    template: &Template,
+) -> Result<Option<Planned>, Refusal> {
+    if template.identity || hits.is_empty() {
+        return Ok(None);
+    }
+    let comments: Vec<TextRange> = parsed
+        .tokens()
+        .iter()
+        .filter(|t| t.kind() == TokenKind::Comment)
+        .map(Ranged::range)
+        .collect();
+    let mut literals = Literals(Vec::new());
+    literals.visit_body(&parsed.syntax().body);
+
+    // Outermost first, so a match inside an edit already made is dropped and
+    // counted without being rendered: rendering every level of a deeply
+    // nested match would cost the square of its depth. It counts whether or
+    // not it would have changed anything, which can only overstate the work
+    // a rerun has left.
+    let mut order: Vec<&Hit<'_>> = hits.iter().collect();
+    order.sort_by_key(|h| (h.node.start(), std::cmp::Reverse(h.node.end())));
+    let mut kept: Vec<Proposed> = Vec::new();
+    let mut dropped = 0;
+    for hit in order {
+        let range = hit.node.range();
+        let start = range.start().to_usize();
+        if let Some(prev) = kept.last()
+            && start < prev.edit.end
+        {
+            if range.end().to_usize() <= prev.edit.end {
+                dropped += 1;
+                continue;
+            }
+            return Err(Refusal::Overlap { at: at(src, start) });
+        }
+        if hit.bindings.reordered() {
+            return Err(Refusal::Reordered { at: at(src, start) });
+        }
+        let site = Site {
+            src,
+            hit,
+            matched,
+            template,
+        };
+        let rendered = site.rendered(indentation(src, start))?;
+        if ComparableExpr::from(&rendered.root) == ComparableExpr::from(hit.node) {
+            continue;
+        }
+        let written = site.written_back();
+        if let Some(c) = comments
+            .iter()
+            .filter(|c| range.contains_range(**c))
+            .find(|c| !written.iter().any(|k| k.contains_range(**c)))
+        {
+            return Err(Refusal::Commented {
+                at: at(src, c.start().to_usize()),
+            });
+        }
+        if literals
+            .0
+            .iter()
+            .any(|l| l.contains_range(range) && *l != range)
+            && rendered.text.contains(['\'', '"', '\\', '#', '\n'])
+        {
+            return Err(Refusal::InsideFString { at: at(src, start) });
+        }
+        kept.push(Proposed {
+            edit: Edit {
+                start,
+                end: range.end().to_usize(),
+                text: rendered.text,
+            },
+            expected: rendered.root,
+        });
+    }
+
+    if kept.is_empty() {
+        return Ok(if dropped == 0 {
+            None
+        } else {
+            Some(Planned {
+                edits: Vec::new(),
+                text: src.to_string(),
+                dropped,
+            })
+        });
+    }
+
+    let (edits, text) = splice_verified(src, &kept)?;
+    Ok(Some(Planned {
+        edits,
+        text,
+        dropped,
+    }))
+}
+
+/// Apply `edits` (disjoint, sorted) to `src`, wrapping those `wrap` marks.
+fn apply(src: &str, proposed: &[&Proposed], wrap: &[bool]) -> (String, Vec<TextRange>) {
+    let mut out = String::with_capacity(src.len());
+    let mut cursor = 0;
+    let mut landed = Vec::with_capacity(proposed.len());
+    for (p, &w) in proposed.iter().zip(wrap) {
+        out.push_str(&src[cursor..p.edit.start]);
+        if w {
+            out.push('(');
+        }
+        let start = out.len();
+        out.push_str(&p.edit.text);
+        landed.push(TextRange::new(
+            TextSize::try_from(start).unwrap_or_default(),
+            TextSize::try_from(out.len()).unwrap_or_default(),
+        ));
+        if w {
+            out.push(')');
+        }
+        cursor = p.edit.end;
+    }
+    out.push_str(&src[cursor..]);
+    (out, landed)
+}
+
+/// Expressions at given ranges, for checking that each edit stands as one.
+struct At<'a, 'e> {
+    want: &'a [TextRange],
+    found: Vec<(TextRange, &'e Expr)>,
+}
+
+impl<'e> SourceOrderVisitor<'e> for At<'_, 'e> {
+    fn visit_expr(&mut self, expr: &'e Expr) {
+        if self.want.contains(&expr.range()) {
+            self.found.push((expr.range(), expr));
+        }
+        walk_expr(self, expr);
+    }
+}
+
+/// Whether `text` reparses with each landed edit standing as one expression
+/// equal to what it was rendered as. `Err` carries the parse error.
+fn stands(text: &str, landed: &[TextRange], proposed: &[&Proposed]) -> Result<bool, String> {
+    let parsed = ruff_python_parser::parse_module(text).map_err(|e| e.error.to_string())?;
+    let mut finder = At {
+        want: landed,
+        found: Vec::new(),
+    };
+    finder.visit_body(&parsed.syntax().body);
+    Ok(landed.iter().zip(proposed).all(|(r, p)| {
+        let want = ComparableExpr::from(&p.expected);
+        finder
+            .found
+            .iter()
+            .any(|(fr, e)| fr == r && ComparableExpr::from(*e) == want)
+    }))
+}
+
+/// Splice the edits, parenthesizing exactly those whose bare text binds
+/// differently where it lands, and verify the whole result.
+fn splice_verified(src: &str, kept: &[Proposed]) -> Result<(Vec<Edit>, String), Refusal> {
+    let all: Vec<&Proposed> = kept.iter().collect();
+    let bare = vec![false; all.len()];
+    let (text, landed) = apply(src, &all, &bare);
+    if stands(&text, &landed, &all) == Ok(true) {
+        return Ok((kept.iter().map(|p| p.edit.clone()).collect(), text));
+    }
+
+    // Decided one edit at a time, alone: disjoint edits do not change the
+    // tokens around one another, so the decisions compose -- and the combined
+    // result is verified again regardless.
+    let mut wrap = Vec::with_capacity(all.len());
+    for p in &all {
+        let alone = [*p];
+        let (t, l) = apply(src, &alone, &[false]);
+        if stands(&t, &l, &alone) == Ok(true) {
+            wrap.push(false);
+            continue;
+        }
+        let (t, l) = apply(src, &alone, &[true]);
+        match stands(&t, &l, &alone) {
+            Ok(true) => wrap.push(true),
+            Ok(false) => {
+                return Err(Refusal::TemplateMismatch {
+                    at: at(src, p.edit.start),
+                    text: p.edit.text.clone(),
+                });
+            }
+            Err(message) => return Err(Refusal::VerifyFailed { message }),
+        }
+    }
+    let (text, landed) = apply(src, &all, &wrap);
+    match stands(&text, &landed, &all) {
+        Ok(true) => Ok((
+            all.iter()
+                .zip(&wrap)
+                .map(|(p, &w)| Edit {
+                    start: p.edit.start,
+                    end: p.edit.end,
+                    text: if w {
+                        format!("({})", p.edit.text)
+                    } else {
+                        p.edit.text.clone()
+                    },
+                })
+                .collect(),
+            text,
+        )),
+        Ok(false) => Err(Refusal::VerifyFailed {
+            message: "an edit no longer stands as the expression it was rendered as".to_string(),
+        }),
+        Err(message) => Err(Refusal::VerifyFailed { message }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rewrite every match of `pattern` in `src` with `template`.
+    fn rewrite(pattern: &str, template: &str, src: &str) -> Result<String, Refusal> {
+        let p = Pattern::prepare(pattern).expect("pattern");
+        let t = Template::prepare(template, &p).expect("template");
+        let parsed = ruff_python_parser::parse_module(src).expect("source parses");
+        let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+        Ok(plan(src, &parsed, &hits, &p, &t)?.map_or_else(|| src.to_string(), |pl| pl.text))
+    }
+
+    #[test]
+    fn rewrites() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            // Captures keep their own bytes.
+            ("$X.has_key($K)", "$K in $X", "d.has_key( k )\n", "k in d\n"),
+            // Enclosing parentheses stay where they were, never doubled.
+            ("$A.add($B)", "$A + $B", "y = (a.add(b))\n", "y = (a + b)\n"),
+            // A bare splice that would bind differently gets one pair.
+            (
+                "$A.add($B)",
+                "$A + $B",
+                "y = a.add(b) * 2\n",
+                "y = (a + b) * 2\n",
+            ),
+            ("$A.add($B)", "$A + $B", "a.add(b).c\n", "(a + b).c\n"),
+            // A capture that would bind differently in the template, too.
+            ("double($X)", "$X * 2", "double(a + b)\n", "(a + b) * 2\n"),
+            ("double($X)", "$X * 2", "double(a)\n", "a * 2\n"),
+            // Runs: their whole span, or nothing and no dangling comma.
+            (
+                "f($X, *$A)",
+                "g($X, *$A)",
+                "f(1, 2, k=3)\nf(1)\n",
+                "g(1, 2, k=3)\ng(1)\n",
+            ),
+            // Keyword rest, contiguous.
+            (
+                "f(a=$A, **$K)",
+                "g(**$K, a=$A)",
+                "f(a=1, b=2)\n",
+                "g(b=2, a=1)\n",
+            ),
+            // Nested matches: outermost wins, the inner one is left for a rerun.
+            ("f($X)", "g($X)", "f(f(1))\n", "g(f(1))\n"),
+            // An attribute-name capture written back as a name.
+            ("$O.$M()", "call($O, $M)", "a.b()\n", "call(a, b)\n"),
+        ];
+        for (pattern, template, src, want) in cases {
+            assert_eq!(
+                rewrite(pattern, template, src).as_deref(),
+                Ok(*want),
+                "{pattern} -> {template} over {src:?}"
+            );
+        }
+    }
+
+    /// A template equal to its pattern leaves every byte alone, layout and
+    /// keyword order included.
+    #[test]
+    fn identity_is_byte_identical() {
+        for (pattern, src) in [
+            ("f($X)", "f( 1 )\n"),
+            ("f(a=$A, b=$B)", "f(b=2, a=1)\n"),
+            (
+                "$X.filter(*$A).first()",
+                "q.filter(\n    a,  # why\n    b,\n).first()\n",
+            ),
+        ] {
+            assert_eq!(
+                rewrite(pattern, pattern, src).as_deref(),
+                Ok(src),
+                "{pattern}"
+            );
+        }
+        // An equivalent spelling is a no-op too: nothing changes in the tree.
+        assert_eq!(
+            rewrite("f($X)", "f( $X )", "f(1)\n").as_deref(),
+            Ok("f(1)\n")
+        );
+    }
+
+    #[test]
+    fn refusals() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "f(a=$A, b=$B)",
+                "g(a=$A, b=$B)",
+                "f(b=2, a=1)\n",
+                "out of source order",
+            ),
+            (
+                "f(a=$A, **$K)",
+                "g(a=$A, **$K)",
+                "f(c=3, a=1, d=4)\n",
+                "out of source order",
+            ),
+            (
+                "f($X, $Y)",
+                "g($X)",
+                "f(\n    1,  # one\n    2,\n)\n",
+                "comment",
+            ),
+            (
+                "$X.upper()",
+                "str.upper($X, \"x\")",
+                "f\"{a.upper()}\"\n",
+                "f-string",
+            ),
+        ];
+        for (pattern, template, src, needle) in cases {
+            let p = Pattern::prepare(pattern).expect("pattern");
+            let t = Template::prepare(template, &p).expect("template");
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+            let e = plan(src, &parsed, &hits, &p, &t)
+                .expect_err(pattern)
+                .to_string();
+            assert!(e.contains(needle), "{pattern}: {e}");
+        }
+        // A comment inside a capture the template writes back survives.
+        assert_eq!(
+            rewrite("f($X)", "g($X)", "f([\n    1,  # one\n])\n").as_deref(),
+            Ok("g([\n    1,  # one\n])\n")
+        );
+    }
+
+    #[test]
+    fn templates_refuse_what_cannot_render() {
+        let p = Pattern::prepare("f($X, *$A)").expect("pattern");
+        for (template, needle) in [
+            ("", "deletes"),
+            ("g(_)", "`_`"),
+            ("g($Y)", "never captures"),
+            ("g($A)", "binds *$A"),
+            ("x = $X", "single expression"),
+        ] {
+            let e = Template::prepare(template, &p).expect_err(template);
+            assert!(e.contains(needle), "{template}: {e}");
+        }
+    }
+
+    /// D132's hazard, pinned: prefixing every line of a template changes the
+    /// value of a triple-quoted string inside it and still parses. The
+    /// string-aware re-indenter leaves those lines alone.
+    #[test]
+    fn reindentation_skips_lines_inside_strings() {
+        let template = "f(\n    \"\"\"one\ntwo\n\"\"\",\n    $X,\n)";
+        let p = Pattern::prepare("old($X)").expect("pattern");
+        let t = Template::prepare(template, &p).expect("template");
+        let src = "class A:\n    def m(self):\n        return old(1)\n";
+        let parsed = ruff_python_parser::parse_module(src).expect("parses");
+        let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+        let out = plan(src, &parsed, &hits, &p, &t)
+            .expect("plans")
+            .expect("edits")
+            .text;
+        assert_eq!(
+            out,
+            "class A:\n    def m(self):\n        return f(\n            \"\"\"one\ntwo\n\"\"\",\n            1,\n        )\n"
+        );
+
+        // Naive: every line start, strings or not. Parses, and is wrong.
+        let tree = |code: &str| *parse_expression(code).expect("parses").into_syntax().body;
+        let filled = template.replace("$X", "1");
+        let naive = tree(&filled.replace('\n', "\n        "));
+        let aware = tree(&out[out.find("f(").expect("a call")..out.len() - 1]);
+        let want = tree(&filled);
+        assert_ne!(ComparableExpr::from(&naive), ComparableExpr::from(&want));
+        assert_eq!(ComparableExpr::from(&aware), ComparableExpr::from(&want));
+
+        // The f-string boundary: a line starting exactly at the closing quote.
+        let f = "f\"\"\"{a}\n\"\"\"";
+        assert_eq!(indentable_line_starts(f), Vec::<usize>::new());
+        assert_eq!(indentable_line_starts("g(\n1)"), vec![3]);
+    }
+}

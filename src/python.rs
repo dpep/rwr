@@ -1,14 +1,18 @@
 //! Python: parsing, pattern preparation and structural search (D132).
 //!
 //! A pipeline of its own, deliberately: ruff's owned AST and Prism's borrowed
-//! nodes share no useful trait, so this mirrors the Ruby find path rather than
-//! abstracting over it. Only `find` exists so far; residue and suppression
-//! directives are not computed for Python, and the CLI says so.
+//! nodes share no useful trait, so this mirrors the Ruby paths rather than
+//! abstracting over them. `find` searches; `apply` is the `check`/`rewrite`
+//! evaluator, with `rewrite` doing the splicing. `directives` reads `# rwr:ignore`;
+//! residue is not computed for Python yet, and the CLI says so.
 
+mod apply;
 pub(crate) mod directives;
 mod matcher;
 mod pattern;
+mod rewrite;
 
+pub(crate) use apply::Engine;
 pub(crate) use pattern::Pattern;
 
 use std::ops::Range;

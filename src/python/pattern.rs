@@ -33,6 +33,11 @@ pub(crate) struct Var {
     /// Binding slot shared by every occurrence of one name; `None` when anonymous.
     pub(crate) slot: Option<usize>,
     pub(crate) arity: Arity,
+    /// The capture name, sigil and `$` excluded; `None` when anonymous.
+    pub(crate) name: Option<String>,
+    /// The placeholder in the substituted source. Its sigil, if any, sits
+    /// immediately before it as Python's own `*` / `**`.
+    pub(crate) at: TextRange,
     /// As written, sigil included, for diagnostics.
     text: String,
 }
@@ -95,14 +100,14 @@ impl Pattern {
             )));
         }
         let mut scanned = scan(pattern);
-        let (mut source, ranges) = substitute(pattern, &scanned);
+        let (mut source, mut ranges) = substitute(pattern, &scanned);
         // A `_` or `$X` inside a string or comment is text, not a metavariable:
         // `"_".join(parts)` must match the literal `"_"`.
         let keep = outside_strings(&source, &ranges);
         if keep.iter().any(|k| !k) {
             let mut k = keep.iter();
             scanned.retain(|_| *k.next().unwrap_or(&true));
-            source = substitute(pattern, &scanned).0;
+            (source, ranges) = substitute(pattern, &scanned);
         }
 
         let root = match parse_expression(&source) {
@@ -121,7 +126,8 @@ impl Pattern {
         let mut slot_of: HashMap<&str, usize> = HashMap::new();
         let vars: Vec<Var> = scanned
             .iter()
-            .map(|s| {
+            .zip(&ranges)
+            .map(|(s, at)| {
                 let slot = s.name.as_deref().map(|n| {
                     let next = slot_of.len();
                     *slot_of.entry(n).or_insert(next)
@@ -129,6 +135,8 @@ impl Pattern {
                 Var {
                     slot,
                     arity: s.arity,
+                    name: s.name.clone(),
+                    at: *at,
                     text: pattern[s.sigil_start..s.end].to_string(),
                 }
             })
@@ -147,6 +155,24 @@ impl Pattern {
 
     pub(crate) fn root(&self) -> &Expr {
         &self.root
+    }
+
+    /// The pattern with every metavariable replaced by its placeholder.
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Every metavariable occurrence, in source order.
+    pub(crate) fn vars(&self) -> &[Var] {
+        &self.vars
+    }
+
+    /// The binding slot of the capture called `name`, sigil excluded.
+    pub(crate) fn slot(&self, name: &str) -> Option<usize> {
+        self.vars
+            .iter()
+            .find(|v| v.name.as_deref() == Some(name))
+            .and_then(|v| v.slot)
     }
 
     pub(crate) fn slots(&self) -> usize {

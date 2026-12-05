@@ -53,6 +53,8 @@ pub(crate) struct Finding {
     /// over what the body plainly does and cannot itself check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) via: Option<&'static str>,
+    /// `ruby` or `python`, as on a `find` row.
+    pub(crate) lang: &'static str,
 }
 
 /// A site a rule would rewrite, with somewhere to point.
@@ -862,6 +864,7 @@ impl Engine {
                                                 &ctx.sigs,
                                             )
                                             .then_some("signature"),
+                                            lang: "ruby",
                                         });
                                     }
                                     Ok(None)
