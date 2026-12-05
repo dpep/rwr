@@ -12,6 +12,7 @@ pub(crate) mod erb;
 pub(crate) mod hierarchy;
 pub(crate) mod pattern;
 pub(crate) mod profile;
+pub(crate) mod python;
 pub(crate) mod residue;
 pub(crate) mod rewrite;
 pub(crate) mod ruby;

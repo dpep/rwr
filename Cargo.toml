@@ -44,6 +44,11 @@ memchr = "2"
 memmap2 = "0.9"
 rayon = "1"
 ruby-prism = "1"
+# Python (D132). "Internal component" crates whose API breaks on any bump:
+# pinned exactly, upgraded deliberately.
+ruff_python_ast = "=0.0.23"
+ruff_python_parser = "=0.0.23"
+ruff_text_size = "=0.0.23"
 
 [dev-dependencies]
 tempfile = "3"

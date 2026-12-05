@@ -24,16 +24,48 @@ const EXCLUDED_DIRS: &[&str] = &["vendor", "node_modules", "tmp", "log"];
 /// Specific generated files, matched by their trailing path.
 const EXCLUDED_FILES: &[&str] = &["db/schema.rb", "db/structure.sql"];
 
+/// Python's vendored and generated directories, the counterpart of
+/// `EXCLUDED_DIRS`. Separate because Rails' list is wrong for Python: a package
+/// named `log` or `tmp` is ordinary source.
+const PYTHON_EXCLUDED_DIRS: &[&str] = &[
+    ".venv",
+    "venv",
+    "site-packages",
+    "__pycache__",
+    ".tox",
+    "node_modules",
+];
+
+fn has_component(relative: &Path, dirs: &[&str]) -> bool {
+    relative
+        .components()
+        .any(|c| dirs.contains(&c.as_os_str().to_string_lossy().as_ref()))
+}
+
 fn is_excluded(path: &Path, root: &Path) -> bool {
     let relative = path.strip_prefix(root).unwrap_or(path);
-    if relative
-        .components()
-        .any(|c| EXCLUDED_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
-    {
+    if has_component(relative, EXCLUDED_DIRS) {
         return true;
     }
     let shown = relative.to_string_lossy().replace('\\', "/");
     EXCLUDED_FILES.iter().any(|f| shown.ends_with(f))
+}
+
+fn is_excluded_python(path: &Path, root: &Path) -> bool {
+    has_component(
+        path.strip_prefix(root).unwrap_or(path),
+        PYTHON_EXCLUDED_DIRS,
+    )
+}
+
+/// Extensions that hold Python source (D132).
+const PYTHON_EXTENSIONS: &[&str] = &["py", "pyi"];
+
+/// Whether a path holds Python source.
+pub(crate) fn is_python(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PYTHON_EXTENSIONS.contains(&e))
 }
 
 /// Extensions that hold Ruby source.
@@ -151,13 +183,20 @@ fn prune_contained<'a>(roots: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
-/// Ruby files under `roots`, gitignore-aware, and how many templates were
-/// walked past.
+/// What one walk found, by language.
+#[derive(Debug, Default)]
+pub(crate) struct Walked {
+    pub(crate) ruby: Vec<PathBuf>,
+    pub(crate) templates: Vec<PathBuf>,
+    pub(crate) python: Vec<PathBuf>,
+}
+
+/// Ruby files, templates and Python files under `roots`, gitignore-aware.
 ///
-/// An empty `roots` means the current directory, matching rg. The templates are
-/// counted in the same pass, because a second walk to answer "what did you not
-/// look at" would cost as much as the first.
-pub(crate) fn walk(roots: &[String], include_vendored: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
+/// An empty `roots` means the current directory, matching rg. Everything is
+/// collected in the same pass, because a second walk to answer "what did you
+/// not look at" would cost as much as the first.
+pub(crate) fn walk_all(roots: &[String], include_vendored: bool) -> Walked {
     let roots: Vec<&str> = if roots.is_empty() {
         vec!["."]
     } else {
@@ -188,18 +227,27 @@ pub(crate) fn walk(roots: &[String], include_vendored: bool) -> (Vec<PathBuf>, V
     // *searched*, and "here are the three views that mention this name" beats
     // "356 files were not searched" by a wide margin.
     let templates = Arc::new(Mutex::new(Vec::new()));
+    let python = Arc::new(Mutex::new(Vec::new()));
     let owned_roots: Vec<String> = roots.iter().map(|r| (*r).to_string()).collect();
 
     builder.build_parallel().run(|| {
         let found = Arc::clone(&found);
         let templates = Arc::clone(&templates);
+        let python = Arc::clone(&python);
         let roots = owned_roots.clone();
         Box::new(move |entry| {
             if let Ok(entry) = entry {
                 let path = entry.into_path();
-                let wanted =
-                    !include_vendored && roots.iter().any(|r| is_excluded(&path, Path::new(r)));
-                if !wanted {
+                let excluded = |by: fn(&Path, &Path) -> bool| {
+                    !include_vendored && roots.iter().any(|r| by(&path, Path::new(r)))
+                };
+                if is_python(&path) {
+                    if !excluded(is_excluded_python)
+                        && let Ok(mut sink) = python.lock()
+                    {
+                        sink.push(path);
+                    }
+                } else if !excluded(is_excluded) {
                     if is_ruby(&path) {
                         if let Ok(mut sink) = found.lock() {
                             sink.push(path);
@@ -215,16 +263,19 @@ pub(crate) fn walk(roots: &[String], include_vendored: bool) -> (Vec<PathBuf>, V
         })
     });
 
-    let mut files = Arc::try_unwrap(found)
-        .map(|m| m.into_inner().unwrap_or_default())
-        .unwrap_or_default();
-    let mut templates = Arc::try_unwrap(templates)
-        .map(|m| m.into_inner().unwrap_or_default())
-        .unwrap_or_default();
-    // Sorted so output is deterministic regardless of walk order.
-    files.sort();
-    templates.sort();
-    (files, templates)
+    let take = |m: Arc<Mutex<Vec<PathBuf>>>| {
+        let mut files = Arc::try_unwrap(m)
+            .map(|m| m.into_inner().unwrap_or_default())
+            .unwrap_or_default();
+        // Sorted so output is deterministic regardless of walk order.
+        files.sort();
+        files
+    };
+    Walked {
+        ruby: take(found),
+        templates: take(templates),
+        python: take(python),
+    }
 }
 
 /// Whole-identifier occurrences of `needle` in `haystack`, as byte offsets.

@@ -1,0 +1,185 @@
+//! Python: parsing, pattern preparation and structural search (D132).
+//!
+//! A pipeline of its own, deliberately: ruff's owned AST and Prism's borrowed
+//! nodes share no useful trait, so this mirrors the Ruby find path rather than
+//! abstracting over it. Only `find` exists so far; residue and suppression
+//! directives are not computed for Python, and the CLI says so.
+
+mod matcher;
+mod pattern;
+
+pub(crate) use pattern::Pattern;
+
+use std::ops::Range;
+
+/// Stack for a thread that parses or searches Python. ruff's parser and the
+/// search recurse over input someone else wrote, and an overflow aborts the
+/// whole run rather than failing one file.
+pub(crate) const STACK: usize = 256 << 20;
+
+/// Why a file yielded no tree.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unparsed;
+
+/// Every match of `pattern` in `src`, as byte ranges, nested matches included.
+///
+/// A file that is not UTF-8 or has any syntax error is `Unparsed`: reported,
+/// never recovered into a guessed tree.
+pub(crate) fn find(pattern: &Pattern, src: &[u8]) -> Result<Vec<Range<usize>>, Unparsed> {
+    let text = std::str::from_utf8(src).map_err(|_| Unparsed)?;
+    let parsed = ruff_python_parser::parse_module(text).map_err(|_| Unparsed)?;
+    Ok(matcher::search(pattern, parsed.syntax())
+        .into_iter()
+        .map(|r| r.start().to_usize()..r.end().to_usize())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruff_python_ast::{Expr, Stmt};
+    use ruff_text_size::Ranged;
+
+    fn texts(pattern: &str, src: &str) -> Vec<String> {
+        let p = Pattern::prepare(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        find(&p, src.as_bytes())
+            .expect("parses")
+            .into_iter()
+            .map(|r| src[r].to_string())
+            .collect()
+    }
+
+    /// Premise: an expression's range excludes its enclosing parentheses, so a
+    /// match reports `a + b`, not `(a + b)`.
+    #[test]
+    fn expression_range_excludes_enclosing_parens() {
+        let parsed = ruff_python_parser::parse_module("x = (a + b)\n").expect("parses");
+        let Stmt::Assign(assign) = &parsed.syntax().body[0] else {
+            panic!("an assignment")
+        };
+        assert!(matches!(*assign.value, Expr::BinOp(_)));
+        assert_eq!(assign.value.range().start().to_usize(), 5);
+        assert_eq!(assign.value.range().end().to_usize(), 10);
+        assert_eq!(texts("$A + $B", "x = (a + b)\n"), ["a + b"]);
+    }
+
+    /// Premise: a syntax error is an error, not a recovered tree.
+    #[test]
+    fn a_syntax_error_is_unparsed_not_recovered() {
+        let p = Pattern::prepare("f($X)").expect("valid");
+        assert_eq!(find(&p, b"f(1)\ndef broken(:\n"), Err(Unparsed));
+        assert_eq!(find(&p, b"f(\xff)\n"), Err(Unparsed));
+    }
+
+    #[test]
+    fn matching_cases() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            // Runs take any number of positional elements.
+            ("f(*$A)", "f()\nf(1, 2)\ng(1)\n", &["f()", "f(1, 2)"]),
+            ("f($X, *_)", "f()\nf(1)\nf(1, 2)\n", &["f(1)", "f(1, 2)"]),
+            ("[*_, $L]", "[1, 2, 3]\n[]\n", &["[1, 2, 3]"]),
+            // A run binds a sequence, and a repeat must be equal to it.
+            (
+                "f(*$A) + g(*$A)",
+                "f(1, 2) + g(1, 2)\nf(1) + g(2)\n",
+                &["f(1, 2) + g(1, 2)"],
+            ),
+            // Repeated $X: AST equality, not text -- spacing and parens differ.
+            (
+                "$X == $X",
+                "a.b == a . b\na == b\n(c) == c\n",
+                &["a.b == a . b", "(c) == c"],
+            ),
+            // Nested matches are all reported (D15).
+            ("f($X)", "f(f(1))\n", &["f(f(1))", "f(1)"]),
+            // Keywords match by name in any order, and extra ones fail
+            // unless `**` takes them.
+            (
+                "f(a=$A, b=$B)",
+                "f(b=2, a=1)\nf(a=1)\nf(a=1, b=2, c=3)\n",
+                &["f(b=2, a=1)"],
+            ),
+            ("f(a=$A, **_)", "f(a=1, c=3)\nf(c=3)\n", &["f(a=1, c=3)"]),
+            ("f(*_)", "f(1)\nf(1, k=2)\n", &["f(1)"]),
+            ("f(*_, **_)", "f(1)\nf(1, k=2)\n", &["f(1)", "f(1, k=2)"]),
+            // Attribute names bind as identifiers.
+            ("$O.$M()", "a.b()\nc()\n", &["a.b()"]),
+            ("$O.$M.$M", "a.x.x\na.x.y\n", &["a.x.x"]),
+            // Literal subtrees compare structurally.
+            (
+                "$X.filter(*$A).first()",
+                "q.filter(a, b).first()\nq.filter().first(1)\n",
+                &["q.filter(a, b).first()"],
+            ),
+            ("not $X", "not a\n-a\n", &["not a"]),
+            (
+                "$A if $B else $C",
+                "x = 1 if c else 2\n",
+                &["1 if c else 2"],
+            ),
+            (
+                "await $X",
+                "async def f():\n    await g()\n",
+                &["await g()"],
+            ),
+            ("lambda: $B", "lambda: 1\nlambda x: 1\n", &["lambda: 1"]),
+            ("$D[$K]", "d['k']\n", &["d['k']"]),
+            ("$S[$A:$B]", "s[1:2]\ns[1:]\n", &["s[1:2]"]),
+            ("{$K: $V}", "{1: 2}\n{1: 2, 3: 4}\n", &["{1: 2}"]),
+            ("$A < $B < $C", "a < b < c\na < b\n", &["a < b < c"]),
+            (
+                r#""_".join($X)"#,
+                "'_'.join(xs)\n'-'.join(xs)\n",
+                &["'_'.join(xs)"],
+            ),
+            // The gettext collision D32's `_` trade accepts: `_` is a wildcard.
+            (
+                "_(\"hi\")",
+                "_(\"hi\")\ngettext(\"hi\")\n",
+                &["_(\"hi\")", "gettext(\"hi\")"],
+            ),
+            // Matches inside decorators, defaults and annotations too.
+            (
+                "f($X)",
+                "@f(1)\ndef g(a=f(2)) -> f(3): pass\n",
+                &["f(1)", "f(2)", "f(3)"],
+            ),
+        ];
+        for (pattern, src, want) in cases {
+            assert_eq!(texts(pattern, src), *want, "{pattern} over {src:?}");
+        }
+    }
+
+    /// Identity: a pattern that is the source itself matches the source, at its
+    /// own range -- the range arithmetic round-trips.
+    #[test]
+    fn a_pattern_matches_its_own_source() {
+        for src in [
+            "a.b(c, *d, e=f, **g)",
+            "[x for x in y if x]",
+            "f\"{a!r:>{w}}\"",
+            "lambda a, *b, c=1, **d: (a, b)",
+            "x[1:2, ::3]",
+            "{**a, 'b': c}",
+        ] {
+            assert_eq!(texts(src, src), [src], "{src}");
+        }
+    }
+
+    /// Deeply nested input must not abort the run. ruff's parser and the
+    /// search both recurse, so this runs on a thread with rwr's worker stack.
+    #[test]
+    fn deep_nesting_does_not_abort() {
+        let depth = 10_000;
+        let src = format!("{}x{}\n", "(".repeat(depth), ")".repeat(depth))
+            + &format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth));
+        let p = Pattern::prepare("[$X]").expect("valid");
+        let result = std::thread::Builder::new()
+            .stack_size(crate::python::STACK)
+            .spawn(move || find(&p, src.as_bytes()).map(|v| v.len()))
+            .expect("spawns")
+            .join()
+            .expect("does not panic");
+        assert!(matches!(result, Ok(_) | Err(Unparsed)));
+    }
+}

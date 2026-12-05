@@ -1762,8 +1762,9 @@ fn structured_output_names_its_own_shape() {
         // `rejections`; 4 added `unparsed`; 5 added the `dynamic` residue
         // context and made `residue` absent when no name moved; 6 gave `find`
         // the accounting `check` had and added `unreadable` and
-        // `unknown_suppressions` to both.
-        assert_eq!(doc["schema"], 6, "{text}");
+        // `unknown_suppressions` to both; 7 made `find` multi-language, with
+        // `lang` on every row.
+        assert_eq!(doc["schema"], 7, "{text}");
         assert_eq!(doc["rwr_version"], env!("CARGO_PKG_VERSION"), "{text}");
     }
 }
@@ -5485,4 +5486,258 @@ fn a_splat_beside_a_hash_rest_matches_each_call_once() {
         std::fs::read_to_string(&file).expect("read back"),
         "bar(1, a: 2)\nbar(a: 1)\n"
     );
+}
+
+/// A temp directory holding the named files.
+fn files(entries: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for (name, source) in entries {
+        let path = dir.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir");
+        }
+        std::fs::write(path, source).expect("write");
+    }
+    dir
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json")
+}
+
+/// Python find, end to end: matches labelled `python`, and the report names
+/// what it searched and what it does not compute -- residue left absent would
+/// read as "nothing left over".
+#[test]
+fn python_find_reports_matches_and_what_it_does_not_compute() {
+    let dir = files(&[(
+        "app/widget.py",
+        "w = Widget.objects.filter(a, b).first()\nv = q.filter().first(1)\n",
+    )]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "$X.filter(*$A).first()", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let matches = doc["matches"].as_array().expect("matches");
+    assert_eq!(matches.len(), 1, "{doc}");
+    assert_eq!(matches[0]["lang"], "python");
+    assert_eq!(matches[0]["line"], 1);
+    assert_eq!(matches[0]["byte_start"], 4);
+    assert_eq!(doc["languages"], serde_json::json!(["python"]));
+    let not_computed: Vec<&str> = doc["not_computed"]
+        .as_array()
+        .expect("not_computed")
+        .iter()
+        .filter_map(|n| n["what"].as_str())
+        .collect();
+    assert_eq!(not_computed, ["residue", "suppressions"]);
+    // A Python-only repo says nothing about Ruby.
+    assert_eq!(doc["not_searched"], serde_json::json!([]));
+
+    let text = rwr(&["find", "$X.filter(*$A).first()", path]);
+    assert!(
+        stderr(&text).contains("not computed for Python"),
+        "{}",
+        stderr(&text)
+    );
+    assert!(!stderr(&text).contains("Ruby"), "{}", stderr(&text));
+}
+
+/// Runs, repeated metavariables and nesting, through the binary.
+#[test]
+fn python_pattern_semantics_reach_the_cli() {
+    let dir = files(&[("m.py", "f()\nf(1, 2)\nx == x\nx == y\ng(g(1))\n")]);
+    let cases: &[(&str, &[u64])] = &[
+        ("f(*$A)", &[1, 2]),
+        ("$X == $X", &[3]),
+        // Nested matches are all reported (D15).
+        ("g($X)", &[5, 5]),
+    ];
+    for (pattern, lines) in cases {
+        let out = rwr(&["find", pattern, dir.path().to_str().unwrap(), "-J"]);
+        let doc = json(&out);
+        let got: Vec<u64> = doc["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .filter_map(|m| m["line"].as_u64())
+            .collect();
+        assert_eq!(got, *lines, "{pattern}: {doc}");
+    }
+}
+
+/// A Python file that does not parse is named, not silently passed over.
+#[test]
+fn an_unparseable_python_file_is_reported() {
+    let dir = files(&[("ok.py", "f(1)\n"), ("broken.py", "def broken(:\n")]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "f($X)", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "a match still succeeds");
+    let unparsed = json(&out)["unparsed"].to_string();
+    assert!(unparsed.contains("broken.py"), "{unparsed}");
+
+    let none = rwr(&["find", "nope($X)", path]);
+    assert_eq!(none.status.code(), Some(1));
+    assert!(
+        stderr(&none).contains("1 Python file(s) did not parse"),
+        "{}",
+        stderr(&none)
+    );
+}
+
+/// Patterns Python find cannot honour are refused up front, exit 3.
+#[test]
+fn python_patterns_it_cannot_match_are_refused() {
+    let dir = files(&[("m.py", "x = 1\n")]);
+    let cases = [
+        ("def $F(): pass", "statements"),
+        ("[$X for y in z]", "comprehension"),
+    ];
+    for (pattern, needle) in cases {
+        let out = rwr(&["find", pattern, dir.path().to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(3), "{pattern}");
+        assert!(stderr(&out).contains(needle), "{pattern}: {}", stderr(&out));
+    }
+}
+
+/// A Ruby-only repo answers exactly as it did before Python existed: the same
+/// stdout and stderr with or without `--lang ruby`, and no word of Python.
+#[test]
+fn a_ruby_only_repo_is_unchanged_by_python_support() {
+    let dir = fixture("class Foo\n  def bar\n    return nil\n  end\nend\n");
+    let path = dir.path().to_str().unwrap();
+    for pattern in ["return nil", "$A if $B else $C", "Foo#bar"] {
+        let plain = rwr(&["find", pattern, path]);
+        let ruby = rwr(&["find", "--lang", "ruby", pattern, path]);
+        assert_eq!(plain.status.code(), ruby.status.code(), "{pattern}");
+        assert_eq!(plain.stdout, ruby.stdout, "{pattern}");
+        assert_eq!(plain.stderr, ruby.stderr, "{pattern}");
+        assert!(
+            !stderr(&plain).contains("Python"),
+            "{pattern}: {}",
+            stderr(&plain)
+        );
+    }
+    // Invalid Ruby, valid Python: still the Ruby pattern error it always was.
+    assert_eq!(
+        rwr(&["find", "$A if $B else $C", path]).status.code(),
+        Some(3)
+    );
+}
+
+/// One pattern, both languages, each match labelled.
+#[test]
+fn a_mixed_repo_searches_both_languages() {
+    let dir = files(&[("a.rb", "foo(1)\n"), ("b.py", "foo(2)\n")]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "foo($X)", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let langs: Vec<&str> = doc["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .filter_map(|m| m["lang"].as_str())
+        .collect();
+    assert_eq!(langs, ["ruby", "python"], "{doc}");
+    assert_eq!(doc["languages"], serde_json::json!(["ruby", "python"]));
+
+    let only = rwr(&["find", "--lang", "python", "foo($X)", path, "-j"]);
+    assert_eq!(json(&only)["matches"].as_array().map(Vec::len), Some(1));
+}
+
+/// A pattern valid in only one language searches that one, and counts the
+/// files of the other it did not search.
+#[test]
+fn a_mixed_repo_counts_files_the_pattern_cannot_search() {
+    let dir = files(&[
+        ("a.rb", "s[1]\n"),
+        ("b.rb", "t\n"),
+        ("c.py", "x = 1 if c else 2\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "$A if $B else $C", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["languages"], serde_json::json!(["python"]));
+    assert_eq!(doc["not_searched"][0]["lang"], "ruby");
+    assert_eq!(doc["not_searched"][0]["files"], 2);
+
+    let text = rwr(&["find", "$A if $B else $C", path]);
+    assert!(
+        stderr(&text).contains("2 Ruby file(s) not searched"),
+        "{}",
+        stderr(&text)
+    );
+}
+
+/// A method designator is Ruby's notation: refused when only Python was asked
+/// for, and in a mixed repo it searches Ruby and says Python was not searched.
+#[test]
+fn a_designator_is_ruby_only() {
+    let dir = files(&[
+        ("a.rb", "class Account\n  def foo; end\nend\n"),
+        ("b.py", "x\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let refused = rwr(&["find", "--lang", "python", "Account#foo", path]);
+    assert_eq!(refused.status.code(), Some(5), "{}", stderr(&refused));
+
+    let doc = json(&rwr(&["find", "Account#foo", path, "-j"]));
+    assert_eq!(doc["languages"], serde_json::json!(["ruby"]));
+    assert_eq!(doc["not_searched"][0]["lang"], "python");
+    assert_eq!(doc["not_searched"][0]["files"], 1);
+
+    // `Klass.name` is also a Python attribute, and with only Python asked for
+    // it is read as one.
+    let attr = files(&[("m.py", "Account.foo\n")]);
+    let out = rwr(&[
+        "find",
+        "--lang",
+        "python",
+        "Account.foo",
+        attr.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+/// Vendored Python is skipped by default, like vendored Ruby.
+#[test]
+fn vendored_python_is_skipped_unless_asked_for() {
+    let dir = files(&[
+        ("app.py", "f(1)\n"),
+        ("venv/lib/x.py", "f(2)\n"),
+        ("pkg/__pycache__/y.py", "f(3)\n"),
+        // A package named like a Rails directory is ordinary source.
+        ("log/z.py", "f(4)\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let count = |out: &Output| json(out)["matches"].as_array().map(Vec::len);
+    assert_eq!(count(&rwr(&["find", "f($X)", path, "-j"])), Some(2));
+    assert_eq!(
+        count(&rwr(&["find", "f($X)", path, "-j", "--include-vendored"])),
+        Some(4)
+    );
+}
+
+/// `--diff` scopes Python matches by their lines, as it does Ruby's.
+#[test]
+fn diff_scoping_applies_to_python() {
+    let dir = files(&[("app.py", "f(1)\n")]);
+    let path = dir.path();
+    git(path, &["init", "-q", "--initial-branch=main", "."]);
+    git(path, &["config", "user.email", "t@e.st"]);
+    git(path, &["config", "user.name", "t"]);
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "base"]);
+    std::fs::write(path.join("app.py"), "f(1)\nf(2)\n").expect("write");
+
+    let out = rwr(&["find", "f($X)", path.to_str().unwrap(), "--diff", "-j"]);
+    let lines: Vec<u64> = json(&out)["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .filter_map(|m| m["line"].as_u64())
+        .collect();
+    assert_eq!(lines, [2], "only the added line");
 }

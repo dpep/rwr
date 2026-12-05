@@ -7,6 +7,7 @@
 use crate::engine::{Finding, Rejection, Residue};
 use crate::pattern::{matcher, prefilter, prepare};
 use crate::profile;
+use crate::python;
 use crate::residue;
 use crate::rewrite;
 use crate::rule;
@@ -357,6 +358,14 @@ enum Command {
         /// Files or directories to search. Sugar for repeated `--path`.
         #[arg(value_name = "PATH", value_hint = clap::ValueHint::AnyPath)]
         paths: Vec<String>,
+
+        /// Search only this language's files (repeatable). Default: both.
+        ///
+        /// Each file is parsed by its extension. A pattern valid in only one
+        /// language searches that language, and the run reports how many
+        /// files of the other were not searched. Python is experimental.
+        #[arg(long = "lang", value_enum, value_name = "LANG")]
+        lang: Vec<Lang>,
     },
 
     /// Show what a rule would change, without writing. Serves both CI
@@ -478,6 +487,7 @@ pub fn run() -> ExitCode {
             (None, false) => Command::Find {
                 pattern,
                 paths: cli.paths,
+                lang: Vec::new(),
             },
             // Still read-only: the shorthand previews, and writing always
             // requires typing `rewrite` (D30).
@@ -495,7 +505,11 @@ pub fn run() -> ExitCode {
     };
 
     match command {
-        Command::Find { pattern, paths } => cmd_find(&pattern, &paths, &cli.common, out),
+        Command::Find {
+            pattern,
+            paths,
+            lang,
+        } => cmd_find(&pattern, &paths, &lang, &cli.common, out),
         Command::Test { rule } => cmd_test(&rule, out),
         // `-d` is `-r ''` with a name: an empty template is a deletion, and
         // spelling it as a flag says so out loud.
@@ -511,6 +525,7 @@ pub fn run() -> ExitCode {
             Mode::Check,
             &cli.common,
             out,
+            false,
         ),
         Command::Rewrite {
             rule,
@@ -524,6 +539,7 @@ pub fn run() -> ExitCode {
             Mode::Rewrite,
             &cli.common,
             out,
+            false,
         ),
     }
 }
@@ -784,6 +800,23 @@ fn report_unread(unparsed: &[String], unreadable: &[String]) {
         if files.len() > RESIDUE_DETAIL_CAP {
             eprintln!("  ... and {} more", files.len() - RESIDUE_DETAIL_CAP);
         }
+    }
+}
+
+/// Name the files of another language that did not parse.
+fn report_unparsed(files: &[String], lang: &str) {
+    if files.is_empty() {
+        return;
+    }
+    eprintln!(
+        "rwr: {} {lang} file(s) did not parse and were not read:",
+        files.len()
+    );
+    for file in files.iter().take(RESIDUE_DETAIL_CAP) {
+        eprintln!("  {file}");
+    }
+    if files.len() > RESIDUE_DETAIL_CAP {
+        eprintln!("  ... and {} more", files.len() - RESIDUE_DETAIL_CAP);
     }
 }
 
@@ -1070,6 +1103,8 @@ fn degradation(residues: &[Residue]) {
 struct Matches<'a> {
     schema: u32,
     rwr_version: &'static str,
+    /// The languages whose files this run searched.
+    languages: &'a [&'static str],
     matches: &'a [Found],
     /// Occurrences of the name this run could not account for.
     ///
@@ -1077,6 +1112,12 @@ struct Matches<'a> {
     /// entirely -- so the account of what a search could not see was text-only,
     /// which is principle 3's failure in the plane where an agent acts (D95).
     residue: &'a [Residue],
+    /// Files of a language present in scope that were not searched, because
+    /// the pattern is not valid in it or names a Ruby method.
+    not_searched: &'a [NotSearched],
+    /// What this run does not compute for a language it searched -- Python
+    /// residue and suppressions, so far. Absent work is named, not implied.
+    not_computed: &'a [NotComputed],
     /// What the directives in the searched files did, in the same fields
     /// `check` uses.
     #[serde(flatten)]
@@ -1164,6 +1205,7 @@ impl From<&Finding> for Found {
             byte_end: f.byte_end,
             text: f.text.clone(),
             via: f.via,
+            lang: "ruby",
         }
     }
 }
@@ -1186,9 +1228,83 @@ struct Found {
     /// on the accept side.
     #[serde(skip_serializing_if = "Option::is_none")]
     via: Option<&'static str>,
+    /// `ruby` or `python`.
+    lang: &'static str,
 }
 
-fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> ExitCode {
+/// A language `find` can search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Lang {
+    Ruby,
+    Python,
+}
+
+impl Lang {
+    fn as_str(self) -> &'static str {
+        match self {
+            Lang::Ruby => "ruby",
+            Lang::Python => "python",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Lang::Ruby => "Ruby",
+            Lang::Python => "Python",
+        }
+    }
+}
+
+/// Files of a language that were in scope and not searched, and why.
+///
+/// Only a language with files present gets one: silence about files that
+/// exist reads as "nothing there", while a note about files that do not
+/// exist is noise.
+#[derive(Debug, Serialize)]
+struct NotSearched {
+    lang: &'static str,
+    files: usize,
+    reason: String,
+}
+
+/// Something the report would carry for a language and does not compute yet.
+#[derive(Debug, Serialize)]
+struct NotComputed {
+    lang: &'static str,
+    what: &'static str,
+}
+
+/// What Python `find` does not compute yet, said rather than left absent.
+const PYTHON_NOT_COMPUTED: [NotComputed; 2] = [
+    NotComputed {
+        lang: "python",
+        what: "residue",
+    },
+    NotComputed {
+        lang: "python",
+        what: "suppressions",
+    },
+];
+
+fn report_not_searched(not_searched: &[NotSearched]) {
+    for n in not_searched {
+        let lang = if n.lang == "python" { "Python" } else { "Ruby" };
+        eprintln!(
+            "rwr: {} {lang} file(s) not searched -- {}",
+            n.files, n.reason
+        );
+    }
+}
+
+fn cmd_find(
+    pattern: &str,
+    paths: &[String],
+    langs: &[Lang],
+    common: &Common,
+    out: Output,
+) -> ExitCode {
+    let wanted = |l: Lang| langs.is_empty() || langs.contains(&l);
+
     // A method designator is not a shape, so it does not go through the pattern
     // path at all -- it needs the constraints, the lexical scope and the class
     // hierarchy that only the rule pipeline carries. Running the same pipeline
@@ -1215,25 +1331,44 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
     }
 
     if rule::method_notation(pattern).is_some() {
-        return cmd_apply(pattern, paths, None, Mode::Find, common, out);
+        if wanted(Lang::Ruby) {
+            return cmd_apply(
+                pattern,
+                paths,
+                None,
+                Mode::Find,
+                common,
+                out,
+                wanted(Lang::Python),
+            );
+        }
+        // `Account.objects` is an ordinary Python attribute, so with only
+        // Python asked for it is read as one. `#` is a comment in Python too,
+        // so a `#` designator can only have meant a Ruby method.
+        if pattern.contains('#') {
+            eprintln!(
+                "rwr: `{pattern}` names a Ruby method, and --lang python searches only Python \
+                 -- give a Python expression"
+            );
+            return Exit::Refused.into();
+        }
     }
 
-    let prepared = match prepare::prepare(pattern) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("rwr: {e}");
-            return Exit::PatternError.into();
+    // Each language prepares the pattern its own way (D132); `None` when the
+    // language is not asked for.
+    let ruby_pattern: Option<Result<prepare::Prepared, String>> = wanted(Lang::Ruby).then(|| {
+        let prepared = prepare::prepare(pattern).map_err(|e| e.to_string())?;
+        let single = {
+            let parsed = ruby_prism::parse(prepared.source.as_bytes());
+            matcher::pattern_root(&parsed.node()).is_some()
+        };
+        if !single {
+            return Err("a pattern must be a single expression".to_string());
         }
-    };
-
-    // Validate the pattern once, up front, for a clean error message.
-    {
-        let parsed = ruby_prism::parse(prepared.source.as_bytes());
-        if matcher::pattern_root(&parsed.node()).is_none() {
-            eprintln!("rwr: a pattern must be a single expression");
-            return Exit::PatternError.into();
-        }
-    }
+        Ok(prepared)
+    });
+    let python_pattern: Option<Result<python::Pattern, String>> =
+        wanted(Lang::Python).then(|| python::Pattern::prepare(pattern).map_err(|e| e.to_string()));
 
     let (scoped, named) = match targets(paths, common) {
         Ok(t) => t,
@@ -1253,15 +1388,212 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
         },
     };
 
-    let (files, templates) = profile::span_noted(
+    let walked = profile::span_noted(
         "walk",
         || {
-            let (found, templates) = source::walk(&scoped, common.include_vendored);
-            (only_changed(found, changed.as_ref()), templates)
+            let walked = source::walk_all(&scoped, common.include_vendored);
+            source::Walked {
+                ruby: only_changed(walked.ruby, changed.as_ref()),
+                templates: walked.templates,
+                python: only_changed(walked.python, changed.as_ref()),
+            }
         },
-        |(f, t)| format!("{} files, {} template(s)", f.len(), t.len()),
+        |w| {
+            let python = if w.python.is_empty() {
+                String::new()
+            } else {
+                format!(", {} Python file(s)", w.python.len())
+            };
+            format!(
+                "{} files, {} template(s){python}",
+                w.ruby.len(),
+                w.templates.len()
+            )
+        },
     );
 
+    // Which languages have files here. With none at all, Ruby stands in, so an
+    // invalid pattern over an empty scope is still the pattern error it was.
+    let nothing = walked.ruby.is_empty() && walked.templates.is_empty() && walked.python.is_empty();
+    let present = |l: Lang| {
+        wanted(l)
+            && match l {
+                Lang::Ruby => !walked.ruby.is_empty() || !walked.templates.is_empty() || nothing,
+                Lang::Python => !walked.python.is_empty() || (nothing && !wanted(Lang::Ruby)),
+            }
+    };
+    let ruby_ready = ruby_pattern.as_ref().and_then(|p| p.as_ref().ok());
+    let python_ready = python_pattern.as_ref().and_then(|p| p.as_ref().ok());
+    let run_ruby = present(Lang::Ruby) && ruby_ready.is_some();
+    let run_python = present(Lang::Python) && python_ready.is_some();
+
+    let errors = [
+        (
+            Lang::Ruby,
+            ruby_pattern.as_ref().and_then(|p| p.as_ref().err()),
+        ),
+        (
+            Lang::Python,
+            python_pattern.as_ref().and_then(|p| p.as_ref().err()),
+        ),
+    ];
+    if !run_ruby && !run_python {
+        for (lang, error) in errors {
+            if let Some(e) = error
+                && present(lang)
+            {
+                eprintln!("rwr: {e}");
+            }
+        }
+        return Exit::PatternError.into();
+    }
+    let not_searched: Vec<NotSearched> = errors
+        .iter()
+        .filter(|(lang, _)| present(*lang))
+        .filter_map(|(lang, error)| {
+            let e = (*error)?;
+            Some(NotSearched {
+                lang: lang.as_str(),
+                files: match lang {
+                    Lang::Ruby => walked.ruby.len() + walked.templates.len(),
+                    Lang::Python => walked.python.len(),
+                },
+                reason: format!("the pattern is not valid {}: {e}", lang.title()),
+            })
+        })
+        .collect();
+
+    let ruby = match ruby_ready.filter(|_| run_ruby) {
+        Some(prepared) => scan_ruby(
+            pattern,
+            prepared,
+            &walked.ruby,
+            &walked.templates,
+            changed.as_ref(),
+        ),
+        None => RubyScan::default(),
+    };
+    let python = match python_ready.filter(|_| run_python) {
+        Some(p) => match scan_python(p, &walked.python, changed.as_ref()) {
+            Ok(scan) => scan,
+            Err(e) => {
+                eprintln!("rwr: {e}");
+                return Exit::Error.into();
+            }
+        },
+        None => PythonScan::default(),
+    };
+
+    let mut found = ruby.found;
+    found.extend(python.found);
+    found.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
+    let mut unreadable = ruby.unreadable;
+    unreadable.extend(python.unreadable);
+    unreadable.sort();
+
+    let languages: Vec<&'static str> = [(Lang::Ruby, run_ruby), (Lang::Python, run_python)]
+        .iter()
+        .filter(|(_, ran)| *ran)
+        .map(|(l, _)| l.as_str())
+        .collect();
+    let python_searched = run_python && !walked.python.is_empty();
+    let not_computed: &[NotComputed] = if python_searched {
+        &PYTHON_NOT_COMPUTED
+    } else {
+        &[]
+    };
+
+    match out {
+        Output::Text => {
+            for f in &found {
+                println!("{}:{}:{}: {}", f.file, f.line, f.col, f.text);
+            }
+            report_unread(&ruby.unparsed, &unreadable);
+            report_unparsed(&python.unparsed, "Python");
+            report_residue(&ruby.residues);
+            report_text_residue(&ruby.template_residue, ruby.templates_skipped);
+            report_not_searched(&not_searched);
+            if python_searched {
+                eprintln!(
+                    "rwr: Python support is experimental -- residue and `rwr:ignore` directives \
+                     are not computed for Python files"
+                );
+            }
+        }
+        _ => {
+            let mut unparsed = ruby.unparsed;
+            unparsed.extend(python.unparsed);
+            unparsed.sort();
+            // One document under both flags, `-J` being the same thing on one
+            // line. `-J` used to emit bare match rows, which had nowhere to put
+            // residue or the unread files -- so the account of blind spots
+            // vanished for anyone who chose the stream, and the tool's central
+            // promise held or not depending on a flag.
+            let emitted = {
+                emit_document(
+                    out,
+                    &Matches {
+                        schema: REPORT_SCHEMA,
+                        rwr_version: env!("CARGO_PKG_VERSION"),
+                        languages: &languages,
+                        matches: &found,
+                        residue: &ruby.residues,
+                        not_searched: &not_searched,
+                        not_computed,
+                        // A directive names a rule id and a bare pattern has
+                        // none, so this path reads no directives at all.
+                        audit: Audit {
+                            suppressed: &[],
+                            stale_suppressions: &[],
+                            unknown_suppressions: &[],
+                            malformed_directives: &[],
+                            template_directives: &[],
+                        },
+                        unseen: Unseen {
+                            template_residue: &ruby.template_residue,
+                            // Every template: this path parses none of them.
+                            templates_skipped: ruby.templates_skipped,
+                            unparsed: &unparsed,
+                            unreadable: &unreadable,
+                        },
+                        // A bare pattern names a shape, so there is no reading
+                        // to disclose.
+                        interpreted: None,
+                    },
+                )
+            };
+            if emitted.is_some() {
+                return Exit::Error.into();
+            }
+        }
+    }
+
+    profile::report();
+    if found.is_empty() {
+        Exit::Negative.into()
+    } else {
+        Exit::Ok.into()
+    }
+}
+
+/// What the Ruby half of a `find` run produced.
+#[derive(Default)]
+struct RubyScan {
+    found: Vec<Found>,
+    residues: Vec<Residue>,
+    unparsed: Vec<String>,
+    unreadable: Vec<String>,
+    template_residue: Vec<Residue>,
+    templates_skipped: usize,
+}
+
+fn scan_ruby(
+    pattern: &str,
+    prepared: &prepare::Prepared,
+    files: &[std::path::PathBuf],
+    templates: &[std::path::PathBuf],
+    changed: Option<&crate::diff::Changed>,
+) -> RubyScan {
     // Residue is collected across the parallel walk, so it needs a shared sink.
     let residues: std::sync::Mutex<Vec<Residue>> = std::sync::Mutex::new(Vec::new());
 
@@ -1272,7 +1604,7 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
     let anchors_for_filter: Vec<Vec<u8>> = {
         let parsed = ruby_prism::parse(prepared.source.as_bytes());
         matcher::pattern_root(&parsed.node())
-            .map(|root| residue::anchors(&root, &prepared, &Default::default()))
+            .map(|root| residue::anchors(&root, prepared, &Default::default()))
             .unwrap_or_default()
     };
     let filter = prefilter::Filter::new(&required_literals, &anchors_for_filter);
@@ -1312,10 +1644,10 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
             let mut hits = matcher::search(
                 &p_root,
                 &parsed.node(),
-                &prepared,
+                prepared,
                 &matcher::Criteria::none(),
             );
-            if let Some(changed) = changed.as_ref() {
+            if let Some(changed) = changed {
                 let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
                 hits.retain(|m| {
                     let (start, end) = rewrite::effective_range(&m.node);
@@ -1335,7 +1667,7 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
             // match to co-locate with. Correct scoping needs to know which
             // class the anchor belongs to -- which is receiver resolution, and
             // therefore Phase 2.
-            let anchors = residue::anchors(&p_root, &prepared, &Default::default());
+            let anchors = residue::anchors(&p_root, prepared, &Default::default());
             if !anchors.is_empty() {
                 let matched: Vec<(usize, usize)> = hits
                     .iter()
@@ -1379,6 +1711,7 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
                         // A bare pattern runs with `Criteria::none()`, so no
                         // signature can have contributed to it.
                         via: None,
+                        lang: "ruby",
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1419,7 +1752,7 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
         // A bare pattern has no rule id to attribute an occurrence to.
         .map(|a| (None, a.clone()))
         .collect();
-    let template_residue = text_residue(&templates, &tagged, &std::collections::HashSet::new());
+    let template_residue = text_residue(templates, &tagged, &std::collections::HashSet::new());
     // A pattern with no literal name claims nothing about completeness, so it
     // has no blind spot to report -- the same gate `check` applies.
     let templates_skipped = if tagged.is_empty() {
@@ -1428,63 +1761,99 @@ fn cmd_find(pattern: &str, paths: &[String], common: &Common, out: Output) -> Ex
         templates.len()
     };
 
-    match out {
-        Output::Text => {
-            for f in &found {
-                println!("{}:{}:{}: {}", f.file, f.line, f.col, f.text);
-            }
-            report_unread(&unparsed, &unreadable);
-            report_residue(&residues);
-            report_text_residue(&template_residue, templates_skipped);
-        }
-        _ => {
-            // One document under both flags, `-J` being the same thing on one
-            // line. `-J` used to emit bare match rows, which had nowhere to put
-            // residue or the unread files -- so the account of blind spots
-            // vanished for anyone who chose the stream, and the tool's central
-            // promise held or not depending on a flag.
-            let emitted = {
-                emit_document(
-                    out,
-                    &Matches {
-                        schema: REPORT_SCHEMA,
-                        rwr_version: env!("CARGO_PKG_VERSION"),
-                        matches: &found,
-                        residue: &residues,
-                        // A directive names a rule id and a bare pattern has
-                        // none, so this path reads no directives at all.
-                        audit: Audit {
-                            suppressed: &[],
-                            stale_suppressions: &[],
-                            unknown_suppressions: &[],
-                            malformed_directives: &[],
-                            template_directives: &[],
-                        },
-                        unseen: Unseen {
-                            template_residue: &template_residue,
-                            // Every template: this path parses none of them.
-                            templates_skipped,
-                            unparsed: &unparsed,
-                            unreadable: &unreadable,
-                        },
-                        // A bare pattern names a shape, so there is no reading
-                        // to disclose.
-                        interpreted: None,
-                    },
-                )
-            };
-            if emitted.is_some() {
-                return Exit::Error.into();
-            }
-        }
+    RubyScan {
+        found,
+        residues,
+        unparsed,
+        unreadable,
+        template_residue,
+        templates_skipped,
     }
+}
 
-    profile::report();
-    if found.is_empty() {
-        Exit::Negative.into()
-    } else {
-        Exit::Ok.into()
-    }
+/// What the Python half of a `find` run produced.
+#[derive(Default)]
+struct PythonScan {
+    found: Vec<Found>,
+    unparsed: Vec<String>,
+    unreadable: Vec<String>,
+}
+
+/// The Python counterpart of `scan_ruby`: a deliberate copy, not a shared
+/// abstraction, until both exist long enough to show what they share (D132).
+fn scan_python(
+    pattern: &python::Pattern,
+    files: &[std::path::PathBuf],
+    changed: Option<&crate::diff::Changed>,
+) -> Result<PythonScan, String> {
+    let unparsed: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let unreadable: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    // ruff's parser and the search recurse over the file's nesting, and a stack
+    // overflow aborts the run rather than failing one file.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .stack_size(python::STACK)
+        .build()
+        .map_err(|e| format!("cannot start the Python workers: {e}"))?;
+
+    let scanning = profile::now();
+    let found: Vec<Found> = pool.install(|| {
+        files
+            .par_iter()
+            .flat_map_iter(|path| {
+                let Ok(src) = std::fs::read(path) else {
+                    note(&unreadable, path);
+                    return Vec::new().into_iter();
+                };
+                let Ok(mut hits) = python::find(pattern, &src) else {
+                    note(&unparsed, path);
+                    return Vec::new().into_iter();
+                };
+                if let Some(changed) = changed {
+                    let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    hits.retain(|r| {
+                        let (first, _) = source::line_col(&src, r.start);
+                        let (last, _) = source::line_col(&src, r.end);
+                        changed.touches(&absolute, first, last)
+                    });
+                }
+                hits.into_iter()
+                    .map(|r| {
+                        let (line, col) = source::line_col(&src, r.start);
+                        Found {
+                            file: path.display().to_string(),
+                            line,
+                            col,
+                            byte_start: r.start,
+                            byte_end: r.end,
+                            text: source::span_text(&src, r.start, r.end),
+                            via: None,
+                            lang: "python",
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+            })
+            .collect()
+    });
+
+    let mut unparsed = unparsed.into_inner().unwrap_or_default();
+    unparsed.sort();
+    let mut unreadable = unreadable.into_inner().unwrap_or_default();
+    unreadable.sort();
+    profile::mark("scan python", scanning, || {
+        format!(
+            "{} matches, {} files, {} unparsed, {} unreadable",
+            found.len(),
+            files.len(),
+            unparsed.len(),
+            unreadable.len()
+        )
+    });
+    Ok(PythonScan {
+        found,
+        unparsed,
+        unreadable,
+    })
 }
 
 /// A file rwr would change, or did.
@@ -1517,7 +1886,10 @@ struct Changed {
 /// `find` carries the blind-spot and suppression accounting `check` had, `-J`
 /// is one document rather than a row stream, and both documents gained
 /// `unreadable` and `unknown_suppressions`.
-const REPORT_SCHEMA: u32 = 6;
+/// 7 searches Python as well: every `find` row carries `lang`, and the document
+/// says which `languages` it searched, what it did `not_searched`, and what it
+/// has `not_computed`.
+const REPORT_SCHEMA: u32 = 7;
 
 /// Everything a `check` or `rewrite` run has to say, for machine consumers.
 ///
@@ -1635,6 +2007,9 @@ fn cmd_apply(
     mode: Mode,
     common: &Common,
     out: Output,
+    // `find` with a designator: name the Python files in scope, which a Ruby
+    // method's rule set does not search.
+    note_python: bool,
 ) -> ExitCode {
     let write = mode == Mode::Rewrite;
     // The reading taken, when the argument named a method rather than a shape.
@@ -1841,14 +2216,33 @@ fn cmd_apply(
     };
     let rules = engine.rules();
 
-    let (files, templates) = profile::span_noted(
+    let (files, templates, python_files) = profile::span_noted(
         "walk",
         || {
-            let (found, templates) = source::walk(&scoped, common.include_vendored);
-            (only_changed(found, changed.as_ref()), templates)
+            let walked = source::walk_all(&scoped, common.include_vendored);
+            let python = if note_python {
+                only_changed(walked.python, changed.as_ref()).len()
+            } else {
+                0
+            };
+            (
+                only_changed(walked.ruby, changed.as_ref()),
+                walked.templates,
+                python,
+            )
         },
-        |(f, t)| format!("{} files, {} template(s)", f.len(), t.len()),
+        |(f, t, _)| format!("{} files, {} template(s)", f.len(), t.len()),
     );
+    let not_searched: Vec<NotSearched> = (python_files > 0)
+        .then(|| NotSearched {
+            lang: "python",
+            files: python_files,
+            reason: "a method designator names a Ruby method -- for a Python attribute, \
+                     add --lang python"
+                .to_string(),
+        })
+        .into_iter()
+        .collect();
 
     // Read once and shared between the hierarchy and the scan. Each phase
     // reading independently doubled the I/O, which profiling showed was most of
@@ -2307,6 +2701,7 @@ fn cmd_apply(
             // Only the templates that fell back: one rwr parsed has real
             // evidence and does not belong in a paragraph about guesses.
             report_text_residue(&left_over_text, templates_skipped);
+            report_not_searched(&not_searched);
         }
         _ if mode == Mode::Find => {
             // find's document shape, whichever kind of argument produced it: a
@@ -2319,8 +2714,11 @@ fn cmd_apply(
                     &Matches {
                         schema: REPORT_SCHEMA,
                         rwr_version: env!("CARGO_PKG_VERSION"),
+                        languages: &["ruby"],
                         matches: &rows,
                         residue: &left_over,
+                        not_searched: &not_searched,
+                        not_computed: &[],
                         audit: Audit {
                             suppressed: &suppressed,
                             stale_suppressions: &stale,
