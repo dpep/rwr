@@ -4187,7 +4187,7 @@ it.
 longer say. Then that needs a spelling of its own, because Ruby parity for `f(*_)` stays. Or if a
 mixed repository's `not_searched` turns out to be noise rather than signal.
 
-## DNEXT - Python directives: Ruby's rule, one implementation, Python's shapes mapped onto it
+## D134 - Python directives: Ruby's rule, one implementation, Python's shapes mapped onto it
 
 **Decided.** Amends D133's `not_computed`. `# rwr:ignore` in a Python file means exactly what it
 means in Ruby (D72). An agent that learned it on one language gets the same coverage on the other,
