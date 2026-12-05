@@ -252,19 +252,58 @@ pub(crate) fn directives(
     parsed: &ruby_prism::ParseResult<'_>,
     source: &[u8],
 ) -> (Vec<Directive>, Vec<(usize, &'static str)>) {
+    let comments = parsed.comments().map(|comment| {
+        let location = comment.location();
+        (
+            location.start_offset(),
+            location.end_offset().min(source.len()),
+        )
+    });
+    attach(source, comments, &widest_by_line(parsed, source))
+}
+
+/// The statement each line starts, for a directive to cover: the widest when
+/// several start on one line.
+///
+/// The language-neutral half of scoping. Each language says which spans are
+/// statements; the rule that a directive takes the widest one starting on its
+/// line lives here once, so Ruby and Python cannot drift apart on it.
+#[derive(Debug, Default)]
+pub(crate) struct Units(std::collections::HashMap<usize, (usize, usize)>);
+
+impl Units {
+    /// Offer a statement spanning `start..end` as the unit for `line`. A
+    /// strictly wider one replaces it, so a tie keeps the first offered.
+    pub(crate) fn offer(&mut self, line: usize, start: usize, end: usize) {
+        self.0
+            .entry(line)
+            .and_modify(|span| {
+                if end - start > span.1 - span.0 {
+                    *span = (start, end);
+                }
+            })
+            .or_insert((start, end));
+    }
+}
+
+/// Read the directives among `comments`, given as byte ranges of whole
+/// comments in `source`, each scoped to a unit of `units`.
+///
+/// Comments come from the language's own parser or lexer, never from text
+/// search, so a marker inside a string is never a directive.
+pub(crate) fn attach(
+    source: &[u8],
+    comments: impl IntoIterator<Item = (usize, usize)>,
+    units: &Units,
+) -> (Vec<Directive>, Vec<(usize, &'static str)>) {
     let mut found = Vec::new();
     let mut malformed = Vec::new();
     let lines: Vec<&[u8]> = source.split(|b| *b == b'\n').collect();
-    let widest = widest_by_line(parsed, source);
 
-    for comment in parsed.comments() {
-        let location = comment.location();
-        let text = String::from_utf8_lossy(
-            &source[location.start_offset()..location.end_offset().min(source.len())],
-        )
-        .into_owned();
+    for (start, end) in comments {
+        let text = String::from_utf8_lossy(&source[start..end]).into_owned();
         let Some(rest) = body(&text) else { continue };
-        let line = crate::source::line_col(source, location.start_offset()).0;
+        let line = crate::source::line_col(source, start).0;
 
         let rules = names(rest);
         if rules.is_empty() {
@@ -277,7 +316,7 @@ pub(crate) fn directives(
         // Trailing when code precedes it on the line, leading otherwise.
         let before = lines
             .get(line - 1)
-            .map(|l| &l[..(location.start_offset() - line_start(source, location.start_offset()))])
+            .map(|l| &l[..(start - line_start(source, start))])
             .unwrap_or(&[]);
         let covers = if before.iter().any(|b| !b.is_ascii_whitespace()) {
             line
@@ -308,7 +347,7 @@ pub(crate) fn directives(
         found.push(Directive {
             // No node starting there means the directive covers nothing, which
             // is exactly what a stale report should say.
-            covers: widest.get(&covers).copied().unwrap_or((0, 0)),
+            covers: units.0.get(&covers).copied().unwrap_or((0, 0)),
             line,
             rules,
             index: found.len(),
@@ -324,26 +363,15 @@ pub(crate) fn directives(
 /// a comment is not in the tree and the root therefore begins at the same line.
 /// That made one directive cover the whole file. A unit is a child of a
 /// `StatementsNode` -- which is exactly "a thing you could put a comment above".
-fn widest_by_line(
-    parsed: &ruby_prism::ParseResult<'_>,
-    source: &[u8],
-) -> std::collections::HashMap<usize, (usize, usize)> {
-    let mut out: std::collections::HashMap<usize, (usize, usize)> =
-        std::collections::HashMap::new();
+fn widest_by_line(parsed: &ruby_prism::ParseResult<'_>, source: &[u8]) -> Units {
+    let mut out = Units::default();
     let mut stack = vec![crate::pattern::generated::dup(&parsed.node())];
     while let Some(node) = stack.pop() {
         if matches!(node, Node::StatementsNode { .. }) {
             for statement in crate::pattern::generated::children(&node) {
                 let location = statement.location();
                 let (start, end) = (location.start_offset(), location.end_offset());
-                let line = crate::source::line_col(source, start).0;
-                out.entry(line)
-                    .and_modify(|span| {
-                        if end - start > span.1 - span.0 {
-                            *span = (start, end);
-                        }
-                    })
-                    .or_insert((start, end));
+                out.offer(crate::source::line_col(source, start).0, start, end);
             }
         }
         stack.extend(crate::pattern::generated::children(&node));

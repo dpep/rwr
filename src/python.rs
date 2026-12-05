@@ -5,6 +5,7 @@
 //! abstracting over it. Only `find` exists so far; residue and suppression
 //! directives are not computed for Python, and the CLI says so.
 
+pub(crate) mod directives;
 mod matcher;
 mod pattern;
 
