@@ -403,8 +403,14 @@ fn write(path: PathBuf, body: &str) {
 const STUB_RB: &str =
     "stub.to_return(status: 200, body: body)\nstub.to_return(body: body, status: 200)\n";
 
+/// Python beside the Ruby, for the experimental Python examples -- and so
+/// every Ruby example also runs against a mixed repository.
+const WIDGETS_PY: &str =
+    "widget = Widget.objects.filter(name=name).first()\naccounts = Account.objects.all()\n";
+
 fn build_fixture(root: &Path) {
     write(root.join(".ruby-version"), "3.3\n");
+    write(root.join("app/widgets.py"), WIDGETS_PY);
     write(root.join("app/models/account.rb"), ACCOUNT_RB);
     write(root.join("app/models/company.rb"), COMPANY_RB);
     write(root.join("app/models/premium_account.rb"), PREMIUM_RB);

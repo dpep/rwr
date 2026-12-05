@@ -41,6 +41,12 @@ is the reason to prefer them in any script.
   `captures`.
 - When you add a command, add its structured output **and** an e2e assertion in the same
   change.
+- **Every `find` row carries `lang`** (`ruby` or `python`), and the `find` document says what
+  it covered by language (schema 7): `languages` lists the languages searched,
+  `not_searched` gives `{lang, files, reason}` for each language whose files are in scope but
+  were not searched (the pattern is not valid there, or a designator names a Ruby method), and
+  `not_computed` gives `{lang, what}` for accounting a searched language does not have yet
+  (Python `residue` and `suppressions`). A language with no files in scope is never mentioned.
 
 Error messages name the fix, per rq:
 

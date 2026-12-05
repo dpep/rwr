@@ -1412,15 +1412,18 @@ fn cmd_find(
         },
     );
 
-    // Which languages have files here. With none at all, Ruby stands in, so an
-    // invalid pattern over an empty scope is still the pattern error it was.
-    let nothing = walked.ruby.is_empty() && walked.templates.is_empty() && walked.python.is_empty();
+    // Which wanted languages have files here. With none, the first wanted one
+    // stands in: an invalid pattern over an empty scope is still a pattern
+    // error, and a valid one searches nothing and says so with exit 1.
+    let has_files = |l: Lang| match l {
+        Lang::Ruby => !walked.ruby.is_empty() || !walked.templates.is_empty(),
+        Lang::Python => !walked.python.is_empty(),
+    };
+    let nothing = ![Lang::Ruby, Lang::Python]
+        .into_iter()
+        .any(|l| wanted(l) && has_files(l));
     let present = |l: Lang| {
-        wanted(l)
-            && match l {
-                Lang::Ruby => !walked.ruby.is_empty() || !walked.templates.is_empty() || nothing,
-                Lang::Python => !walked.python.is_empty() || (nothing && !wanted(Lang::Ruby)),
-            }
+        wanted(l) && (has_files(l) || (nothing && (l == Lang::Ruby || !wanted(Lang::Ruby))))
     };
     let ruby_ready = ruby_pattern.as_ref().and_then(|p| p.as_ref().ok());
     let python_ready = python_pattern.as_ref().and_then(|p| p.as_ref().ok());

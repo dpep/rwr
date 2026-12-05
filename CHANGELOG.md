@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
+parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for
+a call's remaining keyword arguments. A pattern valid in only one language searches that one and
+reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
+built for Python yet: `check`, `rewrite`, residue and `# rwr:ignore` directives. Python reports
+say so in `not_computed` rather than leaving them out. Statement patterns are refused. See
+[Getting started](docs/getting-started.md#python-experimental).
+
+**JSON consumers: the report schema is 7.** Every `find` row carries `lang`, and the `find`
+document adds `languages`, `not_searched` and `not_computed`. A repo with no Python files gets the
+same results as before.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns

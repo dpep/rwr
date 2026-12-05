@@ -5618,6 +5618,10 @@ fn a_ruby_only_repo_is_unchanged_by_python_support() {
             stderr(&plain)
         );
     }
+    // Asking for a language with no files here searches nothing: exit 1, not
+    // a pattern error with nothing to say.
+    let absent = rwr(&["find", "--lang", "python", "foo($X)", path]);
+    assert_eq!(absent.status.code(), Some(1), "{}", stderr(&absent));
     // Invalid Ruby, valid Python: still the Ruby pattern error it always was.
     assert_eq!(
         rwr(&["find", "$A if $B else $C", path]).status.code(),

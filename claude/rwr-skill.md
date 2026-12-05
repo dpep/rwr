@@ -48,11 +48,19 @@ The document is one shape across the verbs:
 {schema, rwr_version, residue, template_residue, templates_skipped,
  unparsed, unreadable, suppressed, stale_suppressions, unknown_suppressions,
  malformed_directives, template_directives?}
-  + {matches, interpreted}   on find
+  + {matches, interpreted, languages, not_searched, not_computed}   on find
   + {changed, findings}      on check and rewrite
 ```
 
-Current `schema` is `6`. What each blind-spot field means:
+Current `schema` is `7`.
+
+**`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
+extension; every match row carries `lang`. `not_searched` counts files of a
+language the pattern is not valid in; `not_computed` lists what a Python run
+does not compute (residue, suppressions) -- never read its empty `residue` as
+"nothing left over". In Python `*$A` is positional only: write `f(*_, **_)` for
+any call. `--lang ruby|python` restricts a run. Python `check`/`rewrite` do not
+exist yet. What each blind-spot field means:
 
 | Field | Means | What to do |
 |---|---|---|

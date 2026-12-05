@@ -64,8 +64,11 @@ flowchart TD
    move a *definition*? only then does residue apply) and `unnarrowed` (no rule
    has a `type:`, so matched receivers are tallied for the cross-class warning).
 5. **Walk** (`src/source/mod.rs`). Parallel, gitignore-aware, vendored paths
-   excluded by whole path component. Produces Ruby files and template files in
-   one pass; templates are carried forward rather than dropped.
+   excluded by whole path component. Produces Ruby files, template files and
+   Python files in one pass; templates are carried forward rather than dropped.
+   Only `find` reads the Python files, through its own pipeline (`src/python`,
+   `cli::scan_python`, the DNEXT entry on Python `find`); `check` and `rewrite`
+   ignore them.
 6. **Read** (`source::open`). Each candidate mapped once, the bytes shared by
    every later phase. That sharing — not the mapping — is the biggest measured
    win in the project (see [scaling.md](scaling.md); I/O, not parsing, dominates

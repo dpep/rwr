@@ -4087,7 +4087,8 @@ ruff, as it moved Ruby to Prism. That is the intended route. Until rq actually h
 consuming the resolver, D11 stands, and the resolver stays a module in rwr with a narrow interface
 (ruff AST in; scopes, bindings and blind spots out as byte ranges) and no `crate::` imports.
 
-**Templates stay ERB.** `.html` and the other template extensions are walked as embedded Ruby.
+**Templates stay ERB.** The template extensions (`erb`, `haml`, `slim`, `rhtml`, `erubi`,
+`liquid`; `TEMPLATE_EXTENSIONS` in `src/source/mod.rs`) are walked as embedded Ruby.
 Django and Jinja templates are out of scope, so a Python-only run must not text-search them and
 report them as Ruby template residue. That would claim a blind spot rwr does not have.
 
@@ -4102,3 +4103,76 @@ is) need inference, which neither ty's index nor ours provides.
 inference (`ty_python_semantic`) before writing one. Or if ruff's parser stops being published, or
 its ranges stop being exact on the corpora. Then the choice is a pinned vendored copy or LibCST with
 a span patch, decided by measurement as this one was.
+
+## DNEXT - Python `find`: both languages by default, one spelling, refuse what it cannot match
+
+**Decided.** The first Python capability under D132. `find` walks Ruby and Python together and
+parses each file by its extension. `--lang ruby|python` is an optional filter. There is no
+required flag, because a mixed repository is one codebase to the person searching it.
+
+**The pattern is prepared once per language.** Where it is a single expression, that language's
+files are searched with that language's parse. Where it is not, and that language has files in
+scope, the files are counted under `not_searched` with the parse error as the reason, in text and
+JSON alike. If it searches nothing that is in scope, it is a pattern error (exit 3). A language
+with no files in scope is never mentioned. That keeps a Ruby-only repository's output identical to
+before apart from the new schema fields, with the same Ruby error for a pattern that is only valid
+Python. With no files at all, Ruby stands in, so an empty scope gives the error it always did.
+`$S[$A:$B]` turned out to be valid Ruby (a keyword argument), which shows that "only valid in one"
+has to be decided by each parser, not by how the pattern looks.
+
+**Designators are Ruby's notation.** `Account#name` runs the Ruby rule set (D95), and the Python
+files in scope are counted as not searched. With `--lang python` alone it is refused (exit 5).
+`#` is a comment in Python too, so the argument can only have meant a Ruby method. The `.` form is
+the exception: `Account.objects` is an ordinary Python attribute, so under `--lang python` it is
+read as one.
+
+**Spelling: D32's, unchanged.** `$NAME`, `*$NAME`, `_` and `*_`, so an agent learns one
+spelling. Placeholders are substituted before parsing, as in D18. A spelling inside a string or
+comment stays text, decided by ruff's own tokens, so `"_".join($X)` matches the literal `"_"`. A
+pattern containing the placeholder prefix `__rwr_` is refused. `_` collides with gettext's
+`_("...")` as Ruby's `_` collides with real `_` variables: the same trade D32 made, for the same
+reason.
+
+**`*` and `**` mean what Python says.** `*$A` is a run of positional arguments, or of list, tuple
+or set elements. `**$K` (new, Python only) takes the keyword arguments the pattern does not name.
+So `f(*_)` matches only calls with no keyword arguments, and `f(*_, **_)` is "any call". In Ruby,
+keyword arguments are a trailing hash, so `*$A` absorbs them. The cross-check shows the difference:
+`$X.filter(*$A, **$K).first()` gives 7 on django and 62 on sqlalchemy, the reference counts, while
+`$X.filter(*$A).first()` gives 0 on django, whose `filter` calls are all keywords. Absorbing
+keywords implicitly would have to define what the capture binds and how a repeated `*$A` compares.
+That is a rule nobody asked for, and the grammar already marks the difference. Keyword arguments
+match by name, in any order (D127's argument: they are a mapping). `**x` unpackings keep their
+relative order.
+
+**Matcher: field-wise where a metavariable is, `ComparableExpr` elsewhere.** A pattern subtree
+with no placeholder is compared with ruff's location-free structural equality. A subtree with one
+is matched field by field over the common expression nodes. A repeated name binds AST-equal values
+(D16, `ComparableExpr` again). There is no generic node trait (D132). Every match is reported,
+nested ones included (D15).
+
+**Refuse up front, never approximate.** Each of these is refused, exit 3, with the construct named:
+a statement pattern, a placeholder inside a comprehension, f-string or lambda parameter list, a
+placeholder keyword name, a run outside a sequence (`a *$B` suggests a space), or more than one
+`**` per call. The general guard is a count: every substituted placeholder must be seen by the
+validator in a position the matcher honours, so a position nobody thought of is refused rather than
+silently ignored.
+
+**The account.** An unparseable or non-UTF-8 `.py` is listed in `unparsed`, under its own line in
+text output. `--diff`/`--since` filter Python matches by their lines. Residue and `# rwr:ignore`
+directives are not computed for Python, and `not_computed` says so, with a stderr line in text mode,
+whenever Python files were searched. Schema 7: `lang` on every row, plus `languages`,
+`not_searched` and `not_computed`.
+
+**Stack.** ruff's parser and the search recurse, and a 10,000-deep file overflowed a 2 MiB stack
+in testing, which aborts the whole run. The Python scan runs on a rayon pool with 256 MiB stacks.
+That is virtual memory, so it is cheap, and it is pinned by
+`python::tests::deep_nesting_does_not_abort`. The Ruby scan has the same exposure and is not
+changed here.
+
+**No prefilter for Python.** Measured on django: the walk takes 75 ms and parsing and matching all
+2,931 files takes 90 ms. Following D92, nothing restates the matcher until a measurement asks for
+it.
+
+*Reverses if:* agents routinely write `f(*_)` meaning "any call" and miss keyword-only calls.
+Then `*` beside no keyword entries should absorb keywords, with the capture rules written down. Or
+if a mixed repository's `not_searched` turns out to be noise rather than signal.

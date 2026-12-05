@@ -31,6 +31,34 @@ rwr '$R.select { |$X| $B }.first' app/services
 capturing. All four are valid Ruby, so a pattern stays copy-pasteable from real
 code.
 
+### Python (experimental)
+
+`find` also searches `.py` and `.pyi` files, with the same placeholders:
+
+```sh
+rwr '$X.filter(*$A, **$K).first()' app/
+rwr find --lang python 'Account.objects' .
+```
+
+- Each file is parsed by its extension, and every match carries `lang`. A
+  pattern that is valid in only one language searches that language's files
+  and says how many files of the other it did not search. `--lang ruby|python`
+  restricts a run to one.
+- `*$A` is a run of *positional* arguments or list, tuple and set elements, as
+  `*` is in Python. `**$K` takes the keyword arguments the pattern does not
+  name. So `f(*_)` matches only calls with no keyword arguments; write
+  `f(*_, **_)` for any call to `f`. Keyword arguments match by name, in any
+  order.
+- A pattern is a single expression. A statement (`def`, `class`, an
+  assignment) is refused, and so is a placeholder inside a comprehension, an
+  f-string, a lambda's parameters or a keyword argument's name.
+- `_` is a wildcard, so `_("text")` (gettext) matches every one-argument call.
+- Not built yet for Python: `check` and `rewrite`, residue, and
+  `# rwr:ignore` directives. A Python run says so rather than reporting
+  nothing. `Account#name` is a Ruby method; `--lang python` refuses it.
+- Skipped unless `--include-vendored`: `.venv`, `venv`, `site-packages`,
+  `__pycache__`, `.tox`, `node_modules`.
+
 ## Find a method
 
 Where a method is used is a different question from where a shape appears. Ask it
