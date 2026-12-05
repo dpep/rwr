@@ -100,7 +100,22 @@ mod tests {
                 &["f(b=2, a=1)"],
             ),
             ("f(a=$A, **_)", "f(a=1, c=3)\nf(c=3)\n", &["f(a=1, c=3)"]),
-            ("f(*_)", "f(1)\nf(1, k=2)\n", &["f(1)"]),
+            // A trailing run in a pattern naming no keyword takes them too,
+            // as in Ruby; and a repeat compares the keywords it took.
+            (
+                "f(*_)",
+                "f(1)\nf(1, k=2)\nf(k=2)\n",
+                &["f(1)", "f(1, k=2)", "f(k=2)"],
+            ),
+            ("f($X, *_)", "f(k=2)\nf(1, k=2)\n", &["f(1, k=2)"]),
+            (
+                "f(*$A) + g(*$A)",
+                "f(k=1) + g(k=1)\nf(k=1) + g(k=2)\n",
+                &["f(k=1) + g(k=1)"],
+            ),
+            // Not trailing, or keywords named: `*` is positional only.
+            ("f(*_, $X)", "f(1, 2)\nf(1, k=2)\n", &["f(1, 2)"]),
+            ("f(*_, a=$A)", "f(1, a=1)\nf(1, a=1, c=3)\n", &["f(1, a=1)"]),
             ("f(*_, **_)", "f(1)\nf(1, k=2)\n", &["f(1)", "f(1, k=2)"]),
             // Attribute names bind as identifiers.
             ("$O.$M()", "a.b()\nc()\n", &["a.b()"]),

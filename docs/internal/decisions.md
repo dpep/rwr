@@ -4133,16 +4133,26 @@ pattern containing the placeholder prefix `__rwr_` is refused. `_` collides with
 `_("...")` as Ruby's `_` collides with real `_` variables: the same trade D32 made, for the same
 reason.
 
-**`*` and `**` mean what Python says.** `*$A` is a run of positional arguments, or of list, tuple
-or set elements. `**$K` (new, Python only) takes the keyword arguments the pattern does not name.
-So `f(*_)` matches only calls with no keyword arguments, and `f(*_, **_)` is "any call". In Ruby,
-keyword arguments are a trailing hash, so `*$A` absorbs them. The cross-check shows the difference:
-`$X.filter(*$A, **$K).first()` gives 7 on django and 62 on sqlalchemy, the reference counts, while
-`$X.filter(*$A).first()` gives 0 on django, whose `filter` calls are all keywords. Absorbing
-keywords implicitly would have to define what the capture binds and how a repeated `*$A` compares.
-That is a rule nobody asked for, and the grammar already marks the difference. Keyword arguments
-match by name, in any order (D127's argument: they are a mapping). `**x` unpackings keep their
-relative order.
+**A lone run means what it means in Ruby.** In Ruby, keyword arguments are a trailing hash, so
+`foo(*_)` matches `foo(a: 1)`, `foo(1, b: 2)` and `foo(1)`. Python keeps them apart, and reading
+`*` the way Python does made `$X.filter(*$A).first()` find nothing on django, whose `filter` calls
+are all keywords. That is a silent "nothing there" for the most natural pattern an agent writes.
+So the pattern means what it means in Ruby: a call pattern that names no keyword argument, has no
+`**` metavariable and ends in a run lets that run take the call's keyword arguments too. `f(*_)`
+is any call to `f`. Once a pattern names a keyword or has `**$K`, the split is Python's:
+positional arguments to `*`, keywords the pattern does not name to `**$K` (new, Python only). A
+run that is not last (`f(*_, $X)`) is positional only, which keeps the capture contiguous.
+
+**What such a run captures.** Its positional elements and the keyword arguments together. Keyword
+arguments follow the positional ones in a call, except for a `*x` unpacking after them, which a
+trailing run also takes, so the capture is the tail of the argument list. Its span runs from the
+first element taken to the last, in source order, so a later rewrite splicing through it replaces
+every argument it took (`f($X, *$A)` over `f(1, 2, k=3, **m)` captures `2, k=3, **m`). A repeated
+run compares both halves. Pinned by `matcher::tests::a_trailing_run_captures_the_whole_argument_span`.
+
+Cross-check: `$X.filter(*$A).first()` and `$X.filter(*$A, **$K).first()` both give 7 on django
+and 62 on sqlalchemy, the reference counts. Keyword arguments match by name, in any order (D127's
+argument: they are a mapping), and `**x` unpackings keep their relative order.
 
 **Matcher: field-wise where a metavariable is, `ComparableExpr` elsewhere.** A pattern subtree
 with no placeholder is compared with ruff's location-free structural equality. A subtree with one
@@ -4173,6 +4183,6 @@ changed here.
 2,931 files takes 90 ms. Following D92, nothing restates the matcher until a measurement asks for
 it.
 
-*Reverses if:* agents routinely write `f(*_)` meaning "any call" and miss keyword-only calls.
-Then `*` beside no keyword entries should absorb keywords, with the capture rules written down. Or
-if a mixed repository's `not_searched` turns out to be noise rather than signal.
+*Reverses if:* patterns need "positional arguments only, and no keywords", which a lone run can no
+longer say. Then that needs a spelling of its own, because Ruby parity for `f(*_)` stays. Or if a
+mixed repository's `not_searched` turns out to be noise rather than signal.

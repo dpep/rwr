@@ -5546,9 +5546,12 @@ fn python_find_reports_matches_and_what_it_does_not_compute() {
 /// Runs, repeated metavariables and nesting, through the binary.
 #[test]
 fn python_pattern_semantics_reach_the_cli() {
-    let dir = files(&[("m.py", "f()\nf(1, 2)\nx == x\nx == y\ng(g(1))\n")]);
+    let dir = files(&[("m.py", "f()\nf(1, 2)\nx == x\nx == y\ng(g(1))\nf(1, k=2)\n")]);
     let cases: &[(&str, &[u64])] = &[
-        ("f(*$A)", &[1, 2]),
+        // A lone run takes keyword arguments too, as in Ruby.
+        ("f(*$A)", &[1, 2, 6]),
+        // Naming a keyword makes `*` positional only.
+        ("f(*$A, j=_)", &[]),
         ("$X == $X", &[3]),
         // Nested matches are all reported (D15).
         ("g($X)", &[5, 5]),

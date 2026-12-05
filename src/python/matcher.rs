@@ -15,7 +15,12 @@ use ruff_text_size::{Ranged, TextRange};
 #[derive(Debug, Clone)]
 enum Bound<'t> {
     Node(&'t Expr),
-    Run(&'t [Expr]),
+    /// A `*$NAME` run: its positional elements, plus the call's keyword
+    /// arguments when it is the trailing run of a call pattern naming none.
+    Run {
+        elts: &'t [Expr],
+        keywords: &'t [Keyword],
+    },
     Ident(&'t str),
     Keywords(Vec<&'t Keyword>),
 }
@@ -24,11 +29,25 @@ enum Bound<'t> {
 fn same(a: &Bound<'_>, b: &Bound<'_>) -> bool {
     match (a, b) {
         (Bound::Node(x), Bound::Node(y)) => ComparableExpr::from(*x) == ComparableExpr::from(*y),
-        (Bound::Run(x), Bound::Run(y)) => {
+        (
+            Bound::Run {
+                elts: x,
+                keywords: xk,
+            },
+            Bound::Run {
+                elts: y,
+                keywords: yk,
+            },
+        ) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
                     .all(|(x, y)| ComparableExpr::from(x) == ComparableExpr::from(y))
+                && xk.len() == yk.len()
+                && xk
+                    .iter()
+                    .zip(yk.iter())
+                    .all(|(x, y)| ComparableKeyword::from(x) == ComparableKeyword::from(y))
         }
         (Bound::Ident(x), Bound::Ident(y)) => x == y,
         (Bound::Keywords(x), Bound::Keywords(y)) => {
@@ -38,6 +57,25 @@ fn same(a: &Bound<'_>, b: &Bound<'_>) -> bool {
                     .all(|(x, y)| ComparableKeyword::from(*x) == ComparableKeyword::from(*y))
         }
         _ => false,
+    }
+}
+
+impl Bound<'_> {
+    /// The source a capture covers. A run that took keywords covers its
+    /// elements and the keywords together, from the first to the last in
+    /// source order: they are the tail of the argument list, so the span is
+    /// contiguous and a splice through it replaces every argument it took.
+    #[cfg(test)]
+    fn span(&self) -> Option<TextRange> {
+        match self {
+            Bound::Node(e) => Some(e.range()),
+            Bound::Run { elts, keywords } => elts
+                .iter()
+                .map(Ranged::range)
+                .chain(keywords.iter().map(Ranged::range))
+                .reduce(TextRange::cover),
+            Bound::Ident(_) | Bound::Keywords(_) => None,
+        }
     }
 }
 
@@ -125,13 +163,32 @@ impl Matcher<'_> {
                 self.expr(&p.value, &t.value, b) && self.ident(&p.attr, &t.attr, b)
             }
             (Expr::Call(p), Expr::Call(t)) => {
-                self.expr(&p.func, &t.func, b)
-                    && self.keywords(&p.arguments.keywords, &t.arguments.keywords, b)
-                    && self.seq(&p.arguments.args, &t.arguments.args, b)
+                if !self.expr(&p.func, &t.func, b) {
+                    return false;
+                }
+                // As in Ruby, where keywords are a trailing hash: a call
+                // pattern that names no keyword and ends in a run lets the run
+                // take the keywords too, so `f(*_)` is any call to `f`. Once a
+                // pattern names a keyword or has `**$K`, `*` is positional only.
+                let trailing_run = p
+                    .arguments
+                    .args
+                    .last()
+                    .is_some_and(|a| self.pattern.run_at(a).is_some());
+                if p.arguments.keywords.is_empty() && trailing_run {
+                    return self.seq(
+                        &p.arguments.args,
+                        &t.arguments.args,
+                        &t.arguments.keywords,
+                        b,
+                    );
+                }
+                self.keywords(&p.arguments.keywords, &t.arguments.keywords, b)
+                    && self.seq(&p.arguments.args, &t.arguments.args, &[], b)
             }
-            (Expr::List(p), Expr::List(t)) => self.seq(&p.elts, &t.elts, b),
-            (Expr::Tuple(p), Expr::Tuple(t)) => self.seq(&p.elts, &t.elts, b),
-            (Expr::Set(p), Expr::Set(t)) => self.seq(&p.elts, &t.elts, b),
+            (Expr::List(p), Expr::List(t)) => self.seq(&p.elts, &t.elts, &[], b),
+            (Expr::Tuple(p), Expr::Tuple(t)) => self.seq(&p.elts, &t.elts, &[], b),
+            (Expr::Set(p), Expr::Set(t)) => self.seq(&p.elts, &t.elts, &[], b),
             (Expr::Starred(p), Expr::Starred(t)) => self.expr(&p.value, &t.value, b),
             (Expr::Subscript(p), Expr::Subscript(t)) => {
                 self.expr(&p.value, &t.value, b) && self.expr(&p.slice, &t.slice, b)
@@ -180,16 +237,26 @@ impl Matcher<'_> {
 
     /// Positional elements, where a `*$NAME` run takes any number of them.
     /// Backtracks: every split of the run is tried until the rest matches.
-    fn seq<'t>(&self, ps: &[Expr], ts: &'t [Expr], b: &mut Bindings<'t>) -> bool {
+    /// `tail` is what a run in last position takes besides: a call's keywords.
+    fn seq<'t>(
+        &self,
+        ps: &[Expr],
+        ts: &'t [Expr],
+        tail: &'t [Keyword],
+        b: &mut Bindings<'t>,
+    ) -> bool {
         let Some((p, rest)) = ps.split_first() else {
             return ts.is_empty();
         };
         if let Some(var) = self.pattern.run_at(p) {
+            let keywords = if rest.is_empty() { tail } else { &[] };
             for k in 0..=ts.len() {
                 let mut trial = b.clone();
-                if bind(&mut trial, var, Bound::Run(&ts[..k]))
-                    && self.seq(rest, &ts[k..], &mut trial)
-                {
+                let run = Bound::Run {
+                    elts: &ts[..k],
+                    keywords,
+                };
+                if bind(&mut trial, var, run) && self.seq(rest, &ts[k..], tail, &mut trial) {
                     *b = trial;
                     return true;
                 }
@@ -199,7 +266,7 @@ impl Matcher<'_> {
         let Some((t, trest)) = ts.split_first() else {
             return false;
         };
-        self.expr(p, t, b) && self.seq(rest, trest, b)
+        self.expr(p, t, b) && self.seq(rest, trest, tail, b)
     }
 
     /// Keyword arguments match by name, in any order: they are a mapping, and
@@ -266,4 +333,35 @@ fn same_parameters(p: &ExprLambda, t: &ExprLambda) -> bool {
         })
     };
     ComparableExpr::from(&shell(p)) == ComparableExpr::from(&shell(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruff_python_ast::Stmt;
+
+    /// What `$NAME` binds against the first statement of `src`, as text.
+    fn captured(pattern: &str, src: &str, slot: usize) -> String {
+        let pattern = Pattern::prepare(pattern).expect("valid");
+        let parsed = ruff_python_parser::parse_module(src).expect("parses");
+        let Stmt::Expr(stmt) = &parsed.syntax().body[0] else {
+            panic!("an expression")
+        };
+        let mut b: Bindings<'_> = vec![None; pattern.slots()];
+        assert!(Matcher { pattern: &pattern }.expr(pattern.root(), &stmt.value, &mut b));
+        let span = b[slot].as_ref().and_then(Bound::span).expect("a span");
+        src[span].to_string()
+    }
+
+    /// A trailing run that takes the keywords spans every argument it took,
+    /// so a later splice through it replaces them all.
+    #[test]
+    fn a_trailing_run_captures_the_whole_argument_span() {
+        assert_eq!(
+            captured("f($X, *$A)", "f(1, 2, k=3, **m)", 1),
+            "2, k=3, **m"
+        );
+        assert_eq!(captured("f(*$A)", "f(k=3)", 0), "k=3");
+        assert_eq!(captured("f($X, *$A)", "f(1, 2)", 1), "2");
+    }
 }

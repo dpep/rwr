@@ -36,7 +36,7 @@ code.
 `find` also searches `.py` and `.pyi` files, with the same placeholders:
 
 ```sh
-rwr '$X.filter(*$A, **$K).first()' app/
+rwr '$X.filter(*$A).first()' app/
 rwr find --lang python 'Account.objects' .
 ```
 
@@ -44,11 +44,11 @@ rwr find --lang python 'Account.objects' .
   pattern that is valid in only one language searches that language's files
   and says how many files of the other it did not search. `--lang ruby|python`
   restricts a run to one.
-- `*$A` is a run of *positional* arguments or list, tuple and set elements, as
-  `*` is in Python. `**$K` takes the keyword arguments the pattern does not
-  name. So `f(*_)` matches only calls with no keyword arguments; write
-  `f(*_, **_)` for any call to `f`. Keyword arguments match by name, in any
-  order.
+- `*$A` is a run of arguments, or of list, tuple and set elements. As in
+  Ruby, `f(*_)` is any call to `f`, keyword arguments included. Once a
+  pattern names a keyword (`f(*_, a=$A)`) or has `**$K`, `*` takes positional
+  arguments only and `**$K` takes the keyword arguments the pattern does not
+  name. Keyword arguments match by name, in any order.
 - A pattern is a single expression. A statement (`def`, `class`, an
   assignment) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.

@@ -58,8 +58,9 @@ Current `schema` is `7`.
 extension; every match row carries `lang`. `not_searched` counts files of a
 language the pattern is not valid in; `not_computed` lists what a Python run
 does not compute (residue, suppressions) -- never read its empty `residue` as
-"nothing left over". In Python `*$A` is positional only: write `f(*_, **_)` for
-any call. `--lang ruby|python` restricts a run. Python `check`/`rewrite` do not
+"nothing left over". `f(*_)` is any call in both languages; in Python, naming a
+keyword or adding `**$K` makes `*` positional only. `--lang ruby|python`
+restricts a run. Python `check`/`rewrite` do not
 exist yet. What each blind-spot field means:
 
 | Field | Means | What to do |
