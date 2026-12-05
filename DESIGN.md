@@ -1,4 +1,4 @@
-# rwr — Ruby structural rewriting
+# rwr — Ruby and Python structural rewriting
 
 **Status:** design draft, pre-Phase-0. Revision 3 — incorporates the staff-engineer review
 (`docs/internal/review-staff-eng.md`) and the prior-art survey (`docs/internal/prior-art.md`). Nothing here is
@@ -10,7 +10,7 @@ Companion docs: `docs/internal/decisions.md` (what was decided and what reverses
 
 ## 1. What this is
 
-`rg`/`sed` for Ruby *programs* rather than Ruby *text*. A fast CLI that finds code by
+`rg`/`sed` for Ruby and Python *programs* rather than their *text*. A fast CLI that finds code by
 structure, rewrites only what matches, preserves everything else, and refuses when it
 can't be sure.
 
@@ -87,6 +87,23 @@ Incremental parsing is correctly dismissed: it is an editor keystroke-latency fe
 architecture never consumes.
 
 Reversal cost is honest: rewriting the matcher against a new node vocabulary. Weeks, not days.
+
+### Python: ruff's parser, our own scopes (D132)
+
+[`ruff_python_parser`](https://crates.io/crates/ruff_python_parser), pinned exactly: it is
+published as an internal component at 0.0.x. The same argument as Prism: use the language's own
+grammar, or its closest faithful implementation. It parses every valid file in the corpora, and
+every expression's byte range re-parses to the same tree. Comments are not in its tree. They come
+from the token stream, which is where Python suppression comments are read. An expression's range
+excludes its enclosing parentheses, so Python's effective range has to decide whether a splice
+owns them.
+
+Metavariables are substituted before parsing (D18), as for Ruby: `$NAME` is not Python syntax.
+
+Name resolution is rwr's own scope module, verified against CPython's `symtable` across the
+corpora, not ty's semantic index. rwr keeps no state between runs, so ty's incremental
+machinery is pure cost, and a type checker does not report what it could not see. The module has
+no dependency on the rest of rwr; rq is its likely second consumer.
 
 ## 4. The safety contract
 
@@ -421,5 +438,5 @@ Recorded so the design doesn't foreclose it. Not a roadmap.
 7. Separate rewriting from formatting.
 8. No embedded scripting in the constraint language (SSR's Groovy, GritQL's inline JS).
 9. Never silently degrade to a weaker matcher.
-10. Ruby-first. Depth over multi-language generality.
+10. Ruby and Python, in depth. Not general multi-language (D132).
 11. Measure before replacing.

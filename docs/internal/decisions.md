@@ -4000,3 +4000,91 @@ nothing has asked for them, and `match:` already spells a whole literal structur
 
 *Reverses if:* rules need a value spelled differently from how `match:` compares it -- `0xC8` but
 not `200` -- which would be a spelling predicate, not a change to this one.
+
+## D132 - Ruby and Python; not general multi-language
+
+**Decided.** rwr's scope is Ruby **and** Python. Python is parsed with ruff's parser and resolved
+by a scope module of rwr's own, verified against CPython. Every first principle applies to Python
+unchanged: refuse rather than guess, never drop an edit silently, report blind spots
+unconditionally, splice only through an effective range. Generality beyond these two languages
+stays a non-goal: each language costs a parser decision, a matcher, a range discipline, a residue
+model and a corpus, and the product is depth in every one of them.
+
+**Parser: `ruff_python_parser`, pinned exactly.** Measured on six repositories (django,
+sqlalchemy, pytest, graphql-core, isort, peewee; about 4,000 files) with CPython 3.15's `ast` as
+the oracle: every valid file parses, and the two failures are files CPython rejects too. Every node
+carries a byte range, and re-parsing each of about 2.3M expression slices gave back a structurally
+equal tree (`ComparableExpr`) every time. The only exceptions were `*x`, `a:b` and a tuple holding a
+slice, which are not standalone expressions in Python either. A match run agreed with CPython's
+count exactly, and every spliced file re-parsed. The parser is published on crates.io as an
+"internal component" at 0.0.x, so its API may break on any bump: pin `=`, and upgrade deliberately.
+This is the D1 argument made again: use the language's own grammar, or the closest faithful
+implementation of it.
+
+**Rejected: LibCST.** Its Rust crate is lossless and published, but its nodes carry no byte
+positions. Matching works without them; splicing does not. Recovering ranges reached about 95% of
+expressions, and the remainder fails safe but fails.
+**Rejected: tree-sitter-python.** It is a community grammar that lags new syntax, and its tree is
+loosely typed. Fine for rq's breadth; wrong for rwr's depth.
+
+**Semantics: a scope resolver of our own, not ty's.** ty's `ty_python_core` works: driven
+through a small salsa database, 99.97% of name reads on django's package resolve to a binding
+or a builtin. It is not adopted, for three reasons. salsa is incremental-computation machinery for
+an editor, and rwr keeps no state between runs (D5), so salsa is pure cost: an exact pin (the
+published crate fails to build against salsa 0.28.7, a patch release) and about 90 more crates. It is
+flow-sensitive because a type checker needs a variable's type at each point, while a rename needs
+only which binding a name denotes, which Python decides by scope. And it answers optimistically:
+`globals()[name]`, `exec` and a star import from an unresolvable module are not reported, while
+rwr must report them. `ruff_python_semantic` is not usable standalone; the code that populates it
+is private to ruff's linter.
+
+The resolver covers what renames need: scopes and bindings under Python's rules (local, enclosing,
+global, builtin; class bodies invisible to nested functions; `global`/`nonlocal`; comprehension
+and lambda scopes; `:=` binding in the enclosing function; PEP 695 annotation scopes; `del`,
+`except ... as` unbinding, `match` captures), class-wide `self` attributes, imports within the
+repository, and a blind-spot account. It borrows design from ty where ty is right (scope and
+symbol-table shape) and is verified, not argued: **CPython's `symtable` is the oracle**, run over
+every corpus file, and disagreement is a test failure. It is held to name identity per scope plus
+blind spots. Borrowing from ty must not grow into flow analysis.
+
+**Two pipelines, one account.** "One evaluator" (architecture.md §3) means a fixture exercises
+the code that ships. It does not mean one matcher across languages. Prism's borrowed nodes and
+ruff's owned AST share no useful node trait, and a matcher generic over both would be worse than
+either concrete one. So each language has its own parse, match and splice. What they share is the
+**total account**: suppression filtering, `--diff` scoping, and the counting that labels every
+file, match and occurrence. That bookkeeping is wound through `Engine::scan` today. It is not
+extracted ahead of time from one example. Python's scan is first written as a deliberate copy, and
+then the parts the two copies actually share are extracted into one ledger. Two hand-kept accounts
+would double the bug class architecture.md §6 already names.
+
+**Order, and the gate.** File classification and the `lang:` rule key come first, with Python
+rules refused by a diagnostic until a Python pipeline exists. Then `find`, which needs no
+semantics (syntax works without semantics). Then `check`/`rewrite`, then the extracted ledger, then
+Python residue, then the resolver. **Python rewrites do not ship until the D14 discipline has a
+Python counterpart, proven on the corpora**: indentation is Python's heredoc. A template
+re-indented one level too shallow moves the following lines out of their block and still parses.
+Deleting a block's only statement needs a `pass`. `verify` catches neither. So: identity-rewrite
+and re-indentation property tests across the corpora first, and an effective range covering
+parentheses, decorators and trailing comments, with an indentation invariant the types enforce.
+
+**D11 amended.** D11 kept rq and rwr apart at the code level, partly because rq is tree-sitter.
+The Python resolver is built on ruff's AST, so rq can reuse it only by moving its Python support to
+ruff, as it moved Ruby to Prism. That is the intended route. Until rq actually has a branch
+consuming the resolver, D11 stands, and the resolver stays a module in rwr with a narrow interface
+(ruff AST in; scopes, bindings and blind spots out as byte ranges) and no `crate::` imports.
+
+**Templates stay ERB.** `.html` and the other template extensions are walked as embedded Ruby.
+Django and Jinja templates are out of scope, so a Python-only run must not text-search them and
+report them as Ruby template residue. That would claim a blind spot rwr does not have.
+
+**The oracle stays out of the default test run.** `symtable` needs a Python interpreter. Its
+answers are pinned as small fixtures for `cargo test`, and the full corpus comparison runs as a
+separate job.
+
+**Not built: type inference.** Receiver types (`obj.save()` where syntax cannot say what `obj`
+is) need inference, which neither ty's index nor ours provides.
+
+*Reverses if:* a real Python rename needs receiver types the resolver cannot give. Look at ty's
+inference (`ty_python_semantic`) before writing one. Or if ruff's parser stops being published, or
+its ranges stop being exact on the corpora. Then the choice is a pinned vendored copy or LibCST with
+a span patch, decided by measurement as this one was.
