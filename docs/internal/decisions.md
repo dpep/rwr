@@ -4067,6 +4067,20 @@ Deleting a block's only statement needs a `pass`. `verify` catches neither. So: 
 and re-indentation property tests across the corpora first, and an effective range covering
 parentheses, decorators and trailing comments, with an indentation invariant the types enforce.
 
+**Measured: the line-level discipline holds; naive re-indentation does not.** Over the six
+corpora, each of 468,393 statements was deleted in turn (with a `pass` inserted when it was alone
+in its block), and the result was compared to the original tree minus that statement: every one
+was equal. Each statement was also wrapped in `if True:` and indented one level, and compared to
+the original tree with that statement wrapped. A naive re-indenter, which prefixes every line,
+produced 28,400 wrong trees (6%), **all of which parsed**. The usual cause is a multi-line string,
+whose value silently gains the indentation. A string-aware re-indenter, which skips lines that
+begin inside a string token, produced 0 wrong trees. Its one subtlety: an f-string's content
+token ends exactly where its closing quote begins, so a line starting at that offset is still
+inside the literal. Getting that boundary wrong was the only failure, and only on exactly those
+lines. A decorated definition's range already includes its decorators. Only the 80 statements
+that do not begin their own line (`if x: y`) were left untested; Python's effective range refuses
+them until it handles them.
+
 **D11 amended.** D11 kept rq and rwr apart at the code level, partly because rq is tree-sitter.
 The Python resolver is built on ruff's AST, so rq can reuse it only by moving its Python support to
 ruff, as it moved Ruby to Prism. That is the intended route. Until rq actually has a branch
