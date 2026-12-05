@@ -67,7 +67,7 @@ flowchart TD
    excluded by whole path component. Produces Ruby files, template files and
    Python files in one pass; templates are carried forward rather than dropped.
    Only `find` reads the Python files, through its own pipeline (`src/python`,
-   `cli::scan_python`, the DNEXT entry on Python `find`); `check` and `rewrite`
+   `cli::scan_python`, D133); `check` and `rewrite`
    ignore them.
 6. **Read** (`source::open`). Each candidate mapped once, the bytes shared by
    every later phase. That sharing — not the mapping — is the biggest measured

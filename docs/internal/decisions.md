@@ -4104,7 +4104,7 @@ inference (`ty_python_semantic`) before writing one. Or if ruff's parser stops b
 its ranges stop being exact on the corpora. Then the choice is a pinned vendored copy or LibCST with
 a span patch, decided by measurement as this one was.
 
-## DNEXT - Python `find`: both languages by default, one spelling, refuse what it cannot match
+## D133 - Python `find`: both languages by default, one spelling, refuse what it cannot match
 
 **Decided.** The first Python capability under D132. `find` walks Ruby and Python together and
 parses each file by its extension. `--lang ruby|python` is an optional filter. There is no
