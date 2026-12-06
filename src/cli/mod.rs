@@ -2706,7 +2706,7 @@ fn cmd_apply(
                 return None;
             }
             let mapped = mapped.bytes();
-            if !engine.may_contribute(mapped) {
+            if !engine.may_contribute(mapped) && !engine.may_name_a_rule(mapped) {
                 skipped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return None;
             }

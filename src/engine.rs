@@ -552,6 +552,19 @@ impl Engine {
         self.filters.iter().any(|f| f.may_contribute(bytes))
     }
 
+    /// Whether a source may hold a directive naming one of these rules, so
+    /// its staleness is reported where no rule could match. Both substrings
+    /// are in any such directive, so this only ever keeps too many.
+    pub(crate) fn may_name_a_rule(&self, bytes: &[u8]) -> bool {
+        let has = |needle: &[u8]| memchr::memmem::find(bytes, needle).is_some();
+        has(b"rwr:ignore")
+            && self
+                .rules
+                .iter()
+                .filter_map(|r| r.id.as_deref())
+                .any(|id| has(id.as_bytes()))
+    }
+
     /// Build the class hierarchy and signature table these rules need.
     ///
     /// Both are built per run rather than cached: a full rails parse is under

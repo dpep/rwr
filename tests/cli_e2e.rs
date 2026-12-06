@@ -7421,6 +7421,27 @@ fn a_stale_template_directive_is_reported() {
     assert_eq!(stale[0]["rule"], "no-foo", "{doc}");
 }
 
+/// A stale directive in a `.rb` file is reported even when nothing in the file
+/// could match the rule, as it is in a template.
+#[test]
+fn a_stale_directive_is_reported_where_no_rule_could_match() {
+    let dir = files(&[
+        ("gone.rb", "# rwr:ignore legacy-call\nbar(1)\n"),
+        ("plain.rb", "bar(2)\n"),
+        (
+            "r.yml",
+            "id: legacy-call\nmatch: foo($A)\ndescription: no foo\n",
+        ),
+    ]);
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let stale = doc["stale_suppressions"].as_array().expect("stale");
+    assert_eq!(stale.len(), 1, "{doc}");
+    assert!(stale[0]["file"].as_str().unwrap().ends_with("gone.rb"));
+    assert_eq!(stale[0]["rule"], "legacy-call", "{doc}");
+}
+
 /// A directive naming a rule the run lacks is reported unknown, and the
 /// finding it meant to accept is still reported. A bare one is malformed.
 #[test]

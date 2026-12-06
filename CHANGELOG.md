@@ -104,6 +104,7 @@ checks every Ruby rewrite against the whole file before writing it.
   the code after it.
 - **`rwr test -j` answers in JSON when it stops early**, with the error under `error`.
 - **`rwr check '<pattern>'` without `-r`** says it needs a template.
+- **A stale `rwr:ignore` is reported in a `.rb` file no rule could match**, as it is in a template.
 
 ## 0.7.0 — 2026-11-22
 
