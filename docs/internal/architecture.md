@@ -94,7 +94,7 @@ that fail to stitch fall to a text-only search, labelled as weaker evidence. It
 is a *different data flow*, not another `scan` caller — which is why
 `Engine::prepared()` and `Engine::criteria()` exist as seams.
 
-**Where Python diverges and rejoins (DNEXT).** `cmd_apply` splits the loaded rules
+**Where Python diverges and rejoins (D135).** `cmd_apply` splits the loaded rules
 by `lang:` (an inline pattern becomes one rule per language) and runs
 `python::Engine::scan` over the Python files on a pool with `python::STACK`.
 That engine is a deliberate copy of `Engine::scan`: ruff parse, generation loop
