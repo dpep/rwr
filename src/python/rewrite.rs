@@ -44,6 +44,10 @@ pub(crate) struct Template {
     /// would become. Spelled-out text would re-render to the template's
     /// layout; an identity rule must leave every byte alone.
     identity: bool,
+    /// What the template itself writes, captures aside, holds a quote,
+    /// backslash, `#` or newline: inside an f-string's braces, Python before
+    /// 3.12 rejects those. A capture's own text was already valid there.
+    unsafe_in_fstring: bool,
 }
 
 /// Why a Python rewrite was refused.
@@ -56,8 +60,8 @@ pub(crate) enum Refusal {
     Scattered { capture: String, at: String },
     /// A comment inside the match is in no capture the template writes back.
     Commented { at: String },
-    /// An edit inside an f-string would write a quote, backslash, `#` or
-    /// newline into a replacement field, which Python before 3.12 rejects.
+    /// A template would write a quote, backslash, `#` or newline of its own
+    /// into an f-string's replacement field, which Python before 3.12 rejects.
     InsideFString { at: String },
     /// The match is inside an f-string's `{expr=}` field, which prints its
     /// own source text: any edit there changes the program's output.
@@ -92,8 +96,9 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::InsideFString { at } => write!(
                 f,
-                "{at}: the replacement would put a quote, backslash, `#` or newline inside an \
-                 f-string, which Python before 3.12 cannot parse"
+                "{at}: the template would write a quote, backslash, `#` or newline inside an \
+                 f-string's braces, which Python before 3.12 cannot parse -- rewrite this site by \
+                 hand, or use a template without them"
             ),
             Refusal::DebugField { at } => write!(
                 f,
@@ -189,7 +194,20 @@ impl Template {
                 .zip(matched.vars())
                 .all(|(t, m)| t.name == m.name && t.arity == m.arity)
             && ComparableExpr::from(pattern.root()) == ComparableExpr::from(matched.root());
-        Ok(Template { pattern, identity })
+        let source = pattern.source();
+        let mut cursor = 0;
+        let mut written = String::with_capacity(source.len());
+        for v in pattern.vars() {
+            written.push_str(&source[cursor..usize::from(v.at.start())]);
+            cursor = usize::from(v.at.end());
+        }
+        written.push_str(&source[cursor..]);
+        let unsafe_in_fstring = written.contains(['\'', '"', '\\', '#', '\n']);
+        Ok(Template {
+            pattern,
+            identity,
+            unsafe_in_fstring,
+        })
     }
 }
 
@@ -534,7 +552,7 @@ pub(crate) fn plan(
             .strings
             .iter()
             .any(|l| l.contains_range(range) && *l != range)
-            && rendered.text.contains(['\'', '"', '\\', '#', '\n'])
+            && template.unsafe_in_fstring
         {
             return Err(Refusal::InsideFString { at: at(src, start) });
         }
@@ -746,6 +764,20 @@ mod tests {
             ("f($X)", "g($X)", "f(f(1))\n", "g(f(1))\n"),
             // An attribute-name capture written back as a name.
             ("$O.$M()", "call($O, $M)", "a.b()\n", "call(a, b)\n"),
+            // Text a capture already had inside an f-string's braces stays
+            // valid there; only what the template writes is checked.
+            (
+                "old($X)",
+                "new($X)",
+                "print(f\"{old('a')}\")\nold(c)\n",
+                "print(f\"{new('a')}\")\nnew(c)\n",
+            ),
+            (
+                "old(*$A)",
+                "new(*$A)",
+                "f\"\"\"{old(a,\n    b)}\"\"\"\n",
+                "f\"\"\"{new(a,\n    b)}\"\"\"\n",
+            ),
             // A `=` field's format spec is not part of the printed text.
             (
                 "old($X)",
