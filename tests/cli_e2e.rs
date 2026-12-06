@@ -7064,7 +7064,10 @@ fn a_later_rule_works_in_the_templates_own_lines() {
     let dir = files(&[
         (&delete.0, &delete.1),
         (&only.0, &only.1),
-        ("a.html.erb", "<%= debug(\n  1\n) %>\n<p>x</p>\n<%= foo(2) %>\n"),
+        (
+            "a.html.erb",
+            "<%= debug(\n  1\n) %>\n<p>x</p>\n<%= foo(2) %>\n",
+        ),
     ]);
     let rules = dir.path().join("r");
     let out = rwr(&[
@@ -7076,6 +7079,57 @@ fn a_later_rule_works_in_the_templates_own_lines() {
     ]);
     let doc = json(&out);
     assert_eq!(doc["rejections"][0]["line"], 5, "{doc}");
+}
+
+/// A site a rename rewrote in a template is not also residue, as in `.rb`.
+#[test]
+fn a_renamed_template_site_is_not_residue() {
+    let dir = files(&[
+        (
+            "app/models/account.rb",
+            "class Account\n  def display_name\n    \"x\"\n  end\nend\n",
+        ),
+        (
+            "app/views/a.html.erb",
+            "<%= Account.new.display_name %>\n<%= Account.new&.display_name %>\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "check",
+        "Account#display_name",
+        "-r",
+        "full_name",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let view = doc["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["file"].as_str().unwrap().ends_with("a.html.erb"))
+        .cloned();
+    assert_eq!(view.map(|c| c["sites"].clone()), Some(2.into()), "{doc}");
+    assert_eq!(doc["residue"].as_array().map(Vec::len), Some(0), "{doc}");
+
+    // Nor is a site a directive accepted, though it blocks the rename.
+    std::fs::write(
+        dir.path().join("app/views/a.html.erb"),
+        "<%# rwr:ignore Account#display_name %>\n<%= Account.new.display_name %>\n",
+    )
+    .expect("write");
+    let out = rwr(&[
+        "check",
+        "Account#display_name",
+        "-r",
+        "full_name",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["residue"].as_array().map(Vec::len), Some(0), "{doc}");
 }
 
 /// An inline rule's messages name the flag the user typed, not a rule file's

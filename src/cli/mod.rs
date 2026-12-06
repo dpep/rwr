@@ -2772,11 +2772,11 @@ fn cmd_apply(
             let mut sites = 0usize;
             let mut deferred = 0usize;
             let mut by_rule = vec![0usize; rules.len()];
-            // Each beside the stitched offset it was found at, so a site a
-            // finding reported can be told from what the rules missed.
-            let mut residue: Vec<(usize, Residue)> = Vec::new();
             let mut flagged: Vec<Finding> = Vec::new();
             let mut reported: Vec<(usize, usize)> = Vec::new();
+            // Each site a directive accepted, in the template as written: it was
+            // shown to you and kept, so it is not residue either.
+            let mut accepted: Vec<(usize, usize)> = Vec::new();
             let mut parsed_ok = false;
             let mut refusal: Option<crate::engine::Refusal> = None;
             let mut widened: Vec<crate::engine::Widened> = Vec::new();
@@ -2882,6 +2882,10 @@ fn cmd_apply(
                         return false;
                     }
                     if let (Some(_), Some(at)) = (covering, at) {
+                        let (start, end) = rewrite::effective_range(&hit.node);
+                        if let Some((s, e)) = translated.place(start, end) {
+                            accepted.push((origin.map(s, false), origin.map(e, true)));
+                        }
                         suppressed.push(crate::suppress::Suppressed {
                             file: path.display().to_string(),
                             line: source::line_col(source.bytes(), at).0,
@@ -2903,35 +2907,6 @@ fn cmd_apply(
                     }
                     true
                 });
-
-                // Residue first: it reads the *current* text either way.
-                if engine.claims_completeness() {
-                    let anchors = residue::anchors(&p_root, prepared, &rule.constraints);
-                    if !anchors.is_empty() {
-                        let mut found =
-                            residue::find(&ruby.node(), &anchors, &[], &translated.ruby);
-                        found.extend(residue::in_comments(&ruby, &anchors, &translated.ruby));
-                        for o in found {
-                            let Some(at) = crate::erb::template_offset(&translated, o.byte_start)
-                            else {
-                                continue;
-                            };
-                            let at = origin.map(at, false);
-                            let (line, col) = source::line_col(source.bytes(), at);
-                            residue.push((
-                                o.byte_start,
-                                Residue {
-                                    file: path.display().to_string(),
-                                    line,
-                                    col,
-                                    context: o.context,
-                                    rule: rule.id.clone(),
-                                    text: source::line_at(source.bytes(), at),
-                                },
-                            ));
-                        }
-                    }
-                }
 
                 // A finding rule reports where a `.rb` finding would, in the
                 // template's own coordinates, and leaves the template alone.
@@ -3038,16 +3013,62 @@ fn cmd_apply(
                 }
             }
 
-            // A rename expands to several rules and each anchors on the same
-            // name, so one occurrence is found once per rule.
-            residue.sort_by_key(|(_, r)| (r.line, r.col));
-            residue.dedup_by_key(|(_, r)| (r.line, r.col));
-            // A site a finding showed you is accounted for, as in `.rb`; only
-            // while nothing was rewritten do the offsets still agree.
-            if sites == 0 {
-                residue.retain(|(at, _)| !reported.iter().any(|(s, e)| at >= s && at < e));
+            // Once, against the template the whole run produced, as `Engine::scan`
+            // does: a site a later rule rewrote is accounted for, not residue. A
+            // refused template has none, as a refused `.rb` file has none.
+            let mut residue: Vec<Residue> = Vec::new();
+            if engine.claims_completeness()
+                && refusal.is_none()
+                && let Some(translated) = crate::erb::translate(&current)
+            {
+                let ruby = ruby_prism::parse(&translated.ruby);
+                for (rule, prepared) in engine.prepared() {
+                    let p_parsed = ruby_prism::parse(prepared.source.as_bytes());
+                    let p_node = p_parsed.node();
+                    let Some(p_root) = matcher::pattern_root(&p_node) else {
+                        continue;
+                    };
+                    let anchors = residue::anchors(&p_root, prepared, &rule.constraints);
+                    if anchors.is_empty() {
+                        continue;
+                    }
+                    let mut found = residue::find(&ruby.node(), &anchors, &[], &translated.ruby);
+                    found.extend(residue::in_comments(&ruby, &anchors, &translated.ruby));
+                    for o in found {
+                        // A site a finding showed you is accounted for, as in
+                        // `.rb`; only while nothing was rewritten do the
+                        // offsets still agree.
+                        if sites == 0
+                            && reported
+                                .iter()
+                                .any(|&(s, e)| o.byte_start >= s && o.byte_start < e)
+                        {
+                            continue;
+                        }
+                        let Some(at) = crate::erb::template_offset(&translated, o.byte_start)
+                        else {
+                            continue;
+                        };
+                        let at = origin.map(at, false);
+                        if accepted.iter().any(|&(s, e)| at >= s && at < e) {
+                            continue;
+                        }
+                        let (line, col) = source::line_col(source.bytes(), at);
+                        residue.push(Residue {
+                            file: path.display().to_string(),
+                            line,
+                            col,
+                            context: o.context,
+                            rule: rule.id.clone(),
+                            text: source::line_at(source.bytes(), at),
+                        });
+                    }
+                }
+                // A rename expands to several rules and each anchors on the
+                // same name, so one occurrence is found once per rule.
+                residue.sort_by_key(|r| (r.line, r.col));
+                residue.dedup_by_key(|r| (r.line, r.col));
             }
-            let residue: Vec<Residue> = residue.into_iter().map(|(_, r)| r).collect();
 
             let file = path.display().to_string();
             let mine: Vec<&str> = rules.iter().filter_map(|r| r.id.as_deref()).collect();
