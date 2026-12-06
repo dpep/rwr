@@ -4331,7 +4331,7 @@ parse) and maps attribution back to the file's rule order, so D130 holds.
 to block adoption -- then a minimal, field-wise diff replaces it, keeping both verifications. Or a
 real rule needs `contains:`/`same_name_as:`, which only need porting.
 
-## DNEXT - The account across languages: every refusal in the document, searching nothing is exit 3
+## D136 - The account across languages: every refusal in the document, searching nothing is exit 3
 
 **Decided.** Amends D133 and D135 where a mixed or one-language run could end looking clean
 while it had done less than asked.
