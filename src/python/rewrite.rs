@@ -302,7 +302,9 @@ impl Site<'_, '_> {
             let text = match span {
                 Span::At(r) => {
                     let text = &self.src[r];
-                    if wrap && bound.is_some_and(may_need_parens) {
+                    // A capture whose lines were joined by brackets it sat in
+                    // needs brackets of its own wherever it lands.
+                    if wrap && (text.contains('\n') || bound.is_some_and(may_need_parens)) {
                         format!("({text})")
                     } else {
                         text.to_string()
@@ -681,6 +683,13 @@ mod tests {
             // A capture that would bind differently in the template, too.
             ("double($X)", "$X * 2", "double(a + b)\n", "(a + b) * 2\n"),
             ("double($X)", "$X * 2", "double(a)\n", "a * 2\n"),
+            // A capture continued across lines by its enclosing brackets.
+            (
+                "not $X",
+                "$X is False",
+                "y = (\n    not a\n    .b\n)\n",
+                "y = (\n    (a\n    .b) is False\n)\n",
+            ),
             // Runs: their whole span, or nothing and no dangling comma.
             (
                 "f($X, *$A)",
