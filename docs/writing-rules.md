@@ -391,7 +391,10 @@ scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
   `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
   `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`
   and `same_name_as:`.
-- **Templates are one expression.** Deletion is not supported in Python.
+- **Templates are one expression.** Deletion is not supported in Python. A
+  comment must sit inside the template's own brackets, such as after an
+  argument in a multi-line call: a trailing `# TODO` would comment out the rest
+  of each site's line, so it is refused at load.
 - **Each capture keeps its own text.** The rest of the match is written as the
   template spells it, so `f( a )` rewritten to `g($X)` becomes `g(a)`.
 - **Parentheses.** A match never includes the parentheses around it, so they

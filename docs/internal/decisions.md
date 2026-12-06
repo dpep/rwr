@@ -4263,7 +4263,11 @@ shorthand -- each reads Ruby semantics, and Python renames wait for the resolver
 `same_name_as:` are syntactic and refused until they are built. A key that loads and does nothing
 is the failure this avoids. `where:` predicates run inside the matcher's backtracking, as Q13
 requires of Ruby. Templates must be one expression; deletion is refused, since removing an
-expression is a statement-level edit and none exist yet.
+expression is a statement-level edit and none exist yet. A template comment no bracket of the
+template's own closes off is refused at load: spliced mid-line it comments out the rest of the
+line. Refusing is the one rule that holds at every site; dropping it, as Ruby does for some
+templates, silently discards text the author wrote, and keeping it is safe only where nothing
+follows on the line, which makes the outcome depend on the site.
 
 **Every site re-renders whole.** The edit replaces the matched expression's own range with the
 template, each capture spliced in as its own source text, so a capture keeps its bytes and its

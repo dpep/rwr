@@ -6526,3 +6526,49 @@ fn a_multi_line_match_text_drops_its_comments() {
     ]);
     assert_eq!(json(&out)["findings"][0]["text"], "log_warn(\"no rows\")");
 }
+
+// ------------------------------------------- Python templates and comments
+
+/// A template's trailing comment would comment out the code after every
+/// site on its line. Refused, rule file or inline, and nothing is written.
+#[test]
+fn a_python_template_with_a_trailing_comment_is_refused() {
+    let src = "resp = old_fetch(url).json()\n\
+               old_fetch(url)[0] = 1\n\
+               if ok: old_fetch(url); cleanup()\n\
+               x = old_fetch(url) if c else d\n";
+    let dir = files(&[
+        ("t.py", src),
+        (
+            "mig.yml",
+            "lang: python\nid: mig/fetch\nmatch: old_fetch($U)\n\
+             rewrite: \"http.get($U)  # TODO: check\"\n",
+        ),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "mig.yml"), &arg(&dir, "t.py")]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("comment"), "{}", stderr(&out));
+    assert_eq!(read(&dir, "t.py"), src);
+
+    // D136: in a mixed tree, each Python file the declined template matches
+    // is refused.
+    std::fs::write(dir.path().join("a.rb"), "x = 1\n").expect("write");
+    let out = rwr(&[
+        "rewrite",
+        "old_fetch($U)",
+        "-r",
+        "http.get($U)  # TODO: check",
+        &arg(&dir, "t.py"),
+        &arg(&dir, "a.rb"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("comment")),
+        "{doc}"
+    );
+    assert_eq!(read(&dir, "t.py"), src);
+}

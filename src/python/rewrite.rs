@@ -218,6 +218,14 @@ impl Template {
             );
         }
         let pattern = Pattern::prepare(text).map_err(|e| format!("`rewrite:` {e}"))?;
+        if comments_outside_brackets(pattern.source()) {
+            return Err(
+                "`rewrite:` has a comment outside its brackets, which would comment out the \
+                 code after each site on its line -- drop the comment, or put it inside the \
+                 template's own parentheses"
+                    .to_string(),
+            );
+        }
         for v in pattern.vars() {
             let Some(name) = &v.name else {
                 return Err(
@@ -276,6 +284,23 @@ impl Template {
             unsafe_in_fstring,
         })
     }
+}
+
+/// Whether `src`, an expression, has a comment no bracket of its own closes
+/// off: spliced mid-line, everything after it on the line becomes comment.
+fn comments_outside_brackets(src: &str) -> bool {
+    let parsed = parse_unchecked(src, ParseOptions::from(Mode::Expression));
+    let mut depth = 0usize;
+    parsed.tokens().iter().any(|t| {
+        match t.kind() {
+            TokenKind::Lpar | TokenKind::Lsqb | TokenKind::Lbrace => depth += 1,
+            TokenKind::Rpar | TokenKind::Rsqb | TokenKind::Rbrace => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        depth == 0 && t.kind() == TokenKind::Comment
+    })
 }
 
 /// Whether a capture spliced into a template could bind differently than it
@@ -983,6 +1008,13 @@ mod tests {
                 "f\"{x=:{old(a)}}\"\n",
                 "f\"{x=:{new(a)}}\"\n",
             ),
+            // A comment the template's own brackets close off is written.
+            (
+                "old($X)",
+                "new(\n    $X,  # why\n)",
+                "y = old(a).b\n",
+                "y = new(\n    a,  # why\n).b\n",
+            ),
         ];
         for (pattern, template, src, want) in cases {
             assert_eq!(
@@ -1132,6 +1164,10 @@ mod tests {
             ("g($Y)", "never captures"),
             ("g($A)", "binds *$A"),
             ("x = $X", "single expression"),
+            // A comment outside every bracket would swallow the rest of
+            // each site's line.
+            ("g($X)  # note", "comment"),
+            ("(g($X))  # note", "comment"),
         ] {
             let e = Template::prepare(template, &p).expect_err(template);
             assert!(e.contains(needle), "{template}: {e}");
