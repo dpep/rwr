@@ -129,6 +129,10 @@ checks every Ruby rewrite against the whole file before writing it.
   file.
 - **`-d` deletes a tag's only statement**, leaving the tag empty. It was refused as an edit spanning
   two ERB tags.
+- **A template whose tag ends in a comment, with more after it on the line, is not parsed.** Erubi
+  comments out the rest of that line (`<%-# note %><%= x %>` never runs `x`), and rwr read it as
+  live code. Such a template counts in `templates_skipped`. A `#` after code in a tag
+  (`<% x # note %>`) is not yet caught.
 
 ## 0.7.0 — 2026-11-22
 

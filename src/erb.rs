@@ -102,7 +102,9 @@ const SUFFIX: &[u8] = b"end\n";
 ///
 /// A page of static HTML is an empty method, read whole. `None` when a tag is
 /// left open: the Ruby after it cannot be read, so the template is not read at
-/// all.
+/// all. `None` too when a tag's Ruby ends in a comment and Erubi compiles the
+/// rest of the line after it: that comments out whatever follows, which rwr
+/// would otherwise read as live code.
 pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
     let mut ruby: Vec<u8> = PREFIX.to_vec();
     let mut fragments = Vec::new();
@@ -121,6 +123,9 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
             continue;
         }
         let text = &template[tag.body..tag.end];
+        if ends_in_comment(text) && !(tag.is_code(template) && tag.alone(template)) {
+            return None;
+        }
         let trimmed_start = text.len() - text.trim_ascii_start().len();
         let trimmed = text.trim_ascii();
         if !trimmed.is_empty() {
@@ -312,6 +317,45 @@ pub(crate) fn tags(template: &[u8]) -> Vec<Tag> {
     out
 }
 
+impl Tag {
+    /// `<%` or `<%-`, a statement rather than an expression whose value is
+    /// output.
+    fn is_code(&self, template: &[u8]) -> bool {
+        !matches!(template.get(self.open + 2), Some(b'=' | b'#' | b'%'))
+    }
+
+    /// Whether the tag stands alone on its line, which is when Erubi's trim
+    /// compiles a code tag with its own newline (`lspace` and `rspace`). At the
+    /// end of the template nothing follows it to comment out.
+    fn alone(&self, template: &[u8]) -> bool {
+        let line = template[..self.open]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
+        let before = template[line..self.open]
+            .iter()
+            .all(|&b| matches!(b, b' ' | b'\t'));
+        let rest = &template[self.close..];
+        let spaces = rest
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t'))
+            .count();
+        let after = matches!(&rest[spaces..], [] | [b'\n', ..] | [b'\r', b'\n', ..]);
+        before && after
+    }
+}
+
+/// Whether Ruby's last line is a comment, so that whatever Erubi compiles after
+/// it on the same line is commented out too. A `#` after code on that line is
+/// not seen. Ruby ending in a newline ends the comment before what follows.
+fn ends_in_comment(ruby: &[u8]) -> bool {
+    let line = ruby
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(ruby, |i| &ruby[i + 1..]);
+    line.trim_ascii_start().starts_with(b"#")
+}
+
 /// The tag opened at `open`, read as Erubi's `DEFAULT_REGEXP` does:
 /// `<%(={1,2}|-|#|%)?(.*?)([-=])?%>`. One indicator and one trailing `-` or `=`
 /// at most; anything past them is body. `None` when no `%>` closes it.
@@ -499,6 +543,22 @@ mod tests {
         assert_eq!(read(b"<%% a <%= b %><%= c %>"), b"c\n");
         assert_eq!(read(b"<%%> <%= c %>"), b"");
         assert_eq!(read(b"<%% unclosed"), b"");
+    }
+
+    /// Erubi compiles a tag's Ruby onto the line with what follows it, unless a
+    /// code tag stands alone on its line; a comment ending the Ruby then hides
+    /// the rest. Such a template is not read.
+    #[test]
+    fn a_comment_ending_a_tag_mid_line_is_not_read() {
+        assert!(translate(b"<%-# c %>\n<%= a %>").is_some());
+        assert!(translate(b"  <% # c %>  \r\n<%= a %>").is_some());
+        assert!(translate(b"<% a\n# c\n%> <%= b %>\n").is_some());
+        assert!(translate(b"<%# c %><%= a %>\n").is_some());
+        assert!(translate(b"<%-# c %><%= a %>\n").is_none());
+        assert!(translate(b"<p><% # c %>\n<%= a %>\n").is_none());
+        assert!(translate(b"<% a\n# c %> <%= b %>\n").is_none());
+        assert!(translate(b"<%= # c %>\n").is_none());
+        assert!(translate(b"<%= a\n# c %>\n").is_none());
     }
 
     /// A tag left open hides the Ruby after it, so nothing is read rather

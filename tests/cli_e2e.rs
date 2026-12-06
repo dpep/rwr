@@ -7223,6 +7223,36 @@ fn a_rewrite_writing_tag_syntax_refuses_the_template() {
     assert_eq!(read(&dir, "a.html.erb"), original);
 }
 
+/// A tag whose Ruby ends in a comment comments out the rest of its compiled
+/// line in Erubi, unless the tag stands alone on its line; such a template is
+/// not read, rather than read as live code Rails never runs.
+#[test]
+fn a_tag_ending_in_a_comment_mid_line_is_not_read() {
+    let after_comment = "<%-# c %><%= widget.size %></p>\n";
+    let not_alone = "<p><% # c %>\n<%= widget.size %>\n";
+    let dir = files(&[
+        ("a.html.erb", after_comment),
+        ("b.html.erb", not_alone),
+        ("c.html.erb", "  <%-# c %>\n<%= widget.size %>\n"),
+    ]);
+    let out = rwr(&[
+        "rewrite",
+        "$X.size",
+        "-r",
+        "$X.count",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    let doc = json(&out);
+    assert_eq!(doc["templates_skipped"], 2, "{doc}");
+    assert_eq!(read(&dir, "a.html.erb"), after_comment);
+    assert_eq!(read(&dir, "b.html.erb"), not_alone);
+    assert_eq!(
+        read(&dir, "c.html.erb"),
+        "  <%-# c %>\n<%= widget.count %>\n"
+    );
+}
+
 /// Deleting a tag's only statement empties the tag; the newline that ends the
 /// statement in the stitched Ruby is no template text.
 #[test]
