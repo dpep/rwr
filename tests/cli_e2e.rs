@@ -5573,6 +5573,24 @@ fn a_python_comment_after_the_last_argument_refuses_and_says_why() {
     assert_eq!(read(&dir, "m.py"), src);
 }
 
+/// A method designator over Python files suggests the Python expression that
+/// finds the attribute, and that suggestion works.
+#[test]
+fn a_designator_over_python_suggests_what_works() {
+    let dir = files(&[("m.py", "x = account.display_name\n")]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "Account#display_name", path]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("`$X.display_name`"),
+        "{}",
+        stderr(&out)
+    );
+
+    let suggested = rwr(&["find", "$X.display_name", "--lang", "python", path]);
+    assert_eq!(suggested.status.code(), Some(0), "{}", stderr(&suggested));
+}
+
 /// Patterns Python find cannot honour are refused up front, exit 3.
 #[test]
 fn python_patterns_it_cannot_match_are_refused() {

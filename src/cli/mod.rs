@@ -2595,18 +2595,21 @@ fn cmd_apply(
     }
     // A method designator names a Ruby method: say how many Python files its
     // rule set did not read, rather than letting them look searched.
-    if designator.is_some() && has_python {
+    if let Some(designator) = designator.as_ref().filter(|_| has_python) {
         not_searched.push(NotSearched {
             lang: "python",
             files: walked_python.len(),
             reason: if mode == Mode::Find {
-                "a method designator names a Ruby method -- for a Python attribute, add --lang \
-                 python"
+                format!(
+                    "a method designator names a Ruby method -- for a Python attribute, search \
+                     a Python expression such as `$X.{}`",
+                    designator.name
+                )
             } else {
                 "a method designator names a Ruby method, and Python renames are not supported \
                  yet"
-            }
-            .to_string(),
+                .to_string()
+            },
         });
     }
     // A rule file holds one language, so a set can lack a language whose files
