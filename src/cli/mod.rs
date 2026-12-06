@@ -3832,15 +3832,6 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         Ok(c) => c,
         Err(e) => return test_stopped(out, &format!("{rule_arg}: {e}"), Exit::PatternError),
     };
-    if cases.is_empty() {
-        // A green nothing is the failure this command exists to prevent, so it
-        // must not be how a fixture-less pack reports.
-        return test_stopped(
-            out,
-            &format!("{rule_arg} declares no fixtures -- add `tests:` to a rule"),
-            Exit::Error,
-        );
-    }
 
     // The names before the set moves into the engine.
     // `residue:` only means something for a rule set that moves a name (D7).
@@ -3874,6 +3865,16 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         Ok(e) => e,
         Err(e) => return test_stopped(out, &e, Exit::PatternError),
     };
+    // After the engines, whose load errors are the ones to fix first.
+    if cases.is_empty() {
+        // A green nothing is the failure this command exists to prevent, so it
+        // must not be how a fixture-less pack reports.
+        return test_stopped(
+            out,
+            &format!("{rule_arg} declares no fixtures -- add `tests:` to a rule"),
+            Exit::Error,
+        );
+    }
     let python_residue = cases
         .iter()
         .zip(&owners)

@@ -3706,6 +3706,24 @@ fn a_fixture_can_assert_what_was_left_unaccounted_for() {
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
 }
 
+/// A rule that does not load says why before `rwr test` says it has no
+/// fixtures: the load error is the one to fix first.
+#[test]
+fn rwr_test_reports_a_load_error_before_missing_fixtures() {
+    let dir = files(&[(
+        "r.yml",
+        "id: t/note\nmatch: foo($A)\nrewrite: \"bar($A) # note\"\n",
+    )]);
+    let out = rwr(&["test", &arg(&dir, "r.yml")]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("ends in a comment"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("no fixtures"), "{}", stderr(&out));
+}
+
 /// A directory holding a good file, a broken one, and a template, with a
 /// rename rule for the same name -- the shape every "what did the run not
 /// see" assertion below needs.
