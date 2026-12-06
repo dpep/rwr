@@ -407,8 +407,9 @@ impl Matcher<'_> {
                 Arity::One,
                 "prepare places runs only in sequences"
             );
-            // `*xs` is not a value; only `*$A` / `*_` may take one.
-            return !matches!(t, Expr::Starred(_)) && self.bind(b, var, Bound::Node(t));
+            // A starred element binds too; the template decides where it may
+            // be written (`crate::splat`).
+            return self.bind(b, var, Bound::Node(t));
         }
         if !self.pattern.has_meta(p.range()) {
             return ComparableExpr::from(p) == ComparableExpr::from(t);
@@ -708,19 +709,21 @@ mod tests {
         }
     }
 
-    /// A starred element is not a value: only a run takes one, so wrapping a
-    /// plain capture (`h($A)`) can never turn `*xs` into `h(*xs)`.
+    /// A plain capture binds a starred element (`*xs`) as one node, as Ruby's
+    /// `$A` binds a splat; where it may be written is the template's question.
+    /// A `**kw` is a keyword argument, which a positional capture never takes.
     #[test]
-    fn a_single_capture_never_binds_a_starred_element() {
+    fn a_single_capture_binds_a_starred_element() {
         let cases = [
-            ("f($A)", "f(*xs)", false),
-            ("f(_)", "f(*xs)", false),
-            ("[$A, $B]", "[*a, b]", false),
-            ("($A, $B)", "(a, *b)", false),
-            ("{$A}", "{*a}", false),
+            ("f($A)", "f(*xs)", true),
+            ("f(_)", "f(*xs)", true),
+            ("[$A, $B]", "[*a, b]", true),
+            ("($A, $B)", "(a, *b)", true),
+            ("{$A}", "{*a}", true),
+            ("f($A)", "f(**kw)", false),
+            ("f($A)", "f(k=1)", false),
             ("f(*$A)", "f(*xs)", true),
             ("f(*_, $B)", "f(*a, b)", true),
-            ("f(*$A)", "f(a)", true),
             ("f($A)", "f(a)", true),
         ];
         for (pattern, src, want) in cases {
@@ -729,11 +732,7 @@ mod tests {
             let (hits, _) = hits(&p, &parsed, &[], false);
             assert_eq!(!hits.is_empty(), want, "{pattern} over {src}");
         }
-        // Nor does a bare `$X` match the starred node itself.
-        let p = Pattern::prepare("$X").expect("valid");
-        let parsed = ruff_python_parser::parse_module("f(*xs)").expect("parses");
-        let (found, _) = hits(&p, &parsed, &[], false);
-        assert!(found.iter().all(|h| !matches!(h.node, Expr::Starred(_))));
+        assert_eq!(captured("f($A)", "f(*xs)", 0), "*xs");
     }
 
     /// A check runs inside the backtracking: a declined split is retried.

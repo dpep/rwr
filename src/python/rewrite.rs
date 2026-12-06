@@ -27,6 +27,7 @@
 
 use super::matcher::{self, Bound, Hit, Span};
 use super::pattern::{Arity, Pattern};
+use crate::splat::{self, Slot, Splat};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::source_order::{
@@ -35,7 +36,7 @@ use ruff_python_ast::visitor::source_order::{
 use ruff_python_ast::visitor::transformer::{
     Transformer, walk_body as walk_body_mut, walk_expr as walk_expr_mut,
 };
-use ruff_python_ast::{Expr, InterpolatedStringElement, ModModule};
+use ruff_python_ast::{Expr, ExprList, ExprSet, ExprTuple, InterpolatedStringElement, ModModule};
 use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use std::cell::Cell;
@@ -56,6 +57,8 @@ pub(crate) struct Template {
     /// backslash, `#` or newline: inside an f-string's braces, Python before
     /// 3.12 rejects those. A capture's own text was already valid there.
     unsafe_in_fstring: bool,
+    /// Each plain capture the template writes, and the slot it lands in.
+    slots: Vec<(String, Slot)>,
 }
 
 /// Why a Python rewrite was refused.
@@ -98,6 +101,12 @@ pub(crate) enum Refusal {
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
     /// which nest or are disjoint; kept so a bug refuses rather than corrupts.
     Overlap { at: usize },
+    /// A capture holding a starred element is written where it does not spread.
+    Splat {
+        capture: String,
+        text: String,
+        at: usize,
+    },
 }
 
 impl Refusal {
@@ -112,7 +121,8 @@ impl Refusal {
             | Refusal::TemplateMismatch { at, .. }
             | Refusal::DoesNotStand { at, .. }
             | Refusal::Disturbed { at }
-            | Refusal::Overlap { at } => Some(*at),
+            | Refusal::Overlap { at }
+            | Refusal::Splat { at, .. } => Some(*at),
             Refusal::VerifyFailed { .. } => None,
         }
     }
@@ -200,6 +210,9 @@ impl std::fmt::Display for Reason<'_> {
                 write!(f, "the rewritten source did not verify: {message}")
             }
             Refusal::Overlap { .. } => write!(f, "two edits overlap"),
+            Refusal::Splat { capture, text, .. } => {
+                f.write_str(&splat::refusal(capture, text, Splat::Positional))
+            }
         }
     }
 }
@@ -304,13 +317,58 @@ impl Template {
             .then(|| Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
             .transpose()
             .map_err(|e| format!("`rewrite:` {e}"))?;
+        let slots = slots(&pattern);
         Ok(Template {
             pattern,
             crlf,
             identity,
             unsafe_in_fstring,
+            slots,
         })
     }
+}
+
+/// Each named plain capture in `template`, and the slot it lands in. An
+/// attribute name is not an expression, so it is never found spreading.
+fn slots(template: &Pattern) -> Vec<(String, Slot)> {
+    #[derive(Default)]
+    struct Spreading(Vec<(TextRange, Slot)>);
+    impl<'a> SourceOrderVisitor<'a> for Spreading {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::List(ExprList { elts, .. })
+                | Expr::Tuple(ExprTuple { elts, .. })
+                | Expr::Set(ExprSet { elts, .. }) => {
+                    self.0
+                        .extend(elts.iter().map(|e| (e.range(), Slot::Element)));
+                }
+                Expr::Call(c) => {
+                    let last = c.arguments.iter_source_order().last().map(|a| a.range());
+                    self.0.extend(c.arguments.args.iter().map(|a| {
+                        let last = Some(a.range()) == last;
+                        (a.range(), Slot::Argument { last })
+                    }));
+                }
+                _ => {}
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut spreading = Spreading::default();
+    spreading.visit_expr(template.root());
+    template
+        .vars()
+        .iter()
+        .filter(|v| v.arity == Arity::One)
+        .filter_map(|v| {
+            let slot = spreading
+                .0
+                .iter()
+                .find(|(r, _)| *r == v.at)
+                .map_or(Slot::Other, |(_, s)| *s);
+            Some((v.name.clone()?, slot))
+        })
+        .collect()
 }
 
 /// Whether `src`, an expression, has a comment no bracket of its own closes
@@ -673,6 +731,18 @@ pub(crate) fn plan(
         }
         if hit.bindings.reordered() {
             return Err(Refusal::Reordered { at: start });
+        }
+        for (name, slot) in &template.slots {
+            if let Some(Bound::Node(e @ Expr::Starred(_))) =
+                matched.slot(name).and_then(|s| hit.bindings.get(s))
+                && !slot.admits(Splat::Positional)
+            {
+                return Err(Refusal::Splat {
+                    capture: name.clone(),
+                    text: src[e.range()].to_string(),
+                    at: e.start().to_usize(),
+                });
+            }
         }
         let site = Site {
             src,
@@ -1148,6 +1218,56 @@ mod tests {
             rewrite("f($X)", "g($X)", "f([\n    1,  # one\n])\n").as_deref(),
             Ok("g([\n    1,  # one\n])\n")
         );
+    }
+
+    /// A capture bound to a splat is written only where a splat spreads: a
+    /// call argument or a list, tuple or set element. Anywhere else it would
+    /// read with another meaning, or not at all, so the file is refused.
+    #[test]
+    fn a_splat_capture_lands_only_where_it_spreads() {
+        let allowed = [
+            ("f($A)", "g(h9($A))", "f(*xs)\n", "g(h9(*xs))\n"),
+            ("f($A)", "g($A, 1)", "f(*xs)\n", "g(*xs, 1)\n"),
+            ("f($A)", "[$A]", "y = f(*xs)\n", "y = [*xs]\n"),
+            ("f($A)", "($A, 1)", "y = f(*xs)\n", "y = (*xs, 1)\n"),
+            ("f($A)", "{$A}", "y = f(*xs)\n", "y = {*xs}\n"),
+            ("[$A, $B]", "[$B, $A]", "y = [*a, b]\n", "y = [b, *a]\n"),
+            // Not a splat: every slot is open to it, as before.
+            ("f($A)", "$A + 1", "f(x)\n", "x + 1\n"),
+        ];
+        for (pattern, template, src, want) in allowed {
+            assert_eq!(
+                rewrite(pattern, template, src).as_deref(),
+                Ok(want),
+                "{pattern} -> {template} over {src:?}"
+            );
+        }
+        let refused = [
+            "$A + 1",
+            "$A",
+            "$A.strip()",
+            "x.$A",
+            "{'k': $A}",
+            "d[$A]",
+            "g(k=$A)",
+            "$A if c else None",
+            "not $A",
+            "g(h9($A), $A + 1)",
+        ];
+        for template in refused {
+            let p = Pattern::prepare("f($A)").expect("pattern");
+            let t = Template::prepare(template, &p).expect("template");
+            let src = "y = 1\nf(*xs)\n";
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let (hits, _) = matcher::hits(&p, &parsed, &[], false);
+            let e = plan(src, &parsed, &hits, &p, &t)
+                .expect_err(template)
+                .describe(|o| crate::source::line_col(src.as_bytes(), o));
+            assert!(
+                e.starts_with("line 2:3:") && e.contains("$A") && e.contains("splat"),
+                "{template}: {e}"
+            );
+        }
     }
 
     /// Whatever an edit's text holds, the file must read back as the original

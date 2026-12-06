@@ -7180,6 +7180,41 @@ fn a_later_ruby_rule_reports_the_files_lines() {
 
 // ------------------------------------------------------ splat captures (DNEXT)
 
+/// A plain `$A` binds a splat, so a rename reaches `f(*xs)`; written back
+/// as a call argument it still spreads. Written where only a value goes, the
+/// file is refused, named in `refused` with its line, and left as it was.
+#[test]
+fn a_python_splat_capture_lands_only_where_it_spreads() {
+    let src = "f(a)\nf(*xs)\n";
+    let dir = files(&[("t.py", src)]);
+    let out = rwr(&["find", "f($A)", &arg(&dir, "t.py"), "-j"]);
+    assert_eq!(json(&out)["matches"].as_array().map(Vec::len), Some(2));
+
+    let out = rwr(&["rewrite", "f($A)", "-r", "g(h9($A))", &arg(&dir, "t.py")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "t.py"), "g(h9(a))\ng(h9(*xs))\n");
+
+    std::fs::write(dir.path().join("t.py"), src).expect("write");
+    let out = rwr(&[
+        "rewrite",
+        "f($A)",
+        "-r",
+        "f($A + 1)",
+        &arg(&dir, "t.py"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"][0]["line"], 2, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("$A") && r.contains("splat")),
+        "{doc}"
+    );
+    assert_eq!(read(&dir, "t.py"), src);
+}
+
 /// Ruby's `$A` binds `*xs`, `**h` and a bare `k: 1`. The positional splat
 /// may land as an argument or array element; keyword arguments only as a
 /// call's last argument. Anywhere else the file is refused with its line.
