@@ -6854,3 +6854,32 @@ fn a_template_write_past_the_diff_is_disclosed() {
     assert_eq!(widened[0]["line"], 2, "{doc}");
     assert_eq!(widened[0]["last"], 3, "{doc}");
 }
+
+/// A template's refusal is a sentence about the template, at the template's
+/// own line -- not a dump of the stitched Ruby's position.
+#[test]
+fn a_template_refusal_names_the_template_line() {
+    let dir = files(&[(
+        "page.html.erb",
+        "<p>hi</p>\n<%= x %>\n<p>\n  <%= foo(b: 1, a: 2) %>\n</p>\n",
+    )]);
+    let out = rwr(&[
+        "check",
+        "foo(a: $A, b: $B)",
+        "-r",
+        "foo(b: $B, a: $A)",
+        "-j",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    let refused = &doc["refused"][0];
+    assert!(refused["file"].as_str().unwrap().ends_with("page.html.erb"));
+    assert_eq!(refused["line"], 4, "{doc}");
+    let reason = refused["reason"].as_str().unwrap();
+    assert!(
+        !reason.contains('{') && !reason.contains("Position"),
+        "{reason}"
+    );
+    assert!(reason.contains("line 4:7"), "{reason}");
+}

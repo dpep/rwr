@@ -85,7 +85,8 @@ miss.
 **`--diff` and `--since` scope ERB templates.** Templates were searched whole under a scope, so
 `rwr rewrite all --since main` rewrote and reported sites in `.erb` files the change never touched.
 A template is now scoped like a `.rb` file, by the template lines the change touched, and a write
-past them is listed in `wrote_beyond_scope`.
+past them is listed in `wrote_beyond_scope`. A template refusal reads as a sentence naming the
+template's own line, which `refused[].line` now carries.
 
 ## 0.7.0 — 2026-11-22
 

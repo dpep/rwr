@@ -2867,9 +2867,7 @@ fn cmd_apply(
                 ) {
                     Ok(planned) => planned,
                     Err(r) => {
-                        // A refusal's place is in the stitched Ruby's lines,
-                        // not the template's, so it names none.
-                        refusal = Some(crate::engine::Refusal::whole(format!("{r:?}")));
+                        refusal = Some(crate::erb::refusal(&translated, &current, r));
                         break;
                     }
                 };

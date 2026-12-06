@@ -4355,8 +4355,9 @@ while it had done less than asked.
 9), Ruby and Python alike. A refused file was named only on stderr, so a script saw an empty
 `changed` and exit 5 with no account of where or why. `line` comes from the refusal itself
 (`engine::Refusal`), which each engine builds from the position it refused at, and is absent when
-the refusal has none -- a whole-file reason, a byte offset, or an ERB refusal, whose place is in the
-stitched Ruby rather than the template: a guessed line is worse than none. A rename refused whole
+the refusal has none -- a whole-file reason or a byte offset: a guessed line is worse than none. An
+ERB refusal is planned against the stitched Ruby, so its place is mapped back through the fragment
+map (`erb::refusal`) and names the template's own line and column, never the stitched program's. A rename refused whole
 (D110, D120) no longer returns before the report: it writes nothing, emits its document with
 `changed` empty, and lists the files or directives that caused it.
 

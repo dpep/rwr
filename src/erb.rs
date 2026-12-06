@@ -144,6 +144,81 @@ pub(crate) fn template_offset(translated: &Translated, ruby: usize) -> Option<us
     translated.to_template(ruby, ruby).map(|(start, _)| start)
 }
 
+/// A refusal planned against the stitched Ruby, placed in the template.
+///
+/// Every place it names is moved from the stitched program, which the user
+/// never sees, to the template's own line and column or byte.
+pub(crate) fn refusal(
+    translated: &Translated,
+    template: &[u8],
+    r: crate::rewrite::Refusal,
+) -> crate::engine::Refusal {
+    use crate::rewrite::{Edit, Position, Refusal};
+    let byte = |at: usize| template_offset(translated, at);
+    let place = |at: Position| {
+        let ruby = offset_of(&translated.ruby, at)?;
+        Some(Position::of(template, byte(ruby)?))
+    };
+    let edit = |e: Edit| {
+        Some(Edit {
+            start: byte(e.start)?,
+            end: byte(e.end)?,
+            text: e.text,
+        })
+    };
+    let placed = match r.clone() {
+        Refusal::Reordered { what, at } => place(at).map(|at| Refusal::Reordered { what, at }),
+        Refusal::Commented { at } => place(at).map(|at| Refusal::Commented { at }),
+        Refusal::HeredocBeside { at } => place(at).map(|at| Refusal::HeredocBeside { at }),
+        Refusal::DiscontiguousCapture { at } => {
+            byte(at).map(|at| Refusal::DiscontiguousCapture { at })
+        }
+        Refusal::Overlap { first, second } => edit(first)
+            .zip(edit(second))
+            .map(|(first, second)| Refusal::Overlap { first, second }),
+        Refusal::Malformed { edit: e } => edit(e).map(|edit| Refusal::Malformed { edit }),
+        placeless @ (Refusal::PartialDeletion { .. }
+        | Refusal::VerifyFailed { .. }
+        | Refusal::UnknownTransform { .. }
+        | Refusal::AmbiguousComment
+        | Refusal::TemplateMismatch { .. }
+        | Refusal::CaptureMoved { .. }
+        | Refusal::AnonymousRendered) => Some(placeless),
+    };
+    match placed {
+        Some(r) => r.into(),
+        // Only an offset at the very end of the stitched program fails to map;
+        // its place is not the template's, so the reason says whose it is.
+        None => crate::engine::Refusal::whole(format!("{r} (in the template's stitched Ruby)")),
+    }
+}
+
+/// The byte offset of a one-based line and character column.
+fn offset_of(source: &[u8], at: crate::rewrite::Position) -> Option<usize> {
+    let start = if at.line == 1 {
+        0
+    } else {
+        source
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(at.line - 2)?
+            .0
+            + 1
+    };
+    // Columns count characters, so skip continuation bytes as `line_col` does.
+    let mut chars = 0;
+    for (i, b) in source.get(start..)?.iter().enumerate() {
+        if *b & 0xC0 != 0x80 {
+            chars += 1;
+            if chars == at.col {
+                return Some(start + i);
+            }
+        }
+    }
+    (chars + 1 == at.col).then_some(source.len())
+}
+
 fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack.get(from..)?, needle).map(|i| i + from)
 }
@@ -194,6 +269,20 @@ mod tests {
         }];
         let out = splice(&t, &template, &edits).expect("splices");
         assert_eq!(out, b"<h1><%= account.full_name %></h1>\n");
+    }
+
+    /// A position is a character column, so it inverts `line_col` across
+    /// multi-byte text rather than counting bytes.
+    #[test]
+    fn a_position_finds_its_byte_again() {
+        let source = "x\n\"é\" + y\n".as_bytes();
+        for offset in 0..=source.len() {
+            if source.get(offset).is_some_and(|b| b & 0xC0 == 0x80) {
+                continue;
+            }
+            let at = crate::rewrite::Position::of(source, offset);
+            assert_eq!(offset_of(source, at), Some(offset), "{at:?}");
+        }
     }
 
     #[test]
