@@ -1178,7 +1178,7 @@ impl Engine {
 
 /// Where an offset lands once `edits` (disjoint, sorted) are applied; mirrors
 /// `rewrite::shifted`.
-fn shifted(edits: &[rewrite::Edit], offset: usize) -> usize {
+pub(crate) fn shifted(edits: &[rewrite::Edit], offset: usize) -> usize {
     let delta: isize = edits
         .iter()
         .filter(|e| e.end <= offset)

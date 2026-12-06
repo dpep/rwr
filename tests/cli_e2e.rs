@@ -7164,6 +7164,43 @@ fn a_renamed_template_site_is_not_residue() {
     assert_eq!(doc["residue"].as_array().map(Vec::len), Some(0), "{doc}");
 }
 
+/// A site a rule rewrote is accounted for though its output keeps the name,
+/// in a template as in a `.rb` file.
+#[test]
+fn a_rewritten_template_site_that_keeps_its_name_is_not_residue() {
+    let dir = files(&[
+        (
+            "rules/a-wrap.yml",
+            "match: 'helper($A)'\nrewrite: |-\n  helper(\n    $A,\n    extra\n  )\n",
+        ),
+        // A rename, so the set claims completeness and residue is reported.
+        (
+            "rules/b-def.yml",
+            "match: 'def label; $B; end'\nrewrite: 'def title; $B; end'\n",
+        ),
+        (
+            "app/a.html.erb",
+            "<%= helper(1) %>\n<% def label; 1; end %>\n<%= label %> <%= helper(2) %>\n",
+        ),
+    ]);
+    let rules = dir.path().join("rules");
+    let app = dir.path().join("app");
+    let out = rwr(&[
+        "check",
+        rules.to_str().unwrap(),
+        app.to_str().unwrap(),
+        "-j",
+    ]);
+    let doc = json(&out);
+    let residue: Vec<_> = doc["residue"]
+        .as_array()
+        .expect("residue")
+        .iter()
+        .map(|r| (r["rule"].clone(), r["line"].clone(), r["col"].clone()))
+        .collect();
+    assert_eq!(residue, vec![("b-def".into(), 3.into(), 5.into())], "{doc}");
+}
+
 /// A rewrite whose text holds `%>` would end its ERB tag early; the template
 /// is refused and keeps its bytes rather than written broken.
 #[test]

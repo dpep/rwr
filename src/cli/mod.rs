@@ -2787,6 +2787,9 @@ fn cmd_apply(
             // Each site a directive accepted, in the template as written: it was
             // shown to you and kept, so it is not residue either.
             let mut accepted: Vec<(usize, usize)> = Vec::new();
+            // Each rewritten node's span in `current`, carried through later
+            // edits, as `Engine::scan` keeps it.
+            let mut rewrote: Vec<(usize, usize)> = Vec::new();
             let mut parsed_ok = false;
             let mut refusal: Option<crate::engine::Refusal> = None;
             let mut widened: Vec<crate::engine::Widened> = Vec::new();
@@ -3021,6 +3024,21 @@ fn cmd_apply(
                             })
                             .collect();
                         placed.sort_by_key(|e| e.start);
+                        let matched: Vec<(usize, usize)> = planned
+                            .matched
+                            .iter()
+                            .filter_map(|&(s, e)| translated.place(s, e))
+                            .collect();
+                        rewrote = rewrote
+                            .iter()
+                            .chain(&matched)
+                            .map(|&(s, e)| {
+                                (
+                                    crate::engine::shifted(&placed, s),
+                                    crate::engine::shifted(&placed, e),
+                                )
+                            })
+                            .collect();
                         origin.push(placed);
                     }
                     None => {
@@ -3053,6 +3071,13 @@ fn cmd_apply(
                         continue;
                     }
                     let mut found = residue::find(&ruby.node(), &anchors, &[], &translated.ruby);
+                    // A node a rule rewrote is accounted for; exact span only,
+                    // as in `.rb`.
+                    found.retain(|o| {
+                        translated
+                            .place(o.byte_start, o.byte_end)
+                            .is_none_or(|span| !rewrote.contains(&span))
+                    });
                     found.extend(residue::in_comments(&ruby, &anchors, &translated.ruby));
                     for o in found {
                         // A site a finding showed you is accounted for, as in

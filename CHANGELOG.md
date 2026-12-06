@@ -125,6 +125,8 @@ checks every Ruby rewrite against the whole file before writing it.
 - **An ERB tag takes one indicator, as Erubi does.** `<%=-x%>` outputs `-x`, `<% x =%>` runs `x`,
   and `<%%` is text through its `%>`. rwr read `<%=-widget.price%>` as `widget.price`, so a rewrite
   there could change precedence at exit 0, and writing a leading `-` after `<%=` was refused.
+- **A template site a rule rewrote is not residue when its output keeps the name**, as in a `.rb`
+  file.
 
 ## 0.7.0 — 2026-11-22
 
