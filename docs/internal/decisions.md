@@ -4717,7 +4717,7 @@ with no consumer.
 leave out. Then `scope: { not_inside: <clause> }`, a closed set of clause names starting with
 `ensure`, refused for anything else so it is never read as a class name beside `inside:`.
 
-## DNEXT - A pattern is read as a fragment of a method body, so `yield` is Ruby
+## D145 - A pattern is read as a fragment of a method body, so `yield` is Ruby
 
 **Decided.** `prepare` accepts a pattern or template whose only Prism diagnostic is "Invalid
 yield"; any other diagnostic still refuses it. `prepare::syntax_errors` is the one filter, used by
