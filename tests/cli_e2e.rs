@@ -2585,6 +2585,45 @@ fn a_directive_may_not_split_a_rename_in_half() {
     }
 }
 
+/// A rename refused for a directive wrote nothing, so it claims no acceptance:
+/// the directive's site is reported as refused, in text and in `-j`, and not
+/// also as residue, since rwr matched it.
+#[test]
+fn a_rename_refused_for_a_directive_claims_no_acceptance() {
+    let dir = files(&[
+        (
+            "account.rb",
+            "class Account\n  def display_name\n    \"x\"\n  end\nend\n",
+        ),
+        (
+            "use.rb",
+            "a = Account.new\nputs a.display_name  # rwr:ignore Account#display_name\n",
+        ),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let text = rwr(&["check", "Account#display_name", "-r", "full_name", path]);
+    assert_eq!(text.status.code(), Some(5), "{}", stderr(&text));
+    assert!(!stderr(&text).contains("accepted"), "{}", stderr(&text));
+    assert!(
+        !String::from_utf8_lossy(&text.stdout).contains("could not account for"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    let out = rwr(&[
+        "check",
+        "Account#display_name",
+        "-r",
+        "full_name",
+        path,
+        "-j",
+    ]);
+    let doc = json(&out);
+    assert_eq!(doc["suppressed"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["residue"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["refused"].as_array().map(Vec::len), Some(1), "{doc}");
+}
+
 /// The guard is about renames, not about directives. A rule that rewrites
 /// without moving a definition has independent sites, which is exactly what a
 /// directive is for -- suppressing one must go on working.

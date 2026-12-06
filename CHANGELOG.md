@@ -108,6 +108,8 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`<%-#` is a comment tag**, as in Erubi. Its text is no longer read as Ruby, which made the
   template fall back to the text search or matched its prose as code.
 - **`-e` says why a template's candidate was declined**, as it does for a `.rb` file.
+- **A rename refused for a directive claims no acceptance.** The directive's site is listed as
+  refused, not also as accepted, and a site a directive accepts is no longer reported as residue.
 
 ## 0.7.0 — 2026-11-22
 

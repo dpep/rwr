@@ -647,6 +647,9 @@ impl Engine {
         let mut by_rule = vec![0usize; self.rules.len()];
         // Each rewritten node's span in `current`, carried through later edits.
         let mut rewritten: Vec<(usize, usize)> = Vec::new();
+        // Each accepted site's span in `current`, likewise: matched, so not
+        // residue.
+        let mut accepted: Vec<(usize, usize)> = Vec::new();
         let mut spread: Vec<String> = Vec::new();
         let mut flagged: Vec<Finding> = Vec::new();
         let mut rewrites: Vec<Rewrite> = Vec::new();
@@ -839,6 +842,7 @@ impl Engine {
                                         continue;
                                     }
                                     if covering.is_some() {
+                                        accepted.push(rewrite::effective_range(&hit.node));
                                         let (line, _) = at(&origin, start, false);
                                         suppressed.push(crate::suppress::Suppressed {
                                             file: label.to_string(),
@@ -1007,6 +1011,10 @@ impl Engine {
                                 .chain(&matched)
                                 .map(|&(s, e)| (shifted(&edits, s), shifted(&edits, e)))
                                 .collect();
+                            accepted = accepted
+                                .iter()
+                                .map(|&(s, e)| (shifted(&edits, s), shifted(&edits, e)))
+                                .collect();
                             applied = Some((text, sites, dropped, index, edits));
                             break;
                         }
@@ -1047,11 +1055,12 @@ impl Engine {
         // into `current`. A set that rewrote is already covered by reporting
         // against the rewritten source, where a handled site no longer carries
         // the anchor at all.
-        let reported: Vec<(usize, usize)> = if total == 0 {
+        let mut reported: Vec<(usize, usize)> = if total == 0 {
             flagged.iter().map(|f| (f.byte_start, f.byte_end)).collect()
         } else {
             Vec::new()
         };
+        reported.extend(&accepted);
         let residue = self.residue(label, &current, ctx, &reported, &rewritten);
         if total == 0
             && residue.is_empty()

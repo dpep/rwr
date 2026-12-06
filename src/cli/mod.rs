@@ -3100,6 +3100,8 @@ fn cmd_apply(
     }
     refusals.extend(declined_python);
     let mut blocked = false;
+    // The acceptances a refused rename reports as refusals instead.
+    let mut accepted_refused = false;
     if engine.renames_a_definition() {
         // The same decision for the other road to a half-applied rename: a
         // per-file refusal. `ScanOutcome::Refused` is exactly the shape the
@@ -3167,6 +3169,7 @@ fn cmd_apply(
                 reason: "an rwr:ignore directive accepts part of a rename".to_string(),
             }));
             blocked = true;
+            accepted_refused = true;
         }
     }
 
@@ -3389,6 +3392,7 @@ fn cmd_apply(
     let suppressed: Vec<crate::suppress::Suppressed> = every()
         .flat_map(|o| o.scanned.suppressed.iter().cloned())
         .chain(template_outcomes.iter().flat_map(|o| o.suppressed.clone()))
+        .filter(|_| !accepted_refused)
         .collect();
     let stale: Vec<crate::suppress::Stale> = every()
         .flat_map(|o| o.scanned.stale.iter().cloned())
