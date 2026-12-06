@@ -4277,7 +4277,8 @@ its pattern, writes nothing, so the identity rewrite is byte-identical (pinned i
 so `(a.add(b))` keeps its pair whatever replaces `a.add(b)`, and nothing can unbalance or double
 them. rwr adds parentheses in exactly two places, each decided by a reparse rather than by a
 precedence table: around a capture when the rendering does not read back as its template with that
-capture (`$X * 2` with `a + b`), and around the whole edit when, spliced, it does not stand as one
+capture (`$X * 2` with `a + b`; never around a run, which is not an expression, except a lone
+generator that was borrowing its call's parentheses), and around the whole edit when, spliced, it does not stand as one
 expression equal to its rendering (`a.add(b) * 2` -> `(a + b) * 2`). One pair, then the reparse
 decides again; otherwise the file is refused. A template's own enclosing parentheses (`($X + 1)`,
 `(b := $X)`, a chain broken across lines) are written as spelled, and what must stand is the

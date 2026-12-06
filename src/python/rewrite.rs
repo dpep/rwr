@@ -238,6 +238,22 @@ fn may_need_parens(bound: &Bound<'_>) -> bool {
         && !matches!(e, Expr::Generator(g) if g.parenthesized)
 }
 
+/// Whether a capture, in a rendering that did not read back bare, should be
+/// written in parentheses of its own. A run or keyword rest is not an
+/// expression and never is, with one exception: a generator that was a
+/// call's sole argument borrowed the call's parentheses.
+fn wants_parens(bound: &Bound<'_>, text: &str) -> bool {
+    match bound {
+        // A node whose lines were joined by brackets it sat in needs brackets
+        // of its own wherever it lands.
+        Bound::Node(_) => text.contains('\n') || may_need_parens(bound),
+        Bound::Run { elts, keywords, .. } => {
+            keywords.is_empty() && matches!(elts, [Expr::Generator(g)] if !g.parenthesized)
+        }
+        Bound::Ident(_) | Bound::Keywords { .. } => false,
+    }
+}
+
 /// Spans of `src` that are string literals: a line starting strictly inside
 /// one is part of the string's value. An f-string or t-string counts whole,
 /// replacement fields included: its content token ends exactly where its
@@ -332,9 +348,7 @@ impl Site<'_, '_> {
             let text = match span {
                 Span::At(r) => {
                     let text = &self.src[r];
-                    // A capture whose lines were joined by brackets it sat in
-                    // needs brackets of its own wherever it lands.
-                    if wrap && (text.contains('\n') || bound.is_some_and(may_need_parens)) {
+                    if wrap && bound.is_some_and(|b| wants_parens(b, text)) {
                         format!("({text})")
                     } else {
                         text.to_string()
@@ -822,6 +836,28 @@ mod tests {
                 "for i in (a, 1), 2:\n    pass\n",
             ),
             ("old($X)", "$X, 1", "y = (old(a))\n", "y = (a, 1)\n"),
+            // A run is never wrapped, multi-line or not: `(k=1,\n j=2)` is
+            // not an expression.
+            (
+                "fmt9($X, *$A)",
+                "$X.format(*$A)",
+                "fmt9(a + b, k=1,\n    j=2)\n",
+                "(a + b).format(k=1,\n    j=2)\n",
+            ),
+            // A generator that borrowed its call's parentheses needs its own
+            // once it is no longer the sole argument.
+            (
+                "$F(*$A)",
+                "call9($F, *$A)",
+                "Counter(x for x in y)\n",
+                "call9(Counter, (x for x in y))\n",
+            ),
+            (
+                "$F(*$A)",
+                "g(*$A)",
+                "f(x for x in y)\n",
+                "g(x for x in y)\n",
+            ),
             // A `=` field's format spec is not part of the printed text.
             (
                 "old($X)",
