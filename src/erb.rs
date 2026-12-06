@@ -180,18 +180,23 @@ pub(crate) fn template_offset(translated: &Translated, ruby: usize) -> Option<us
 /// A refusal planned against the stitched Ruby, placed in the template.
 ///
 /// Every place it names is moved from the stitched program, which the user
-/// never sees, to the template's own line and column or byte.
+/// never sees, to the template's own line and column or byte: through the
+/// fragment map to the text the rule read, then through `origin` to the
+/// template as written.
 pub(crate) fn refusal(
     translated: &Translated,
     template: &[u8],
+    origin: &crate::rewrite::Origin,
     r: crate::rewrite::Refusal,
 ) -> crate::engine::Refusal {
     use crate::rewrite::{Edit, Position, Refusal};
-    let byte = |at: usize| template_offset(translated, at);
+    let mapped =
+        |at: usize, end: bool| template_offset(translated, at).map(|at| origin.map(at, end));
+    let byte = |at: usize| mapped(at, false);
     let edit = |e: Edit| {
         Some(Edit {
             start: byte(e.start)?,
-            end: byte(e.end)?,
+            end: mapped(e.end, true)?,
             text: e.text,
         })
     };

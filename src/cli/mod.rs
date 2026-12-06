@@ -2823,7 +2823,7 @@ fn cmd_apply(
                     let Some(at) = crate::erb::template_offset(&translated, r.start) else {
                         continue;
                     };
-                    let (line, col) = source::line_col(&current, at);
+                    let (line, col) = source::line_col(source.bytes(), origin.map(at, false));
                     rejections.push(crate::engine::Rejection {
                         file: path.display().to_string(),
                         line,
@@ -2870,8 +2870,8 @@ fn cmd_apply(
                         .and_then(|(s, e)| translated.place(s, e))
                         .map(|(s, e)| {
                             (
-                                source::line_col(&current, s).0,
-                                source::line_col(&current, e).0,
+                                source::line_col(source.bytes(), origin.map(s, false)).0,
+                                source::line_col(source.bytes(), origin.map(e, true)).0,
                             )
                         })
                     });
@@ -2916,7 +2916,8 @@ fn cmd_apply(
                             else {
                                 continue;
                             };
-                            let (line, col) = source::line_col(&current, at);
+                            let at = origin.map(at, false);
+                            let (line, col) = source::line_col(source.bytes(), at);
                             residue.push((
                                 o.byte_start,
                                 Residue {
@@ -2925,7 +2926,7 @@ fn cmd_apply(
                                     col,
                                     context: o.context,
                                     rule: rule.id.clone(),
-                                    text: source::line_at(&current, at),
+                                    text: source::line_at(source.bytes(), at),
                                 },
                             ));
                         }
@@ -2944,7 +2945,9 @@ fn cmd_apply(
                             ));
                             break 'rules;
                         };
-                        let (line, col) = source::line_col(&current, byte_start);
+                        let byte_start = origin.map(byte_start, false);
+                        let byte_end = origin.map(byte_end, true);
+                        let (line, col) = source::line_col(source.bytes(), byte_start);
                         reported.push((start, end));
                         crate::engine::record(
                             &mut flagged,
@@ -2982,7 +2985,8 @@ fn cmd_apply(
                 ) {
                     Ok(planned) => planned,
                     Err(r) => {
-                        refusal = Some(crate::erb::refusal(&translated, &current, r));
+                        refusal =
+                            Some(crate::erb::refusal(&translated, source.bytes(), &origin, r));
                         break;
                     }
                 };
@@ -2996,7 +3000,7 @@ fn cmd_apply(
                     template,
                     &rule.constant_captures(),
                 ) {
-                    refusal = Some(crate::erb::refusal(&translated, &current, r));
+                    refusal = Some(crate::erb::refusal(&translated, source.bytes(), &origin, r));
                     break;
                 }
                 // An edit spanning two tags covers template text that is not

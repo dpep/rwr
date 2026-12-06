@@ -4528,7 +4528,10 @@ pattern and template agreed in shape.
 **A later rule works in the file's coordinates.** Each generation rewrites `current`; every offset
 a later rule computes goes back through `rewrite::Origin` before it is scoped by `--diff`, meets a
 directive, or is reported, and refusals carry offsets that the engine places
-(`Refusal::locate`). Directives are read once, from the file. Before, a site on a changed line
+(`Refusal::locate`). Directives are read once, from the file. A template is held to the same:
+an offset in the stitched program goes through the fragment map to the template text the rule read,
+then through the same `Origin` to the template as written -- scope, findings, residue, refusals and
+`wrote_beyond_scope` alike. Before, a site on a changed line
 after a deletion rule was skipped silently, findings and refusals named the rewritten text's lines,
 and a directive deleted along with its code was never reported stale.
 

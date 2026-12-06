@@ -6978,6 +6978,106 @@ fn a_template_change_names_its_rules() {
     assert!(text.contains("b2  2 site(s)"), "{text}");
 }
 
+/// A rule after one that rewrote a template scopes, reports and refuses in the
+/// template's own lines, not the rewritten text's.
+#[test]
+fn a_later_rule_works_in_the_templates_own_lines() {
+    let rule = |id: &str, body: &str| (format!("r/{id}.yml"), format!("id: {id}\n{body}"));
+    let delete = rule("a1", "match: debug($X)\nrewrite: nil\n");
+
+    // Scope: line 6 changed, and the shrinking first rule must not hide it.
+    let swap = rule("b2", "match: puts($X)\nrewrite: warn($X)\n");
+    let dir = committed(&[
+        (&delete.0, &delete.1),
+        (&swap.0, &swap.1),
+        (
+            "a.html.erb",
+            "<%= debug(\n  1\n) %>\n<p>x</p>\n<p>y</p>\n<%= puts(2) %>\n",
+        ),
+    ]);
+    std::fs::write(
+        dir.path().join("a.html.erb"),
+        "<%= debug(\n  2\n) %>\n<p>x</p>\n<p>y</p>\n<%= puts(3) %>\n",
+    )
+    .expect("write");
+    let rules = dir.path().join("r");
+    let out = rwr(&[
+        "check",
+        rules.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+        "--diff",
+        "-j",
+    ]);
+    let doc = json(&out);
+    assert_eq!(doc["changed"][0]["sites"], 2, "{doc}");
+
+    // A finding after the rewrite, at the template's line and byte.
+    let flag = rule("b2", "match: puts($X)\n");
+    let template = "<%= debug(\n  1\n) %>\n<p>x</p>\n<%= puts(2) %>\n";
+    let dir = files(&[
+        (&delete.0, &delete.1),
+        (&flag.0, &flag.1),
+        ("a.html.erb", template),
+    ]);
+    let rules = dir.path().join("r");
+    let out = rwr(&[
+        "check",
+        rules.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    let doc = json(&out);
+    let finding = &doc["findings"][0];
+    assert_eq!(finding["line"], 5, "{doc}");
+    assert_eq!(finding["col"], 5, "{doc}");
+    assert_eq!(
+        finding["byte_start"],
+        template.find("puts").unwrap(),
+        "{doc}"
+    );
+
+    // A refusal after the rewrite, at the template's line.
+    let splat = rule("c3", "match: f($A)\nrewrite: x($A + 1)\n");
+    let dir = files(&[
+        (&delete.0, &delete.1),
+        (&splat.0, &splat.1),
+        (
+            "a.html.erb",
+            "<%= debug(\n  1\n) %>\n<p>x</p>\n<%= f(**h) %>\n",
+        ),
+    ]);
+    let rules = dir.path().join("r");
+    let out = rwr(&[
+        "check",
+        rules.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"][0]["line"], 5, "{doc}");
+    let reason = doc["refused"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("line 5:"), "{reason}");
+
+    // A candidate declined after the rewrite, at the template's line.
+    let only = rule("d4", "match: foo($A)\nwhere:\n  $A: { value: [1] }\n");
+    let dir = files(&[
+        (&delete.0, &delete.1),
+        (&only.0, &only.1),
+        ("a.html.erb", "<%= debug(\n  1\n) %>\n<p>x</p>\n<%= foo(2) %>\n"),
+    ]);
+    let rules = dir.path().join("r");
+    let out = rwr(&[
+        "check",
+        rules.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+        "-e",
+        "-j",
+    ]);
+    let doc = json(&out);
+    assert_eq!(doc["rejections"][0]["line"], 5, "{doc}");
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]
