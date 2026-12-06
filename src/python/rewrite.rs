@@ -28,7 +28,7 @@
 use super::matcher::{self, Bound, Hit, Span};
 use super::pattern::{Arity, Pattern};
 use ruff_python_ast::comparable::ComparableExpr;
-use ruff_python_ast::token::TokenKind;
+use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
 use ruff_python_ast::{Expr, ModModule};
 use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
@@ -271,6 +271,7 @@ struct Rendered {
 
 struct Site<'a, 't> {
     src: &'a str,
+    tokens: &'a Tokens,
     hit: &'a Hit<'t>,
     matched: &'a Pattern,
     template: &'a Template,
@@ -298,7 +299,7 @@ impl Site<'_, '_> {
             let mut start = usize::from(var.at.start()) - sigil;
             let mut end = usize::from(var.at.end());
             let bound = self.bound(name);
-            let span = bound.map_or(Span::Empty, Bound::span);
+            let span = bound.map_or(Span::Empty, |b| b.span(self.tokens));
             let text = match span {
                 Span::At(r) => {
                     let text = &self.src[r];
@@ -407,7 +408,7 @@ impl Site<'_, '_> {
             .vars()
             .iter()
             .filter_map(|v| self.bound(v.name.as_deref()?))
-            .filter_map(|b| match b.span() {
+            .filter_map(|b| match b.span(self.tokens) {
                 Span::At(r) => Some(r),
                 _ => None,
             })
@@ -481,6 +482,7 @@ pub(crate) fn plan(
         }
         let site = Site {
             src,
+            tokens: parsed.tokens(),
             hit,
             matched,
             template,
@@ -661,7 +663,7 @@ mod tests {
         let p = Pattern::prepare(pattern).expect("pattern");
         let t = Template::prepare(template, &p).expect("template");
         let parsed = ruff_python_parser::parse_module(src).expect("source parses");
-        let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+        let (hits, _) = matcher::hits(&p, &parsed, &[], false);
         Ok(plan(src, &parsed, &hits, &p, &t)?.map_or_else(|| src.to_string(), |pl| pl.text))
     }
 
@@ -696,6 +698,13 @@ mod tests {
                 "g($X, *$A)",
                 "f(1, 2, k=3)\nf(1)\n",
                 "g(1, 2, k=3)\ng(1)\n",
+            ),
+            // A run keeps its elements' own parentheses.
+            (
+                "f($X, *$A)",
+                "g($X, *$A)",
+                "f(a, (b if c else d), (e))\n",
+                "g(a, (b if c else d), (e))\n",
             ),
             // Keyword rest, contiguous.
             (
@@ -775,7 +784,7 @@ mod tests {
             let p = Pattern::prepare(pattern).expect("pattern");
             let t = Template::prepare(template, &p).expect("template");
             let parsed = ruff_python_parser::parse_module(src).expect("parses");
-            let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+            let (hits, _) = matcher::hits(&p, &parsed, &[], false);
             let e = plan(src, &parsed, &hits, &p, &t)
                 .expect_err(pattern)
                 .to_string();
@@ -813,7 +822,7 @@ mod tests {
         let t = Template::prepare(template, &p).expect("template");
         let src = "class A:\n    def m(self):\n        return old(1)\n";
         let parsed = ruff_python_parser::parse_module(src).expect("parses");
-        let (hits, _) = matcher::hits(&p, parsed.syntax(), &[], false);
+        let (hits, _) = matcher::hits(&p, &parsed, &[], false);
         let out = plan(src, &parsed, &hits, &p, &t)
             .expect("plans")
             .expect("edits")

@@ -33,7 +33,7 @@ pub(crate) struct Unparsed;
 pub(crate) fn find(pattern: &Pattern, src: &[u8]) -> Result<Vec<Range<usize>>, Unparsed> {
     let text = std::str::from_utf8(src).map_err(|_| Unparsed)?;
     let parsed = ruff_python_parser::parse_module(text).map_err(|_| Unparsed)?;
-    Ok(matcher::search(pattern, parsed.syntax())
+    Ok(matcher::search(pattern, &parsed)
         .into_iter()
         .map(|r| r.start().to_usize()..r.end().to_usize())
         .collect())

@@ -7,8 +7,10 @@
 
 use super::pattern::{Arity, Pattern, Var};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableKeyword};
+use ruff_python_ast::token::{Tokens, parentheses_iterator, parenthesized_range};
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
-use ruff_python_ast::{Arguments, Expr, ExprLambda, Identifier, Keyword, ModModule};
+use ruff_python_ast::{AnyNodeRef, Arguments, Expr, ExprLambda, Identifier, Keyword, ModModule};
+use ruff_python_parser::Parsed;
 use ruff_text_size::{Ranged, TextRange};
 
 /// What a capture holds.
@@ -79,10 +81,10 @@ pub(crate) fn same(a: &Bound<'_>, b: &Bound<'_>) -> bool {
     }
 }
 
-/// The range covering `parts`, unless some argument of `call` that is not
-/// one of them lies inside it.
-fn contiguous(parts: Vec<TextRange>, call: Option<&Arguments>) -> Span {
-    let Some(cover) = parts.iter().copied().reduce(TextRange::cover) else {
+/// The range covering `parts` (as `widened`), unless some argument of `call`
+/// that is not one of them lies inside it.
+fn contiguous(parts: Vec<TextRange>, widened: Vec<TextRange>, call: Option<&Arguments>) -> Span {
+    let Some(cover) = widened.into_iter().reduce(TextRange::cover) else {
         return Span::Empty;
     };
     let foreign = call.is_some_and(|args| {
@@ -103,7 +105,7 @@ impl Bound<'_> {
     /// elements and the keywords together, from the first to the last in
     /// source order: they are the tail of the argument list, so the span is
     /// contiguous and a splice through it replaces every argument it took.
-    pub(crate) fn span(&self) -> Span {
+    pub(crate) fn span(&self, tokens: &Tokens) -> Span {
         match self {
             Bound::Node(e) => Span::At(e.range()),
             Bound::Ident(i) => Span::At(i.range()),
@@ -111,15 +113,34 @@ impl Bound<'_> {
                 elts,
                 keywords,
                 call,
-            } => contiguous(
-                elts.iter()
+            } => {
+                let parts: Vec<TextRange> = elts
+                    .iter()
                     .map(Ranged::range)
                     .chain(keywords.iter().map(Ranged::range))
-                    .collect(),
-                *call,
-            ),
+                    .collect();
+                // A run's text must carry its elements' own parentheses: a
+                // cover from `(a)`'s inside to `b`'s end is `a), b`.
+                let widened = elts
+                    .iter()
+                    .map(|e| {
+                        let parens = match call {
+                            Some(args) => {
+                                parenthesized_range(e.into(), AnyNodeRef::from(*args), tokens)
+                            }
+                            // A list, set or tuple brings no `(` of its own
+                            // that an element could be mistaken to own.
+                            None => parentheses_iterator(e.into(), None, tokens).last(),
+                        };
+                        parens.unwrap_or_else(|| e.range())
+                    })
+                    .chain(keywords.iter().map(Ranged::range))
+                    .collect();
+                contiguous(parts, widened, *call)
+            }
             Bound::Keywords { left, call } => {
-                contiguous(left.iter().map(|k| k.range()).collect(), Some(call))
+                let parts: Vec<TextRange> = left.iter().map(|k| k.range()).collect();
+                contiguous(parts.clone(), parts, Some(call))
             }
         }
     }
@@ -241,10 +262,10 @@ pub(crate) struct Rejected {
     pub(crate) why: Declined,
 }
 
-/// The range of every expression in `module` the pattern matches, nested
+/// The range of every expression in `parsed` the pattern matches, nested
 /// matches included (D15), in source order.
-pub(crate) fn search(pattern: &Pattern, module: &ModModule) -> Vec<TextRange> {
-    hits(pattern, module, &[], false)
+pub(crate) fn search(pattern: &Pattern, parsed: &Parsed<ModModule>) -> Vec<TextRange> {
+    hits(pattern, parsed, &[], false)
         .0
         .into_iter()
         .map(|h| h.node.range())
@@ -257,17 +278,18 @@ pub(crate) fn search(pattern: &Pattern, module: &ModModule) -> Vec<TextRange> {
 /// a site only a check stopped is reported as rejected.
 pub(crate) fn hits<'t>(
     pattern: &Pattern,
-    module: &'t ModModule,
+    parsed: &'t Parsed<ModModule>,
     checks: &[Option<Check>],
     explain: bool,
 ) -> (Vec<Hit<'t>>, Vec<Rejected>) {
     let mut search = Search {
         constrained: Matcher { pattern, checks },
         explain,
+        tokens: parsed.tokens(),
         hits: Vec::new(),
         rejected: Vec::new(),
     };
-    search.visit_body(&module.body);
+    search.visit_body(&parsed.syntax().body);
     (search.hits, search.rejected)
 }
 
@@ -284,6 +306,7 @@ pub(crate) fn match_at<'t>(pattern: &Pattern, target: &'t Expr) -> Option<Bindin
 struct Search<'p, 't> {
     constrained: Matcher<'p>,
     explain: bool,
+    tokens: &'t Tokens,
     hits: Vec<Hit<'t>>,
     rejected: Vec<Rejected>,
 }
@@ -315,7 +338,7 @@ impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
                         self.rejected.push(Rejected {
                             range: expr.range(),
                             slot,
-                            bound: match bound.span() {
+                            bound: match bound.span(self.tokens) {
                                 Span::At(r) => Some(r),
                                 _ => None,
                             },
@@ -620,7 +643,7 @@ mod tests {
         let pattern = Pattern::prepare(pattern).expect("valid");
         let parsed = ruff_python_parser::parse_module(src).expect("parses");
         let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
-        let Span::At(span) = b.get(slot).expect("bound").span() else {
+        let Span::At(span) = b.get(slot).expect("bound").span(parsed.tokens()) else {
             panic!("a span")
         };
         src[span].to_string()
@@ -636,6 +659,10 @@ mod tests {
         );
         assert_eq!(captured("f(*$A)", "f(k=3)", 0), "k=3");
         assert_eq!(captured("f($X, *$A)", "f(1, 2)", 1), "2");
+        // Its elements' own parentheses come along; the call's never do.
+        assert_eq!(captured("f($X, *$A)", "f(1, (2), (3))", 1), "(2), (3)");
+        assert_eq!(captured("f(*$A)", "f((2))", 0), "(2)");
+        assert_eq!(captured("[$X, *$A]", "[1, (2)]", 1), "(2)");
     }
 
     /// A keyword rest whose parts another argument separates has no one span:
@@ -651,7 +678,7 @@ mod tests {
         for (src, want) in cases {
             let parsed = ruff_python_parser::parse_module(src).expect("parses");
             let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
-            let got = match b.get(1).expect("bound").span() {
+            let got = match b.get(1).expect("bound").span(parsed.tokens()) {
                 Span::At(r) => Some(&src[r]),
                 Span::Empty => Some(""),
                 Span::Scattered => None,
@@ -691,7 +718,7 @@ mod tests {
             ..Check::default()
         });
         let parsed = ruff_python_parser::parse_module("f(a, b, c)\n").expect("parses");
-        let (hits, _) = hits(&p, parsed.syntax(), &checks, false);
+        let (hits, _) = hits(&p, &parsed, &checks, false);
         assert_eq!(hits.len(), 1);
         assert_eq!(
             hits[0].bindings.get(slot).and_then(Bound::identifier),
