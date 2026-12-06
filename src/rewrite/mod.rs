@@ -484,6 +484,19 @@ fn inner_span(node: &Node<'_>) -> Option<(usize, usize)> {
     Some((open.end_offset(), close.start_offset()))
 }
 
+/// Whether a template's text ends inside a comment, so that spliced mid-line
+/// it comments out the rest of each site's line. A comment with template
+/// after it is closed off by its line break (`new($X) # why` / `.then`), which
+/// is why the test is where the text ends, not which brackets enclose it.
+pub(crate) fn ends_in_comment(template: &str, constants: &[String]) -> bool {
+    let source = prepare::prepare_with(template, constants)
+        .map_or_else(|_| template.to_string(), |p| p.source);
+    let end = source.trim_end().len();
+    ruby_prism::parse(source.as_bytes())
+        .comments()
+        .any(|c| c.location().end_offset() >= end)
+}
+
 /// A `.name` suffix directly after a metavariable in a template.
 fn transform_suffix(template: &str, at: usize) -> Option<(&str, usize)> {
     let rest = template.get(at..)?.strip_prefix('.')?;
@@ -591,7 +604,13 @@ pub(crate) fn plan(
         .as_ref()
         .map(|p| ruby_prism::parse(p.source.as_bytes()));
     let t_node = t_parsed.as_ref().map(ruby_prism::ParseResult::node);
-    let t_root = t_node.as_ref().and_then(matcher::pattern_root);
+    // A template comment is in no node, so diffing would leave it out:
+    // such a template is written whole.
+    let t_root = t_node.as_ref().and_then(matcher::pattern_root).filter(|_| {
+        t_parsed
+            .as_ref()
+            .is_some_and(|p| p.comments().next().is_none())
+    });
 
     // Each edit remembers which match produced it: a shape-changing rewrite
     // emits several edits for one site, so edits cannot stand in for sites.
@@ -2272,6 +2291,24 @@ mod tests {
             &[],
         )?;
         Ok(out)
+    }
+
+    /// A comment in the template is text the author wrote, so a template that
+    /// has one is written whole rather than diffed down to the parts that
+    /// differ from the pattern, which would leave the comment out.
+    #[test]
+    fn a_template_comment_is_written() {
+        for (template, want) in [
+            ("new(\n  $X, # why\n)", "y = new(\n  a, # why\n).b\n"),
+            ("h.new(\n  $X, # why\n)", "y = h.new(\n  a, # why\n).b\n"),
+            ("new($X) # why\n  .then", "y = new(a) # why\n  .then.b\n"),
+        ] {
+            assert_eq!(
+                rewrite("old($X)", template, "y = old(a).b\n").as_deref(),
+                Ok(want),
+                "{template:?}"
+            );
+        }
     }
 
     /// Whatever an edit's text holds, the file must read back as the original

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
+comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
+`resp = old_fetch(url).json` into `resp = http.get(url)  # TODO: check.json` and exited 0, and
+for some templates the comment was dropped silently instead. A comment with more template after
+it, such as after an argument in a multi-line call, is now always written. Behind that, every Ruby
+rewrite must reparse to the original file with only its matched sites changed, or the file is
+refused (exit 5). See [Comments in a template](docs/writing-rules.md#comments-in-a-template).
+
 **A pattern spelling `begin`, `end`, `do` or `then` no longer skips files that leave them
 unwritten.** The prefilter required every keyword in the pattern to appear in the file, so
 `begin; $B; rescue; nil; end` never saw a def or block body with a `rescue` (an implicit

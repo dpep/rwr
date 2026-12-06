@@ -6550,8 +6550,8 @@ fn a_python_template_with_a_trailing_comment_is_refused() {
     assert!(stderr(&out).contains("comment"), "{}", stderr(&out));
     assert_eq!(read(&dir, "t.py"), src);
 
-    // D136: in a mixed tree, each Python file the declined template matches
-    // is refused.
+    // In a mixed tree Ruby refuses the same template at load, so the
+    // argument is wrong in every language.
     std::fs::write(dir.path().join("a.rb"), "x = 1\n").expect("write");
     let out = rwr(&[
         "rewrite",
@@ -6560,16 +6560,9 @@ fn a_python_template_with_a_trailing_comment_is_refused() {
         "http.get($U)  # TODO: check",
         &arg(&dir, "t.py"),
         &arg(&dir, "a.rb"),
-        "-j",
     ]);
-    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
-    let doc = json(&out);
-    assert!(
-        doc["refused"][0]["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("comment")),
-        "{doc}"
-    );
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("comment"), "{}", stderr(&out));
     assert_eq!(read(&dir, "t.py"), src);
 }
 
@@ -7041,4 +7034,55 @@ fn rwr_test_counts_review_findings() {
     )]);
     let out = rwr(&["test", &arg(&dir, "maybe.yml")]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+// --------------------------------------- Ruby templates, guard and coordinates
+
+/// A template ending in a comment would comment out the code after every
+/// site on its line. Refused at load, rule file or inline, and nothing is
+/// written.
+#[test]
+fn a_ruby_template_ending_in_a_comment_is_refused() {
+    let src = "resp = old_fetch(url).json\n\
+               old_fetch(url).each { |x| x }\n\
+               old_fetch(url) && go\n";
+    let dir = files(&[
+        ("a.rb", src),
+        (
+            "mig.yml",
+            "id: mig/fetch\nmatch: old_fetch($U)\nrewrite: \"http.get($U)  # TODO: check\"\n",
+        ),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "mig.yml"), &arg(&dir, "a.rb")]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("comment"), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.rb"), src);
+
+    let out = rwr(&[
+        "rewrite",
+        "old_fetch($U)",
+        "-r",
+        "http_get($U)  # TODO: check",
+        &arg(&dir, "a.rb"),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.rb"), src);
+}
+
+/// A comment with more template after it is written, not dropped.
+#[test]
+fn a_ruby_template_comment_inside_it_is_written() {
+    let dir = files(&[("a.rb", "resp = old_fetch(url).json\n")]);
+    let out = rwr(&[
+        "rewrite",
+        "old_fetch($U)",
+        "-r",
+        "http_get(\n  $U, # TODO: check\n)",
+        &arg(&dir, "a.rb"),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "a.rb"),
+        "resp = http_get(\n  url, # TODO: check\n).json\n"
+    );
 }

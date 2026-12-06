@@ -260,6 +260,14 @@ happily. The codebase's version comes from `.ruby-version`, a Gemfile `ruby`
 line, or a gemspec's `required_ruby_version`; `--ruby X.Y` overrides it, and an
 undetected version holds the rule back rather than assuming the newest.
 
+## Comments in a template
+
+A comment in `rewrite:` is written, as long as more of the template follows
+it — after an argument in a multi-line call, or above a `.then` on the next
+line. A template that *ends* in a comment is refused at load: spliced into
+`resp = old_fetch(url).json`, a trailing `# TODO` would comment out the
+`.json`. Put the note inside the template, or leave it out.
+
 ## Rules that only report
 
 A rule with no `rewrite:` is a **finding**: it prints its matches with its

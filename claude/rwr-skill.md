@@ -76,7 +76,9 @@ without it is Ruby and never touches `.py`. Python rules take `match:`,
 (Python literals), `tests:`, `unsafe:`; Ruby-semantic keys (`type:`, `scope:`,
 `is:`, `method:` ...) exit 3. A refusal (exit 5) is the tool working: it
 refuses keyword arguments matched out of order, a comment the template would
-drop, and quotes or newlines inside an f-string. What each blind-spot field
+drop, and quotes or newlines inside an f-string. In either language a template
+that ends in a comment exits 3: it would comment out the rest of each site's
+line. What each blind-spot field
 means:
 
 | Field | Means | What to do |

@@ -1292,6 +1292,14 @@ impl Rule {
             {
                 return Err(complain(format!("`rewrite:` {e}")));
             }
+            if crate::rewrite::ends_in_comment(template, &self.constant_captures()) {
+                return Err(complain(
+                    "`rewrite:` ends in a comment, which would comment out the code after each \
+                     site on its line -- drop the comment, or put it inside the template, where \
+                     more of the template follows it"
+                        .to_string(),
+                ));
+            }
         }
 
         if let Some(text) = &self.ruby
@@ -1796,6 +1804,40 @@ mod tests {
 
         // Another predicate beside `value:` can only repeat or contradict it.
         assert!(refuse("match: foo($V)\nwhere:\n  $V: { value: ['1'], is: integer }\n").is_some());
+    }
+
+    /// A template that ends in a comment would comment out whatever follows
+    /// each site on its line. A comment with more template after it is
+    /// closed off by that line break, so it is written.
+    #[test]
+    fn a_template_ending_in_a_comment_is_refused() {
+        let refuse = |template: &str| {
+            let rule = Rule {
+                id: Some("t".into()),
+                pattern: "old($X)".into(),
+                rewrite: Some(template.into()),
+                ..Rule::default()
+            };
+            let prepared = crate::pattern::prepare::prepare(&rule.pattern).expect("prepares");
+            rule.validate(&prepared).err().map(|e| e.to_string())
+        };
+        for template in [
+            "new($X)  # TODO: check",
+            "(new($X))  # note",
+            "new($X) # a\n# b",
+            "new($X)\n=begin\nnote\n=end",
+            "new($X)  # note\n",
+        ] {
+            let e = refuse(template).unwrap_or_else(|| panic!("{template:?} should refuse"));
+            assert!(e.contains("comment"), "{template:?}: {e}");
+        }
+        for template in [
+            "new(\n  $X, # why\n)",
+            "new($X) # why\n  .then",
+            "new(\"# not a comment\", $X)",
+        ] {
+            assert_eq!(refuse(template), None, "{template:?}");
+        }
     }
 
     /// D129. A bare sigil in `rewrite:` forwards the one `match:` wrote, so
