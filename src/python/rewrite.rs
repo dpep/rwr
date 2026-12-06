@@ -63,21 +63,21 @@ pub(crate) struct Template {
 pub(crate) enum Refusal {
     /// Keyword arguments matched in another order than the template writes
     /// them, so re-rendering would change what evaluates first (D127).
-    Reordered { at: String },
+    Reordered { at: usize },
     /// A capture's parts are not adjacent, so no one range is its text.
-    Scattered { capture: String, at: String },
+    Scattered { capture: String, at: usize },
     /// A comment inside the match is in no capture the template writes back.
-    Commented { at: String },
+    Commented { at: usize },
     /// A template would write a quote, backslash, `#` or newline of its own
     /// into an f-string's replacement field, which Python before 3.12 rejects.
-    InsideFString { at: String },
+    InsideFString { at: usize },
     /// The match is inside an f-string's `{expr=}` field, which prints its
     /// own source text: any edit there changes the program's output.
-    DebugField { at: String },
+    DebugField { at: usize },
     /// The rendering is not its template with the captures put back: valid
     /// Python that means something other than the rule says.
     TemplateMismatch {
-        at: String,
+        at: usize,
         text: String,
         /// The parse error, when the rendering is not Python at all.
         error: Option<String>,
@@ -85,89 +85,121 @@ pub(crate) enum Refusal {
     /// The edit parses alone but, spliced in, does not stand as one
     /// expression equal to its rendering, even in parentheses.
     DoesNotStand {
-        at: String,
+        at: usize,
         text: String,
         /// The parse error, when the spliced file does not parse.
         error: Option<String>,
     },
     /// Every edit stands alone, but together they change code outside the
     /// matched sites.
-    Disturbed { at: String },
+    Disturbed { at: usize },
     /// The rewritten source does not parse.
     VerifyFailed { message: String },
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
     /// which nest or are disjoint; kept so a bug refuses rather than corrupts.
-    Overlap { at: String },
+    Overlap { at: usize },
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Refusal {
+    /// Where the refusal is, as an offset into the text `plan` was given.
+    fn offset(&self) -> Option<usize> {
         match self {
-            Refusal::Reordered { at } => write!(
+            Refusal::Reordered { at }
+            | Refusal::Scattered { at, .. }
+            | Refusal::Commented { at }
+            | Refusal::InsideFString { at }
+            | Refusal::DebugField { at }
+            | Refusal::TemplateMismatch { at, .. }
+            | Refusal::DoesNotStand { at, .. }
+            | Refusal::Disturbed { at }
+            | Refusal::Overlap { at } => Some(*at),
+            Refusal::VerifyFailed { .. } => None,
+        }
+    }
+
+    /// The refusal as reported, its place written `line N:C` from `locate`,
+    /// which maps an offset in the text `plan` was given to the file's own
+    /// line and column -- an earlier rule may have rewritten that text.
+    pub(crate) fn describe(&self, locate: impl Fn(usize) -> (usize, usize)) -> String {
+        let reason = Reason(self);
+        match self.offset() {
+            Some(at) => {
+                let (line, col) = locate(at);
+                format!("line {line}:{col}: {reason}")
+            }
+            None => reason.to_string(),
+        }
+    }
+}
+
+/// A refusal's reason, without its place.
+struct Reason<'a>(&'a Refusal);
+
+impl std::fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Refusal::Reordered { .. } => write!(
                 f,
-                "{at}: the call's arguments matched out of source order, so re-rendering it \
-                 would change what evaluates first"
+                "the call's arguments matched out of source order, so re-rendering it would \
+                 change what evaluates first"
             ),
-            Refusal::Scattered { capture, at } => write!(
+            Refusal::Scattered { capture, .. } => write!(
                 f,
-                "{at}: what {capture} captured is split by another argument, so it has no one \
-                 span to write back"
+                "what {capture} captured is split by another argument, so it has no one span to \
+                 write back"
             ),
-            Refusal::Commented { at } => write!(
+            Refusal::Commented { .. } => write!(
                 f,
-                "{at}: a comment inside the match is in no capture the template writes back, \
-                 so the rewrite would delete it"
+                "a comment inside the match is in no capture the template writes back, so the \
+                 rewrite would delete it"
             ),
-            Refusal::InsideFString { at } => write!(
+            Refusal::InsideFString { .. } => write!(
                 f,
-                "{at}: the template would write a quote, backslash, `#` or newline inside an \
+                "the template would write a quote, backslash, `#` or newline inside an \
                  f-string's braces, which Python before 3.12 cannot parse -- rewrite this site by \
                  hand, or use a template without them"
             ),
-            Refusal::DebugField { at } => write!(
+            Refusal::DebugField { .. } => write!(
                 f,
-                "{at}: the match is inside an f-string's `=` field, which prints its own source \
-                 text, so rewriting it would change the output -- drop the `=` or rewrite this \
-                 site by hand"
+                "the match is inside an f-string's `=` field, which prints its own source text, \
+                 so rewriting it would change the output -- drop the `=` or rewrite this site by \
+                 hand"
             ),
             Refusal::TemplateMismatch {
-                at,
                 text,
                 error: Some(error),
+                ..
             } => write!(
                 f,
-                "{at}: the template renders here as `{text}`, which is not valid Python \
-                 ({error}) -- change the template so its captures land where this site's \
-                 text can go"
+                "the template renders here as `{text}`, which is not valid Python ({error}) -- \
+                 change the template so its captures land where this site's text can go"
             ),
             Refusal::TemplateMismatch {
-                at,
-                text,
-                error: None,
+                text, error: None, ..
             } => write!(
                 f,
-                "{at}: the template renders here as `{text}`, which Python reads as a different \
+                "the template renders here as `{text}`, which Python reads as a different \
                  expression than the template, even with its captures parenthesized"
             ),
-            Refusal::DoesNotStand { at, text, error } => {
+            Refusal::DoesNotStand { text, error, .. } => {
                 write!(
                     f,
-                    "{at}: `{text}` cannot stand where the match was, even in parentheses"
+                    "`{text}` cannot stand where the match was, even in parentheses"
                 )?;
                 match error {
                     Some(error) => write!(f, " ({error})"),
                     None => write!(f, " -- the code around it would read it differently"),
                 }
             }
-            Refusal::Disturbed { at } => write!(
+            Refusal::Disturbed { .. } => write!(
                 f,
-                "{at}: the rewritten file does not read as the original with only the matched \
-                 sites changed"
+                "the rewritten file does not read as the original with only the matched sites \
+                 changed"
             ),
             Refusal::VerifyFailed { message } => {
                 write!(f, "the rewritten source did not verify: {message}")
             }
-            Refusal::Overlap { at } => write!(f, "{at}: two edits overlap"),
+            Refusal::Overlap { .. } => write!(f, "two edits overlap"),
         }
     }
 }
@@ -189,11 +221,6 @@ pub(crate) struct Planned {
     pub(crate) text: String,
     /// Matches dropped because a wider edit covered them (D15).
     pub(crate) dropped: usize,
-}
-
-fn at(src: &str, offset: usize) -> String {
-    let (line, col) = crate::source::line_col(src.as_bytes(), offset);
-    format!("line {line}:{col}")
 }
 
 impl Template {
@@ -464,7 +491,7 @@ impl Site<'_, '_> {
                 Span::Scattered => {
                     return Err(Refusal::Scattered {
                         capture: format!("${name}"),
-                        at: at(self.src, self.hit.node.start().to_usize()),
+                        at: self.hit.node.start().to_usize(),
                     });
                 }
                 // An empty run must not leave a separator dangling on either
@@ -546,7 +573,7 @@ impl Site<'_, '_> {
                 root,
             }),
             None => Err(Refusal::TemplateMismatch {
-                at: at(self.src, self.hit.node.start().to_usize()),
+                at: self.hit.node.start().to_usize(),
                 error: parse_expression(&bare).err().map(|e| e.error.to_string()),
                 text: bare,
             }),
@@ -642,10 +669,10 @@ pub(crate) fn plan(
                 dropped += 1;
                 continue;
             }
-            return Err(Refusal::Overlap { at: at(src, start) });
+            return Err(Refusal::Overlap { at: start });
         }
         if hit.bindings.reordered() {
-            return Err(Refusal::Reordered { at: at(src, start) });
+            return Err(Refusal::Reordered { at: start });
         }
         let site = Site {
             src,
@@ -666,11 +693,11 @@ pub(crate) fn plan(
             .find(|c| !written.iter().any(|k| k.contains_range(**c)))
         {
             return Err(Refusal::Commented {
-                at: at(src, c.start().to_usize()),
+                at: c.start().to_usize(),
             });
         }
         if literals.debug.iter().any(|d| d.contains_range(range)) {
-            return Err(Refusal::DebugField { at: at(src, start) });
+            return Err(Refusal::DebugField { at: start });
         }
         if literals
             .strings
@@ -678,7 +705,7 @@ pub(crate) fn plan(
             .any(|l| l.contains_range(range) && *l != range)
             && template.unsafe_in_fstring
         {
-            return Err(Refusal::InsideFString { at: at(src, start) });
+            return Err(Refusal::InsideFString { at: start });
         }
         kept.push(Proposed {
             edit: Edit {
@@ -827,7 +854,7 @@ fn splice_verified(
             Reread::Same => wrap.push(true),
             outcome => {
                 return Err(Refusal::DoesNotStand {
-                    at: at(src, p.edit.start),
+                    at: p.edit.start,
                     text: p.edit.text.clone(),
                     error: match outcome {
                         Reread::Unparsed(error) => Some(error),
@@ -854,9 +881,7 @@ fn splice_verified(
                 .collect(),
             text,
         )),
-        Reread::Differs(offset) => Err(Refusal::Disturbed {
-            at: at(src, offset),
-        }),
+        Reread::Differs(at) => Err(Refusal::Disturbed { at }),
         Reread::Unparsed(message) => Err(Refusal::VerifyFailed { message }),
     }
 }
@@ -1115,7 +1140,7 @@ mod tests {
             let (hits, _) = matcher::hits(&p, &parsed, &[], false);
             let e = plan(src, &parsed, &hits, &p, &t)
                 .expect_err(pattern)
-                .to_string();
+                .describe(|o| crate::source::line_col(src.as_bytes(), o));
             assert!(e.contains(needle), "{pattern}: {e}");
         }
         // A comment inside a capture the template writes back survives.

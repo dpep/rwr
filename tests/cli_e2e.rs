@@ -6572,3 +6572,30 @@ fn a_python_template_with_a_trailing_comment_is_refused() {
     );
     assert_eq!(read(&dir, "t.py"), src);
 }
+
+/// A later rule's refusal names the line in the file, not in the text an
+/// earlier rule rewrote: the first rule here folds three lines into one.
+#[test]
+fn a_python_refusal_after_an_earlier_rewrite_names_the_files_line() {
+    let dir = files(&[
+        (
+            "rules/a.yml",
+            "lang: python\nid: a1\nmatch: f($X)\nrewrite: g($X)\n",
+        ),
+        (
+            "rules/b.yml",
+            "lang: python\nid: b2\nmatch: old($X)\nrewrite: new($X)\n",
+        ),
+        ("src/t.py", "f(\n    1\n)\nx = 1\nold(a  # c\n)\n"),
+    ]);
+    let out = rwr(&["check", &arg(&dir, "rules"), &arg(&dir, "src"), "-j"]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"][0]["line"], 5, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("line 5:8:")),
+        "{doc}"
+    );
+}

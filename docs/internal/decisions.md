@@ -4326,7 +4326,7 @@ only overstate what a rerun has left.
 refusals, deferred matches, rejections under `-e`, `wrote_beyond_scope` and the `# rwr:ignore` audit
 (D134's directives, in Ruby's scope-then-directive order) reach the fields Ruby fills, in both output
 planes. Each rule sees the text earlier rules wrote, but scopes, accepts and reports in the file's
-own coordinates: an offset maps back through every earlier rule's edits, and text a rule wrote maps
+own coordinates, refusals included: an offset maps back through every earlier rule's edits, and text a rule wrote maps
 to the span it replaced. Otherwise, once a rule changes the line count, `--diff` skips or
 over-applies later rules' sites and the report names lines the file does not have. Directives are
 read once, from the file, so a template that writes a comment-bearing capture twice does not make a

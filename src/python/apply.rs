@@ -396,7 +396,11 @@ impl Engine {
             };
 
             let planned = match step {
-                Err(refusal) => return ScanOutcome::Refused(refusal.to_string()),
+                Err(refusal) => {
+                    return ScanOutcome::Refused(
+                        refusal.describe(|o| line_col(origin.map(o, false))),
+                    );
+                }
                 Ok(None) => continue,
                 Ok(Some(planned)) => planned,
             };
