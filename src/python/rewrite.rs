@@ -22,19 +22,23 @@
 //!
 //! **Verified, then verified again.** A rendering must match its own template
 //! with every capture AST-equal to what it captured; the rewritten file must
-//! reparse, with each edit standing as one expression equal to its rendering.
-//! Anything else refuses the file, and the refusal is reported.
+//! reparse to the original module with only the sites replaced by their
+//! renderings. Anything else refuses the file, and the refusal is reported.
 
 use super::matcher::{self, Bound, Hit, Span};
 use super::pattern::{Arity, Pattern};
-use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::source_order::{
     SourceOrderVisitor, walk_expr, walk_interpolated_string_element,
 };
+use ruff_python_ast::visitor::transformer::{
+    Transformer, walk_body as walk_body_mut, walk_expr as walk_expr_mut,
+};
 use ruff_python_ast::{Expr, InterpolatedStringElement, ModModule};
 use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
+use std::cell::Cell;
 
 /// A `rewrite:` template, prepared against the pattern it rewrites.
 #[derive(Debug)]
@@ -86,6 +90,9 @@ pub(crate) enum Refusal {
         /// The parse error, when the spliced file does not parse.
         error: Option<String>,
     },
+    /// Every edit stands alone, but together they change code outside the
+    /// matched sites.
+    Disturbed { at: String },
     /// The rewritten source does not parse.
     VerifyFailed { message: String },
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
@@ -152,6 +159,11 @@ impl std::fmt::Display for Refusal {
                     None => write!(f, " -- the code around it would read it differently"),
                 }
             }
+            Refusal::Disturbed { at } => write!(
+                f,
+                "{at}: the rewritten file does not read as the original with only the matched \
+                 sites changed"
+            ),
             Refusal::VerifyFailed { message } => {
                 write!(f, "the rewritten source did not verify: {message}")
             }
@@ -562,9 +574,6 @@ impl<'a> SourceOrderVisitor<'a> for Literals {
 struct Proposed {
     edit: Edit,
     expected: Expr,
-    /// Where `expected` sits in the edit's text: inside the template's own
-    /// enclosing parentheses, when it has them.
-    inner: TextRange,
 }
 
 /// Turn a rule's matches in `src` into verified edits, or `None` when none
@@ -652,7 +661,6 @@ pub(crate) fn plan(
                 end: range.end().to_usize(),
                 text: rendered.text,
             },
-            inner: rendered.root.range(),
             expected: rendered.root,
         });
     }
@@ -669,7 +677,7 @@ pub(crate) fn plan(
         });
     }
 
-    let (edits, text) = splice_verified(src, &kept)?;
+    let (edits, text) = splice_verified(src, parsed.syntax(), &kept)?;
     Ok(Some(Planned {
         edits,
         text,
@@ -677,83 +685,106 @@ pub(crate) fn plan(
     }))
 }
 
-/// Apply `edits` (disjoint, sorted) to `src`, wrapping those `wrap` marks.
-fn apply(src: &str, proposed: &[&Proposed], wrap: &[bool]) -> (String, Vec<TextRange>) {
+/// Apply the edits (disjoint, sorted) to `src`, wrapping those `wrap` marks.
+fn apply(src: &str, proposed: &[&Proposed], wrap: &[bool]) -> String {
     let mut out = String::with_capacity(src.len());
     let mut cursor = 0;
-    let mut landed = Vec::with_capacity(proposed.len());
     for (p, &w) in proposed.iter().zip(wrap) {
         out.push_str(&src[cursor..p.edit.start]);
         if w {
             out.push('(');
         }
-        let start = TextSize::try_from(out.len()).unwrap_or_default();
         out.push_str(&p.edit.text);
-        landed.push(p.inner + start);
         if w {
             out.push(')');
         }
         cursor = p.edit.end;
     }
     out.push_str(&src[cursor..]);
-    (out, landed)
+    out
 }
 
-/// Whether an expression at `found` is the one landed at `want`: the same
-/// range, or that range in one pair of parentheses the expression's own range
-/// includes, as a tuple's or a generator's does.
-fn lands_at(text: &str, found: TextRange, want: TextRange) -> bool {
-    let one = TextSize::from(1);
-    found == want
-        || (found.start() + one == want.start()
-            && found.end() == want.end() + one
-            && text[found].starts_with('(')
-            && text[found].ends_with(')'))
+/// Replaces each proposed site in a copy of the original tree with the
+/// expression it was rendered as.
+struct Substitute<'a> {
+    /// Sorted by start, as edits are.
+    sites: &'a [&'a Proposed],
+    replaced: Cell<usize>,
 }
 
-/// Expressions at given ranges, for checking that each edit stands as one.
-struct At<'a, 'e> {
-    text: &'a str,
-    want: &'a [TextRange],
-    found: Vec<(TextRange, &'e Expr)>,
-}
-
-impl<'e> SourceOrderVisitor<'e> for At<'_, 'e> {
-    fn visit_expr(&mut self, expr: &'e Expr) {
-        let r = expr.range();
-        if let Some(w) = self.want.iter().find(|w| lands_at(self.text, r, **w)) {
-            self.found.push((*w, expr));
+impl Transformer for Substitute<'_> {
+    fn visit_expr(&self, expr: &mut Expr) {
+        let (start, end) = (expr.start().to_usize(), expr.end().to_usize());
+        match self.sites.binary_search_by_key(&start, |p| p.edit.start) {
+            Ok(i) if self.sites[i].edit.end == end => {
+                *expr = self.sites[i].expected.clone();
+                self.replaced.set(self.replaced.get() + 1);
+            }
+            _ => walk_expr_mut(self, expr),
         }
-        walk_expr(self, expr);
     }
 }
 
-/// Whether `text` reparses with each landed edit standing as one expression
-/// equal to what it was rendered as. `Err` carries the parse error.
-fn stands(text: &str, landed: &[TextRange], proposed: &[&Proposed]) -> Result<bool, String> {
-    let parsed = ruff_python_parser::parse_module(text).map_err(|e| e.error.to_string())?;
-    let mut finder = At {
-        text,
-        want: landed,
-        found: Vec::new(),
+/// How a rewritten text reads against the original module.
+#[derive(Debug, PartialEq, Eq)]
+enum Reread {
+    /// The original with exactly the proposed sites changed.
+    Same,
+    /// Something else changed; the offset of the first original top-level
+    /// statement that differs.
+    Differs(usize),
+    /// The text does not parse.
+    Unparsed(String),
+}
+
+/// Whether `text` reads as `original` with each proposed site replaced by
+/// what it was rendered as, and nothing else changed. Comparing the whole
+/// module, not each edit where it landed, is what catches an edit that stands
+/// but disturbs the code beside it -- a trailing comment that swallows the
+/// rest of its line, or any cause not yet thought of.
+fn reread(original: &ModModule, text: &str, proposed: &[&Proposed]) -> Reread {
+    let rewritten = match ruff_python_parser::parse_module(text) {
+        Ok(parsed) => parsed,
+        Err(e) => return Reread::Unparsed(e.error.to_string()),
     };
-    finder.visit_body(&parsed.syntax().body);
-    Ok(landed.iter().zip(proposed).all(|(r, p)| {
-        let want = ComparableExpr::from(&p.expected);
-        finder
-            .found
-            .iter()
-            .any(|(fr, e)| fr == r && ComparableExpr::from(*e) == want)
-    }))
+    let mut expected = original.body.clone();
+    let substitute = Substitute {
+        sites: proposed,
+        replaced: Cell::new(0),
+    };
+    walk_body_mut(&substitute, &mut expected);
+    if substitute.replaced.get() != proposed.len() {
+        // A site the substitution could not find: nothing to compare against.
+        return Reread::Differs(proposed.first().map_or(0, |p| p.edit.start));
+    }
+    let got = &rewritten.syntax().body;
+    let first = expected
+        .iter()
+        .zip(got)
+        .position(|(e, g)| ComparableStmt::from(e) != ComparableStmt::from(g))
+        .or_else(|| (expected.len() != got.len()).then(|| expected.len().min(got.len())));
+    match first {
+        None => Reread::Same,
+        Some(i) => Reread::Differs(
+            original
+                .body
+                .get(i)
+                .map_or(original.end(), Ranged::start)
+                .to_usize(),
+        ),
+    }
 }
 
 /// Splice the edits, parenthesizing exactly those whose bare text binds
 /// differently where it lands, and verify the whole result.
-fn splice_verified(src: &str, kept: &[Proposed]) -> Result<(Vec<Edit>, String), Refusal> {
+fn splice_verified(
+    src: &str,
+    original: &ModModule,
+    kept: &[Proposed],
+) -> Result<(Vec<Edit>, String), Refusal> {
     let all: Vec<&Proposed> = kept.iter().collect();
-    let bare = vec![false; all.len()];
-    let (text, landed) = apply(src, &all, &bare);
-    if stands(&text, &landed, &all) == Ok(true) {
+    let text = apply(src, &all, &vec![false; all.len()]);
+    if reread(original, &text, &all) == Reread::Same {
         return Ok((kept.iter().map(|p| p.edit.clone()).collect(), text));
     }
 
@@ -763,26 +794,27 @@ fn splice_verified(src: &str, kept: &[Proposed]) -> Result<(Vec<Edit>, String), 
     let mut wrap = Vec::with_capacity(all.len());
     for p in &all {
         let alone = [*p];
-        let (t, l) = apply(src, &alone, &[false]);
-        if stands(&t, &l, &alone) == Ok(true) {
+        if reread(original, &apply(src, &alone, &[false]), &alone) == Reread::Same {
             wrap.push(false);
             continue;
         }
-        let (t, l) = apply(src, &alone, &[true]);
-        match stands(&t, &l, &alone) {
-            Ok(true) => wrap.push(true),
+        match reread(original, &apply(src, &alone, &[true]), &alone) {
+            Reread::Same => wrap.push(true),
             outcome => {
                 return Err(Refusal::DoesNotStand {
                     at: at(src, p.edit.start),
                     text: p.edit.text.clone(),
-                    error: outcome.err(),
+                    error: match outcome {
+                        Reread::Unparsed(error) => Some(error),
+                        _ => None,
+                    },
                 });
             }
         }
     }
-    let (text, landed) = apply(src, &all, &wrap);
-    match stands(&text, &landed, &all) {
-        Ok(true) => Ok((
+    let text = apply(src, &all, &wrap);
+    match reread(original, &text, &all) {
+        Reread::Same => Ok((
             all.iter()
                 .zip(&wrap)
                 .map(|(p, &w)| Edit {
@@ -797,10 +829,10 @@ fn splice_verified(src: &str, kept: &[Proposed]) -> Result<(Vec<Edit>, String), 
                 .collect(),
             text,
         )),
-        Ok(false) => Err(Refusal::VerifyFailed {
-            message: "an edit no longer stands as the expression it was rendered as".to_string(),
+        Reread::Differs(offset) => Err(Refusal::Disturbed {
+            at: at(src, offset),
         }),
-        Err(message) => Err(Refusal::VerifyFailed { message }),
+        Reread::Unparsed(message) => Err(Refusal::VerifyFailed { message }),
     }
 }
 
@@ -1059,6 +1091,36 @@ mod tests {
             rewrite("f($X)", "g($X)", "f([\n    1,  # one\n])\n").as_deref(),
             Ok("g([\n    1,  # one\n])\n")
         );
+    }
+
+    /// Whatever an edit's text holds, the file must read back as the original
+    /// with only the matched sites changed. An edit that stands where it
+    /// landed but comments out the code after it is refused.
+    #[test]
+    fn code_outside_the_sites_must_survive() {
+        for src in [
+            "resp = old(url).json()\n",
+            "if ok: old(url); cleanup()\n",
+            "x = old(url) if c else d\n",
+        ] {
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let start = src.find("old").expect("a site");
+            let end = start + "old(url)".len();
+            let expected = *parse_expression("new(url)")
+                .expect("parses")
+                .into_syntax()
+                .body;
+            let proposed = Proposed {
+                edit: Edit {
+                    start,
+                    end,
+                    text: "new(url)  # note".to_string(),
+                },
+                expected,
+            };
+            let got = splice_verified(src, parsed.syntax(), &[proposed]);
+            assert!(got.is_err(), "{src:?} -> {:?}", got.map(|(_, t)| t));
+        }
     }
 
     #[test]

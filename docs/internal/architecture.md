@@ -100,8 +100,8 @@ by `lang:` (an inline pattern becomes one rule per language) and runs
 That engine is a deliberate copy of `Engine::scan`: ruff parse, generation loop
 over the rules, `--diff` scope then `# rwr:ignore` (`python::directives`, D134),
 findings, and `python::rewrite::plan` -- render each site whole, read the
-rendering back against its template, splice, reparse, and check that each edit
-stands as the expression it was rendered as. It returns the same
+rendering back against its template, splice, reparse, and check that the module
+is the original with only the sites replaced by their renderings. It returns the same
 `ScanOutcome`/`Scanned`, so refusals, deferred matches, rejections, widening and
 the suppression audit reach the report through the fields Ruby fills. Its
 outcomes stay out of `outcomes`, because `by_rule` indexes the engine that

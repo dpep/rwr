@@ -4278,8 +4278,9 @@ so `(a.add(b))` keeps its pair whatever replaces `a.add(b)`, and nothing can unb
 them. rwr adds parentheses in exactly two places, each decided by a reparse rather than by a
 precedence table: around a capture when the rendering does not read back as its template with that
 capture (`$X * 2` with `a + b`; never around a run, which is not an expression, except a lone
-generator that was borrowing its call's parentheses), and around the whole edit when, spliced, it does not stand as one
-expression equal to its rendering (`a.add(b) * 2` -> `(a + b) * 2`). One pair, then the reparse
+generator that was borrowing its call's parentheses), and around the whole edit when, spliced, the
+file does not read back as the original with that site replaced by its rendering
+(`a.add(b) * 2` -> `(a + b) * 2`). One pair, then the reparse
 decides again; otherwise the file is refused. A template's own enclosing parentheses (`($X + 1)`,
 `(b := $X)`, a chain broken across lines) are written as spelled, and what must stand is the
 expression inside them. A tuple's or generator's range includes its parentheses, so a bare-tuple
@@ -4288,9 +4289,12 @@ template (`$X, 1`) stands inside the pair rwr adds (`f((a, 1))`). `with` is the 
 
 **Verified twice.** First the rendering alone: it must match its own template with every capture
 AST-equal to what it captured -- which is how a capture landing at another precedence is caught.
-Then the file: it must reparse, and every edit must stand as one expression equal to its rendering.
-Anything else discards the file's whole transformation and refuses it, reported, exit 5 (Ruby's
-contract, DESIGN.md §7).
+Then the file: it must reparse to the original module with each site replaced by its rendering and
+nothing else changed, compared statement by statement with `ComparableStmt`. Checking only that
+each edit stood where it landed passed a template's trailing comment that swallowed the rest of
+its line (`resp = http.get(url)  # note.json()`, exit 0); comparing the whole module catches that
+and every other way an edit can disturb the code beside it. Anything else discards the file's
+whole transformation and refuses it, reported, exit 5 (Ruby's contract, DESIGN.md §7).
 
 **Indentation (D132's gate).** A multi-line template has each line after its first indented to the
 line the match starts on, except a line that begins strictly inside a string token. An f-string or
