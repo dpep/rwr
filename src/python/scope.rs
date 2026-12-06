@@ -3,22 +3,41 @@
 //! ruff parses `x = (yield 1)` at module level as readily as `ast.parse` does;
 //! only `compile()` refuses it, from the symbol table. This is the subset of
 //! those checks a template can trip: the scope a `yield`, `yield from` or
-//! `await` it wrote lands in, and the `return <value>` a written `yield` makes
+//! `await` it wrote lands in (annotations and type parameters included), and
+//! the `return <value>` a written `yield` makes
 //! illegal in an `async def` (or the reverse). An `await` in a comprehension is left alone,
 //! because whether CPython accepts it turns on the comprehension's kind and on
 //! every scope around it.
 
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_body, walk_expr, walk_stmt};
-use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt};
+use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt, TypeParam};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 #[derive(Clone, Copy)]
 enum Scope {
     Module,
     Class,
-    Function { is_async: bool },
+    Function {
+        is_async: bool,
+    },
     Lambda,
     Comprehension,
+    /// An annotation, a type alias or a type parameter's bound or default,
+    /// where CPython takes no `yield` or `await` at all: CPython's messages.
+    Annotation {
+        yield_: &'static str,
+        await_: &'static str,
+    },
+}
+
+/// The annotation-like scope CPython names `$what` in its message.
+macro_rules! annotation {
+    ($what:literal) => {
+        Scope::Annotation {
+            yield_: concat!("yield expression cannot be used within ", $what),
+            await_: concat!("await expression cannot be used within ", $what),
+        }
+    };
 }
 
 /// The first `yield`/`await` inside one of `within` that CPython would refuse
@@ -88,6 +107,8 @@ impl Walk<'_> {
             }
         }
         let message = match (expr, scope) {
+            (Expr::Yield(_) | Expr::YieldFrom(_), Scope::Annotation { yield_, .. }) => yield_,
+            (Expr::Await(_), Scope::Annotation { await_, .. }) => await_,
             (Expr::Yield(_), Scope::Module | Scope::Class) => "'yield' outside function",
             (Expr::YieldFrom(_), Scope::Module | Scope::Class) => "'yield from' outside function",
             (Expr::Yield(_) | Expr::YieldFrom(_), Scope::Comprehension) => {
@@ -142,6 +163,9 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 for d in &def.decorator_list {
                     self.visit_decorator(d);
                 }
+                if let Some(t) = &def.type_params {
+                    self.visit_type_params(t);
+                }
                 self.visit_parameters(&def.parameters);
                 if let Some(r) = &def.returns {
                     self.visit_annotation(r);
@@ -158,10 +182,25 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 for d in &class.decorator_list {
                     self.visit_decorator(d);
                 }
-                if let Some(a) = &class.arguments {
-                    self.visit_arguments(a);
+                match (&class.type_params, &class.arguments) {
+                    (Some(t), a) => {
+                        self.visit_type_params(t);
+                        if let Some(a) = a {
+                            self.inside(annotation!("the definition of a generic"), |w| {
+                                w.visit_arguments(a);
+                            });
+                        }
+                    }
+                    (None, Some(a)) => self.visit_arguments(a),
+                    (None, None) => {}
                 }
                 self.inside(Scope::Class, |w| walk_body(w, &class.body));
+            }
+            Stmt::TypeAlias(alias) => {
+                if let Some(t) = &alias.type_params {
+                    self.visit_type_params(t);
+                }
+                self.inside(annotation!("a type alias"), |w| w.visit_expr(&alias.value));
             }
             Stmt::Return(ret) => {
                 if ret.value.is_some() && self.in_async_def() {
@@ -173,6 +212,41 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 walk_stmt(self, stmt);
             }
             _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_annotation(&mut self, expr: &'a Expr) {
+        self.inside(annotation!("an annotation"), |w| w.visit_expr(expr));
+    }
+
+    fn visit_type_param(&mut self, param: &'a TypeParam) {
+        let (bound, default, default_scope) = match param {
+            TypeParam::TypeVar(t) => (
+                t.bound.as_deref(),
+                t.default.as_deref(),
+                annotation!("a TypeVar default"),
+            ),
+            TypeParam::TypeVarTuple(t) => (
+                None,
+                t.default.as_deref(),
+                annotation!("a TypeVarTuple default"),
+            ),
+            TypeParam::ParamSpec(t) => (
+                None,
+                t.default.as_deref(),
+                annotation!("a ParamSpec default"),
+            ),
+        };
+        if let Some(b) = bound {
+            let scope = if b.is_tuple_expr() {
+                annotation!("a TypeVar constraint")
+            } else {
+                annotation!("a TypeVar bound")
+            };
+            self.inside(scope, |w| w.visit_expr(b));
+        }
+        if let Some(d) = default {
+            self.inside(default_scope, |w| w.visit_expr(d));
         }
     }
 
@@ -258,6 +332,54 @@ mod tests {
                 "async def f():\n    if z:\n        return 2\n    x = (yield 1)",
                 Some("'return' with value in async generator"),
             ),
+            (
+                "def f():\n    def g(x: (yield)): pass",
+                Some("yield expression cannot be used within an annotation"),
+            ),
+            (
+                "def f():\n    def g() -> (yield from z): pass",
+                Some("yield expression cannot be used within an annotation"),
+            ),
+            (
+                "async def f():\n    y: (await z) = 1",
+                Some("await expression cannot be used within an annotation"),
+            ),
+            (
+                "y: (yield) = 1",
+                Some("yield expression cannot be used within an annotation"),
+            ),
+            (
+                "def f():\n    type A = (yield)",
+                Some("yield expression cannot be used within a type alias"),
+            ),
+            (
+                "def f():\n    def g[T: (yield)](): pass",
+                Some("yield expression cannot be used within a TypeVar bound"),
+            ),
+            (
+                "def f():\n    def g[T: ((yield), int)](): pass",
+                Some("yield expression cannot be used within a TypeVar constraint"),
+            ),
+            (
+                "def f():\n    def g[T=(yield)](): pass",
+                Some("yield expression cannot be used within a TypeVar default"),
+            ),
+            (
+                "def f():\n    def g[*Ts=(yield)](): pass",
+                Some("yield expression cannot be used within a TypeVarTuple default"),
+            ),
+            (
+                "def f():\n    def g[**P=(yield)](): pass",
+                Some("yield expression cannot be used within a ParamSpec default"),
+            ),
+            (
+                "def f():\n    class K[T]((yield)): pass",
+                Some("yield expression cannot be used within the definition of a generic"),
+            ),
+            (
+                "def f():\n    class K[T](metaclass=(yield)): pass",
+                Some("yield expression cannot be used within the definition of a generic"),
+            ),
             // Accepted by CPython.
             ("def f():\n    return (yield 1)", None),
             ("async def f():\n    yield await y", None),
@@ -266,6 +388,12 @@ mod tests {
             ("def f():\n    def g(a=(yield 1)): pass", None),
             ("def f():\n    class K((yield)): pass", None),
             ("x = (await i for i in z)", None),
+            ("def f():\n    y: int = (yield)", None),
+            ("def f():\n    def g(x: (lambda: (yield))): pass", None),
+            ("def f():\n    def g[T](x=(yield)): pass", None),
+            ("def f():\n    x[(yield)]: int = 1", None),
+            ("def f():\n    @(yield)\n    def g[T](): pass", None),
+            ("def f():\n    type A = (lambda: (yield))", None),
             ("async def f():\n    yield 1\n    return", None),
             (
                 "async def f():\n    def g():\n        return 1\n    yield 1",
