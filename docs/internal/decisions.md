@@ -4919,11 +4919,15 @@ either way; `User#username`, whose tree declares an `attr_*` of that name, goes 
 parses, because the walk up to `ActiveRecord::Base` looks for files naming `Base`.
 
 **On real code.** `rewrite all --unsafe` writes byte-identical trees and reports on discourse and
-mastodon before and after: the pack has no designator, and nothing else changed. Seven real attr
-renames on the two (`TimeSniffer::Parser#offset`, `Admin::Metrics::Dimension::BaseDimension#loaded`,
-`StatusFinder#url`, `UnblockDomainService#domain_block`, `FetchResourceService#response_code`,
-`AdminConfirmation#token`, `DistributedMutex#validity`) each gained their ivar sites and nothing
-else, with no refusal; spec files' own `@token` stays, having no class.
+mastodon before and after: the pack has no designator, and nothing else changed. Nine real attr
+renames on the two (`TimeSniffer::Parser#offset`, `AdminConfirmation#token`,
+`DistributedMutex#validity`, `Guardian#request`, `Admin::SystemCheck::BaseCheck#current_user`,
+`StatusFinder#url`, `Admin::Metrics::Dimension::BaseDimension#loaded`,
+`UnblockDomainService#domain_block`, `FetchResourceService#response_code`) each gained their 1 to 5
+ivar sites, with no refusal and no `instance_variable` residue; spec files' own `@token` stays,
+having no class. One report grew: `StatusFinder#url` lists a spec's
+`instance_variable_get(:@url)` on an unrelated object, because a symbol handed to a call is a reach
+wherever it sits.
 
 *Reverses if:* rwr gains a way to see what `self` a block runs with, at which point the
 class-body-block residue becomes renames -- or attr renames turn out to hit the refusals often
