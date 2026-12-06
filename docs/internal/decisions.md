@@ -4399,7 +4399,7 @@ Python package names.
 `not_searched` entry noise. Then the entry could move behind the rule pack's own declaration of the
 languages it covers, never behind a flag.
 
-## DNEXT - Rails' `tmp` and `log` are skipped at the repository root only
+## D137 - Rails' `tmp` and `log` are skipped at the repository root only
 
 **Decided.** `vendor` and `node_modules` stay excluded as any path component: a plugin's own
 `vendor/` holds vendored code (274 such `.rb` files on discourse, every one under
