@@ -99,9 +99,34 @@ pub(crate) struct Position {
 }
 
 impl Position {
-    fn of(source: &[u8], offset: usize) -> Self {
+    pub(crate) fn of(source: &[u8], offset: usize) -> Self {
         let (line, col) = crate::source::line_col(source, offset);
         Position { line, col }
+    }
+}
+
+impl From<Refusal> for crate::engine::Refusal {
+    fn from(r: Refusal) -> Self {
+        let line = match &r {
+            Refusal::Reordered { at, .. }
+            | Refusal::Commented { at }
+            | Refusal::HeredocBeside { at } => Some(at.line),
+            // No place, or only a byte offset: a guessed line is worse than none.
+            Refusal::PartialDeletion { .. }
+            | Refusal::Overlap { .. }
+            | Refusal::VerifyFailed { .. }
+            | Refusal::UnknownTransform { .. }
+            | Refusal::AmbiguousComment
+            | Refusal::TemplateMismatch { .. }
+            | Refusal::CaptureMoved { .. }
+            | Refusal::DiscontiguousCapture { .. }
+            | Refusal::Malformed { .. }
+            | Refusal::AnonymousRendered => None,
+        };
+        crate::engine::Refusal {
+            line,
+            reason: r.to_string(),
+        }
     }
 }
 

@@ -102,7 +102,7 @@ pub(crate) enum Refusal {
 
 impl Refusal {
     /// Where the refusal is, as an offset into the text `plan` was given.
-    fn offset(&self) -> Option<usize> {
+    pub(crate) fn offset(&self) -> Option<usize> {
         match self {
             Refusal::Reordered { at }
             | Refusal::Scattered { at, .. }

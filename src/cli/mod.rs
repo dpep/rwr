@@ -1261,24 +1261,13 @@ struct Refused {
 }
 
 impl Refused {
-    fn new(file: &str, reason: &str) -> Self {
+    fn new(file: &str, refusal: &crate::engine::Refusal) -> Self {
         Refused {
             file: file.to_string(),
-            line: leading_line(reason),
-            reason: reason.to_string(),
+            line: refusal.line,
+            reason: refusal.reason.clone(),
         }
     }
-}
-
-/// The line a refusal reason opens with. Both engines put a site's place first
-/// as `line N` or `line N:C` (`rewrite::Position`, Python's `at`); a reason that
-/// names its place mid-sentence gets no line rather than a guessed one.
-fn leading_line(reason: &str) -> Option<usize> {
-    let rest = reason.strip_prefix("line ")?;
-    let digits = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    rest[..digits].parse().ok()
 }
 
 /// Something the report would carry for a language and does not compute yet.
@@ -2048,7 +2037,7 @@ struct TemplateOutcome {
     /// exits 5; this path used to `continue` past both a plan refusal and a
     /// cross-tag splice refusal, which is the one thing rwr promises never to
     /// do (principle 2, and the failure DESIGN.md names ast-grep for).
-    refusal: Option<String>,
+    refusal: Option<crate::engine::Refusal>,
     rewritten: Option<Vec<u8>>,
     residue: Vec<Residue>,
 }
@@ -2543,7 +2532,7 @@ fn cmd_apply(
     struct Outcome {
         file: String,
         scanned: crate::engine::Scanned,
-        refusal: Option<String>,
+        refusal: Option<crate::engine::Refusal>,
     }
 
     let skipped = std::sync::atomic::AtomicUsize::new(0);
@@ -2660,7 +2649,7 @@ fn cmd_apply(
             refusals.extend(
                 declined
                     .iter()
-                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_deref()?))),
+                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_ref()?))),
             );
             blocked = true;
         } else if !accepted.is_empty() {
@@ -2747,7 +2736,7 @@ fn cmd_apply(
             let mut sites = 0usize;
             let mut residue = Vec::new();
             let mut parsed_ok = false;
-            let mut refusal: Option<String> = None;
+            let mut refusal: Option<crate::engine::Refusal> = None;
 
             // Naive by design: re-translate per rule. There are a few hundred
             // templates and they are small, so the simple version costs nothing
@@ -2814,7 +2803,9 @@ fn cmd_apply(
                 ) {
                     Ok(planned) => planned,
                     Err(r) => {
-                        refusal = Some(format!("{r:?}"));
+                        // A refusal's place is in the stitched Ruby's lines,
+                        // not the template's, so it names none.
+                        refusal = Some(crate::engine::Refusal::whole(format!("{r:?}")));
                         break;
                     }
                 };
@@ -2827,10 +2818,10 @@ fn cmd_apply(
                         current = next;
                     }
                     None => {
-                        refusal = Some(
+                        refusal = Some(crate::engine::Refusal::whole(
                             "an edit spans two ERB tags, so the text between them is not Ruby"
                                 .to_string(),
-                        );
+                        ));
                         break;
                     }
                 }
@@ -3358,17 +3349,6 @@ mod tests {
         };
         assert_eq!(c.output(), Output::Ndjson);
     }
-
-    /// A refusal's line is the place its reason opens with, in the format the
-    /// Ruby planner writes; a place named mid-sentence is not guessed at.
-    #[test]
-    fn a_refusal_line_is_where_its_reason_opens() {
-        let at = crate::rewrite::Position { line: 7, col: 3 };
-        assert_eq!(leading_line(&format!("{at}: a comment")), Some(7));
-        assert_eq!(leading_line("line 12: `x` is already a local"), Some(12));
-        assert_eq!(leading_line("the hash at line 3:5 lists"), None);
-        assert_eq!(leading_line("lines differ"), None);
-    }
 }
 
 /// One fixture's verdict.
@@ -3567,7 +3547,7 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
                 None,
                 0,
             ),
-            crate::engine::ScanOutcome::Refused(reason) => ("refused", Some(reason.clone()), 0),
+            crate::engine::ScanOutcome::Refused(r) => ("refused", Some(r.reason.clone()), 0),
             crate::engine::ScanOutcome::Quiet => ("no_match", None, 0),
             crate::engine::ScanOutcome::Scanned(s) => (
                 if s.sites > 0 { "rewrote" } else { "reported" },

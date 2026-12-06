@@ -49,8 +49,8 @@ is the reason to prefer them in any script.
   searched language does not have yet (Python `residue` under `find`). A language with no files
   in scope is never mentioned.
 - **Every refusal is in the document** (schema 9): `refused` lists `{file, line?, reason}` for each
-  file rwr declined, on every verb, in both languages. `line` is present when the reason opens with
-  the place it names. A rename refused whole still emits its document, with `changed` empty and the
+  file rwr declined, on every verb, in both languages. `line` is present when the refusal has a
+  place in the file. A rename refused whole still emits its document, with `changed` empty and the
   files that caused it in `refused`. An inline run whose Python template rwr declines (a deletion,
   say) while its pattern matches lists each Python file holding a matched site there too, since
   those sites stay unchanged; a pattern Python cannot match at all is `not_searched`, as on `find`.

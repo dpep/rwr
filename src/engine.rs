@@ -313,8 +313,28 @@ pub(crate) enum ScanOutcome {
     /// An edit could not be made safely. One refusal declines this source and
     /// is reported, rather than aborting work already proven safe elsewhere
     /// (DESIGN.md section 4).
-    Refused(String),
+    Refused(Refusal),
     Scanned(Box<Scanned>),
+}
+
+/// Why a source was declined, and the line it names when it names one.
+#[derive(Debug, Clone)]
+pub(crate) struct Refusal {
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+impl Refusal {
+    /// A refusal about the file as a whole, which names no line.
+    pub(crate) fn whole(reason: String) -> Self {
+        Refusal { line: None, reason }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
 }
 
 /// A source the rule set had something to say about.
@@ -613,7 +633,7 @@ impl Engine {
             // What a rule changed, carried out of the parse's scope so
             // `current` can be replaced once the borrow ends.
             let mut applied: Option<(String, usize, usize, usize)> = None;
-            let step: Result<(), String> = {
+            let step: Result<(), Refusal> = {
                 let parsed = ruby_prism::parse(&current);
                 if parsed.errors().count() > 0 {
                     return ScanOutcome::Unparseable;
@@ -628,10 +648,10 @@ impl Engine {
                     if !refining.is_empty()
                         && let Some(module) = activates(&parsed, refining)
                     {
-                        return ScanOutcome::Refused(format!(
+                        return ScanOutcome::Refused(Refusal::whole(format!(
                             "`using {module}` refines {anchor} here, so a call may be \
                              dispatching to the refinement rather than the class"
-                        ));
+                        )));
                     }
                 }
 
@@ -670,7 +690,7 @@ impl Engine {
                         Vec<rewrite::Edit>,
                         Vec<(usize, usize)>,
                     );
-                    let found: Result<Option<Applied>, String> =
+                    let found: Result<Option<Applied>, Refusal> =
                         match matcher::pattern_root(&p_node) {
                             None => Ok(None),
                             Some(p_root) => {
@@ -814,11 +834,14 @@ impl Engine {
                                             .find(|name| shadowed(&here, start, name))
                                         {
                                             let (line, _) = source::line_col(&current, start);
-                                            return ScanOutcome::Refused(format!(
-                                                "line {line}: `{name}` is already a local \
-                                                 variable here, so the rewrite would collide \
-                                                 with it"
-                                            ));
+                                            return ScanOutcome::Refused(Refusal {
+                                                line: Some(line),
+                                                reason: format!(
+                                                    "line {line}: `{name}` is already a local \
+                                                     variable here, so the rewrite would \
+                                                     collide with it"
+                                                ),
+                                            });
                                         }
                                     }
                                 }
@@ -886,7 +909,7 @@ impl Engine {
                                         &current,
                                         &rule.constant_captures(),
                                     ) {
-                                        Err(r) => Err(r.to_string()),
+                                        Err(r) => Err(r.into()),
                                         Ok(planned) => {
                                             let text = rewrite::apply(&current, &planned.edits);
                                             // Parses, *and* says what the rule
@@ -902,7 +925,7 @@ impl Engine {
                                                     &rule.constant_captures(),
                                                 )
                                             }) {
-                                                Err(r) => Err(r.to_string()),
+                                                Err(r) => Err(r.into()),
                                                 Ok(()) => Ok(Some((
                                                     text,
                                                     planned.sites,

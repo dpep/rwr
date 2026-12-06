@@ -11,7 +11,7 @@
 use super::matcher::{self, Check, Hit};
 use super::pattern::{Arity, Pattern};
 use super::rewrite::{self, Template};
-use crate::engine::{Finding, Only, Rejection, Rewrite, ScanOutcome, Scanned, Widened};
+use crate::engine::{Finding, Only, Refusal, Rejection, Rewrite, ScanOutcome, Scanned, Widened};
 use crate::rule;
 use crate::source;
 use crate::suppress;
@@ -406,9 +406,11 @@ impl Engine {
 
             let planned = match step {
                 Err(refusal) => {
-                    return ScanOutcome::Refused(
-                        refusal.describe(|o| line_col(origin.map(o, false))),
-                    );
+                    let locate = |o: usize| line_col(origin.map(o, false));
+                    return ScanOutcome::Refused(Refusal {
+                        line: refusal.offset().map(|o| locate(o).0),
+                        reason: refusal.describe(locate),
+                    });
                 }
                 Ok(None) => continue,
                 Ok(Some(planned)) => planned,
@@ -438,10 +440,10 @@ impl Engine {
                 Ok(p) => p,
                 // `plan` verified this exact text; failing here is a bug.
                 Err(e) => {
-                    return ScanOutcome::Refused(format!(
+                    return ScanOutcome::Refused(Refusal::whole(format!(
                         "the rewritten source did not reparse: {}",
                         e.error
-                    ));
+                    )));
                 }
             };
         }

@@ -4346,9 +4346,10 @@ while it had done less than asked.
 
 **Every refusal reaches `-j`.** `refused: [{file, line?, reason}]` on every verb's document
 (schema 9), Ruby and Python alike. A refused file was named only on stderr, so a script saw an
-empty `changed` and exit 5 with no account of where or why. `line` is read from the place a reason
-opens with -- both engines write `line N[:C]` first -- and is absent when a reason names its place
-mid-sentence: a guessed line is worse than none. A rename refused whole (D110, D120) no longer
+empty `changed` and exit 5 with no account of where or why. `line` comes from the refusal itself
+(`engine::Refusal`), which each engine builds from the position it refused at, and is absent when
+the refusal has none -- a whole-file reason, a byte offset, or an ERB refusal, whose place is in the
+stitched Ruby rather than the template: a guessed line is worse than none. A rename refused whole (D110, D120) no longer
 returns before the report: it writes nothing, emits its document with `changed` empty, and lists
 the files or directives that caused it.
 

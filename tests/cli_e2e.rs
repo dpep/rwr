@@ -6619,3 +6619,28 @@ fn a_python_finding_text_drops_its_comments() {
     ]);
     assert_eq!(json(&out)["findings"][0]["text"], "log_warn(\"no rows\")");
 }
+
+/// A Ruby refusal that knows its place carries `line`, wherever its sentence
+/// happens to name it.
+#[test]
+fn a_ruby_refusal_with_a_place_carries_its_line() {
+    let dir = files(&[("widget.rb", "x = 1\ndef fetch(a # why\n)\n  1\nend\n")]);
+    let out = rwr(&[
+        "rewrite",
+        "def fetch($A) = _",
+        "-r",
+        "def fetch = _",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"][0]["line"], 2, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("comment"),
+        "{doc}"
+    );
+}
