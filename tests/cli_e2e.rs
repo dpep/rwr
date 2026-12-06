@@ -5487,17 +5487,18 @@ fn rename_size(dir: &std::path::Path) -> Output {
 #[test]
 fn an_accessor_rename_moves_its_instance_variable() {
     let dir = fixture(
-        "class Widget\n  attr_accessor :size\n\n  def initialize\n    @size = 1\n  end\n\n  \
-         def grow\n    @size ||= 0\n    @size += 1\n    @size + 1 if defined?(@size)\n  end\n\n  \
-         def self.build\n    @size = 3\n  end\nend\n",
+        "class Widget\n  attr_accessor :size\n\n  def initialize\n    @size   = 1\n  end\n\n  \
+         def grow\n    @size  ||= 0\n    @size  += 1\n    @size + 1 if defined?(@size)\n  \
+         end\n\n  def self.build\n    @size = 3\n  end\nend\n",
     );
     let out = rename_size(dir.path());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let after = read(&dir, "fixture.rb");
     assert!(after.contains("attr_accessor :dimension"), "{after}");
-    assert!(after.contains("@dimension = 1"), "{after}");
-    assert!(after.contains("@dimension ||= 0"), "{after}");
-    assert!(after.contains("@dimension += 1"), "{after}");
+    // Only the name is edited, so alignment survives.
+    assert!(after.contains("@dimension   = 1"), "{after}");
+    assert!(after.contains("@dimension  ||= 0"), "{after}");
+    assert!(after.contains("@dimension  += 1"), "{after}");
     assert!(
         after.contains("@dimension + 1 if defined?(@dimension)"),
         "{after}"

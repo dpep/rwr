@@ -2239,13 +2239,27 @@ fn is_ident_byte(b: u8) -> bool {
 /// The span of the identifier a node is named by, when it has one that can be
 /// edited in isolation.
 ///
-/// Covers the shapes a rename touches: a call's message and a definition's
-/// name. Without the definition case, renaming `def foo` falls back to
-/// replacing the whole method and collapses its body onto one line.
+/// Covers the shapes a rename touches: a call's message, a definition's name,
+/// and an instance variable's assignments. Without the definition case,
+/// renaming `def foo` falls back to replacing the whole method and collapses
+/// its body onto one line; without the variable cases, `@a   = 1` loses its
+/// alignment.
 fn name_span(node: &Node<'_>) -> Option<(usize, usize)> {
     let loc = match node {
         Node::CallNode { .. } => node.as_call_node()?.message_loc()?,
         Node::DefNode { .. } => node.as_def_node()?.name_loc(),
+        Node::InstanceVariableWriteNode { .. } => {
+            node.as_instance_variable_write_node()?.name_loc()
+        }
+        Node::InstanceVariableOperatorWriteNode { .. } => {
+            node.as_instance_variable_operator_write_node()?.name_loc()
+        }
+        Node::InstanceVariableOrWriteNode { .. } => {
+            node.as_instance_variable_or_write_node()?.name_loc()
+        }
+        Node::InstanceVariableAndWriteNode { .. } => {
+            node.as_instance_variable_and_write_node()?.name_loc()
+        }
         _ => return None,
     };
     Some((loc.start_offset(), loc.end_offset()))
