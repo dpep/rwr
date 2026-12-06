@@ -1627,7 +1627,6 @@ fn cmd_find(
                         },
                         unseen: Unseen {
                             template_residue: &ruby.template_residue,
-                            // Every template: this path parses none of them.
                             templates_skipped: ruby.templates_skipped,
                             unparsed: &unparsed,
                             unreadable: &unreadable,
@@ -1826,24 +1825,31 @@ fn scan_ruby(
     });
 
     let mut residues = residues.into_inner().unwrap_or_default();
-    residues.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
 
-    // Templates embed Ruby this path does not parse, so they get the same text
-    // fallback `check` gives them: weaker evidence, marked as weaker. Counting
-    // them without searching them would name the blind spot and stop there.
+    // An ERB template whose tags stitch into Ruby is searched as `.rb` is, and
+    // reported in its own coordinates (D65).
+    let read: Vec<(String, Vec<Found>, Vec<Residue>)> = templates
+        .par_iter()
+        .filter_map(|path| search_template(path, prepared, &filter, changed))
+        .collect();
+    let parsed: std::collections::HashSet<&str> =
+        read.iter().map(|(file, _, _)| file.as_str()).collect();
+
+    // The rest get the text fallback `check` gives them: weaker evidence,
+    // marked as weaker.
     let tagged: Vec<(Option<String>, Vec<u8>)> = anchors_for_filter
         .iter()
         // A bare pattern has no rule id to attribute an occurrence to.
         .map(|a| (None, a.clone()))
         .collect();
-    let template_residue = text_residue(templates, &tagged, &std::collections::HashSet::new());
-    // A pattern with no literal name claims nothing about completeness, so it
-    // has no blind spot to report -- the same gate `check` applies.
-    let templates_skipped = if tagged.is_empty() {
-        0
-    } else {
-        templates.len()
-    };
+    let template_residue = text_residue(templates, &tagged, &parsed);
+    let templates_skipped = templates.len() - parsed.len();
+    for (_, matches, left) in read {
+        found.extend(matches);
+        residues.extend(left);
+    }
+    found.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
+    residues.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
 
     RubyScan {
         found,
@@ -1852,8 +1858,97 @@ fn scan_ruby(
         unreadable,
         template_residue,
         templates_skipped,
-        text_searched: true,
+        text_searched: !tagged.is_empty(),
     }
+}
+
+/// One ERB template searched for a bare pattern: its matches and residue in
+/// template coordinates, or `None` when it is not read and falls back to text.
+fn search_template(
+    path: &std::path::Path,
+    prepared: &prepare::Prepared,
+    filter: &prefilter::Filter,
+    changed: Option<&crate::diff::Changed>,
+) -> Option<(String, Vec<Found>, Vec<Residue>)> {
+    if !crate::erb::is_erb(path) {
+        return None;
+    }
+    let source = source::open(path);
+    let template = source.bytes();
+    let translated = crate::erb::translate(template)?;
+    let parsed = ruby_prism::parse(&translated.ruby);
+    if parsed.errors().count() > 0 {
+        return None;
+    }
+    let file = path.display().to_string();
+    if !filter.may_contribute(&translated.ruby) {
+        return Some((file, Vec::new(), Vec::new()));
+    }
+    let p_parsed = ruby_prism::parse(prepared.source.as_bytes());
+    let p_node = p_parsed.node();
+    let p_root = matcher::pattern_root(&p_node)?;
+    let mut hits = matcher::search(
+        &p_root,
+        &parsed.node(),
+        prepared,
+        &matcher::Criteria::none(),
+    );
+    // Each kept hit beside its place in the template.
+    let absolute = changed.map(|_| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+    let mut placed = Vec::with_capacity(hits.len());
+    hits.retain(|m| {
+        let (start, end) = rewrite::effective_range(&m.node);
+        // Every end of a node sits in a tag, so this maps.
+        let Some((s, e)) = translated.place(start, end) else {
+            return false;
+        };
+        if let (Some(changed), Some(absolute)) = (changed, absolute.as_deref()) {
+            let first = source::line_col(template, s).0;
+            let last = source::line_col(template, e).0;
+            if !changed.touches(absolute, first, last) {
+                return false;
+            }
+        }
+        placed.push((start, end, s, e));
+        true
+    });
+
+    let anchors = residue::anchors(&p_root, prepared, &Default::default());
+    let matched: Vec<(usize, usize)> = placed.iter().map(|&(s, e, _, _)| (s, e)).collect();
+    let left = residue::find(&parsed.node(), &anchors, &matched, &translated.ruby)
+        .into_iter()
+        .filter_map(|o| {
+            let at = crate::erb::template_offset(&translated, o.byte_start)?;
+            let (line, col) = source::line_col(template, at);
+            Some(Residue {
+                file: file.clone(),
+                line,
+                col,
+                context: o.context,
+                rule: None,
+                text: source::line_at(template, at),
+            })
+        })
+        .collect();
+
+    let comments = source::comment_ranges(&parsed);
+    let found = placed
+        .into_iter()
+        .map(|(start, end, s, e)| {
+            let (line, col) = source::line_col(template, s);
+            Found {
+                file: file.clone(),
+                line,
+                col,
+                byte_start: s,
+                byte_end: e,
+                text: source::span_text_without(&translated.ruby, start, end, Some(&comments)),
+                via: None,
+                lang: "ruby",
+            }
+        })
+        .collect();
+    Some((file, found, left))
 }
 
 /// A Python source's comments, as byte ranges in order. Empty for a file that

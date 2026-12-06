@@ -7474,3 +7474,35 @@ fn a_finding_rule_names_the_templates_it_could_not_parse() {
     let out = rwr(&["check", &arg(&dir, "r.yml"), dir.path().to_str().unwrap()]);
     assert!(stderr(&out).contains("not searched"), "{}", stderr(&out));
 }
+
+/// A bare `find` pattern searches a template that parses structurally, and
+/// keeps the text search for one that does not.
+#[test]
+fn find_searches_a_parsed_template_structurally() {
+    let dir = files(&[
+        ("page.html.erb", PAGE),
+        ("broken.html.erb", "<% if foo(2) %>\n<p>no end</p>\n"),
+    ]);
+    let out = rwr(&["find", "foo($A)", dir.path().to_str().unwrap(), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let matches = doc["matches"].as_array().expect("matches");
+    assert_eq!(matches.len(), 1, "{doc}");
+    assert!(
+        matches[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("page.html.erb")
+    );
+    assert_eq!(matches[0]["line"], 3, "{doc}");
+    assert_eq!(matches[0]["byte_start"], PAGE.find("foo").unwrap(), "{doc}");
+    assert_eq!(doc["templates_skipped"], 1, "only the broken one: {doc}");
+    let text = doc["template_residue"].as_array().expect("present");
+    assert_eq!(text.len(), 1, "{doc}");
+    assert!(
+        text[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("broken.html.erb")
+    );
+}

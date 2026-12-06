@@ -4597,6 +4597,14 @@ between. `--diff` scopes it on those lines, as D105 scopes a template rewrite. A
 showed you is not also residue, under the same condition as `.rb`: nothing in the template was
 rewritten, so the offsets still agree.
 
+**`find` searches a parsed template.** A bare pattern ran outside the rule pipeline and never
+read a template at all: it text-searched every one and called it unparsed, a valid view included.
+It now stitches and searches each ERB template with the pattern's own matcher, reports matches and
+residue in template coordinates, scopes them by `--diff`, and keeps the text search for the
+templates that do not stitch. It is a second reader of templates beside the rule pass because the
+pattern path has no engine; both use `erb::translate` and `Translated::place`, so what a template
+is and where a site in it sits are said once.
+
 **Directives stay reported, never honoured.** D72's reasoning is unchanged by findings: stitching
 discards the line structure node scoping depends on. So a template finding cannot be accepted where
 it stands; the exception goes on the Ruby the view calls, as `docs/suppressing.md` already says. A

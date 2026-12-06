@@ -4,7 +4,8 @@
 
 **Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
 `review:` rule and a method designator under `find`, now finds its sites in templates, at the
-template's own line and bytes, scoped by `--diff` like any other site. Before, it skipped every
+template's own line and bytes, scoped by `--diff` like any other site. A bare `find` pattern searches parsed templates
+structurally too, where it called every template unparsed and text-searched it. Before, it skipped every
 template, and the template counted as read, so a `check` gate passed over views it never searched:
 expect new findings in views on your next run. `# rwr:ignore` still has no effect in a template;
 put the exception on the Ruby the view calls. `templates_skipped` now counts a template no rule
