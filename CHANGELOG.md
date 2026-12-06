@@ -55,6 +55,12 @@ under `find`). It now names the files it did not search, in text and in `not_sea
 under every verb. A rule set run over a mixed tree names the files of the language it has no rule
 for. A scope with no files at all is unchanged.
 
+**An inline rewrite that cannot be written in Python refuses the Python sites it matches.** In a
+tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) rewrote Ruby and
+exited 0. It still rewrites Ruby, and now lists each Python file holding a match under `refused`
+and exits 5. A pattern Python cannot match at all, such as a statement, is still only counted under
+`not_searched`.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns

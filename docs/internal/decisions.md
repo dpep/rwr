@@ -4344,6 +4344,21 @@ mid-sentence: a guessed line is worse than none. A rename refused whole (D110, D
 returns before the report: it writes nothing, emits its document with `changed` empty, and lists
 the files or directives that caused it.
 
+**A declined Python template is a refusal where it declines a site.** An inline run in a mixed
+tree whose Python template rwr will not write -- a deletion, a statement -- did the Ruby half,
+counted the Python files under `not_searched` and exited 0. Now the pattern is searched in Python,
+and each file holding a matched site is refused, as a declined file is (exit 5, `refused`); the
+Ruby half is still written, as with any per-file refusal. Exit 5 rather than 3 because work was done
+and part of it declined, which is what 5 already means for a declined file; 3 says nothing ran
+because the argument is wrong, and it stays the answer when no language can run at all, matching a
+rule file refused at load. Where Python has no matched site, nothing was declined and the exit is
+the verb's own. A *pattern* Python cannot match -- not Python syntax, a statement, a placeholder the
+matcher does not take -- establishes no site, so it stays under `not_searched` as on `find` (D133),
+named by its own message rather than "rule is not a rule" or "not valid Python". Making it exit 5
+was tried and measured against the docs' own examples: `rwr 'return nil'` in a repository with one
+`.py` file exited 5, since `return nil` is a Python statement, and with no `--lang` on
+`check`/`rewrite` nobody could opt out of the false alarm.
+
 **A rule set says which languages it had no rule for.** A rule file holds one language (D135), so
 a Ruby pack over a tree with Python files leaves those files unsearched. They are counted under
 `not_searched` with the reason, the same entry an inline pattern gets. A language with no files in

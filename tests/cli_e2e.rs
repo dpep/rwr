@@ -6348,3 +6348,84 @@ fn a_designator_over_python_only_searches_nothing_under_every_verb() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(!stderr(&out).contains("not searched"), "{}", stderr(&out));
 }
+
+/// In a mixed tree, an inline run whose Python template rwr refuses -- valid
+/// Python it will not write, like a deletion -- leaves every Python site it
+/// matches unchanged. Each such file is refused, as a declined file is, and
+/// the run exits 5 with the Ruby half done. With no Python site, nothing was
+/// declined. A pattern Python cannot match at all is counted under
+/// `not_searched`, as `find` counts it (D133), and leaves the exit alone.
+#[test]
+fn a_refused_python_half_reaches_the_exit_code() {
+    let dir = files(&[
+        ("a.rb", "sleep(1)\nx = 1\n"),
+        ("b.py", "sleep(1)\nx = 1\n"),
+        ("c.py", "x = 2\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+
+    let out = rwr(&["check", "sleep($X)", "-d", path, "-j"]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["changed"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["refused"].as_array().unwrap().len(), 1, "{doc}");
+    assert!(
+        doc["refused"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("b.py")
+    );
+    assert_eq!(doc["refused"][0]["line"], 1, "{doc}");
+    let reason = doc["refused"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("delet") && !reason.contains("not a rule"),
+        "{reason}"
+    );
+
+    let out = rwr(&["rewrite", "sleep($X)", "-d", path]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(stderr(&out).contains("refused"), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.rb"), "x = 1\n");
+    assert_eq!(read(&dir, "b.py"), "sleep(1)\nx = 1\n");
+
+    // No Python site left behind: nothing was declined.
+    std::fs::write(dir.path().join("a.rb"), "sleep(1)\nx = 1\n").expect("write");
+    let out = rwr(&[
+        "check",
+        "sleep($X)",
+        "-d",
+        &arg(&dir, "a.rb"),
+        &arg(&dir, "c.py"),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+
+    // A statement is a pattern Python cannot match: counted, with a reason
+    // that names the construct, and the verb's own exit.
+    let out = rwr(&["check", "x = $V", "-r", "x = [$V]", path, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["not_searched"][0]["lang"], "python", "{doc}");
+    let reason = doc["not_searched"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("single expression") && !reason.contains("not a rule"),
+        "{reason}"
+    );
+}
+
+/// Refused with nothing else to run, the run is a pattern error that names
+/// the construct, not "rule is not a rule".
+#[test]
+fn an_inline_python_refusal_names_the_construct() {
+    let dir = files(&[("b.py", "raise E from None\n")]);
+    let out = rwr(&[
+        "rewrite",
+        "raise $E from None",
+        "-r",
+        "x",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("single expression"), "{err}");
+    assert!(!err.contains("not a rule"), "{err}");
+}

@@ -13,7 +13,7 @@ mod pattern;
 mod rewrite;
 
 pub(crate) use apply::Engine;
-pub(crate) use pattern::Pattern;
+pub(crate) use pattern::{Pattern, PatternError};
 
 use std::ops::Range;
 

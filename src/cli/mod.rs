@@ -1297,6 +1297,35 @@ const PYTHON_NOT_COMPUTED: [NotComputed; 1] = [NotComputed {
     what: "residue",
 }];
 
+/// Why a pattern does not run in Python. Syntax that is not Python names the
+/// language; a construct the matcher does not take names itself.
+fn python_pattern(pattern: &str, what: &str) -> Result<python::Pattern, String> {
+    python::Pattern::prepare(pattern).map_err(|e| match e {
+        python::PatternError::Syntax(why) => format!("the {what} is not valid Python: {why}"),
+        other => other.to_string(),
+    })
+}
+
+/// Why an inline pattern and template do not run in Python, given the error
+/// the Python engine gave for them, and whether it is the template rwr
+/// declines for a pattern it can match. Only then are there Python sites rwr
+/// found and will not change; otherwise Python files were never matched.
+fn python_inline_problem(pattern: &str, template: &str, engine: &str) -> (String, bool) {
+    if let Err(why) = python_pattern(pattern, "pattern") {
+        return (why, false);
+    }
+    if !template.trim().is_empty()
+        && let Err(python::PatternError::Syntax(why)) = python::Pattern::prepare(template)
+    {
+        return (format!("the template is not valid Python: {why}"), false);
+    }
+    // The engine calls an inline rule, which has no id, "rule".
+    let why = engine
+        .strip_prefix("rule is not a rule: ")
+        .unwrap_or(engine);
+    (why.to_string(), true)
+}
+
 fn report_not_searched(not_searched: &[NotSearched]) {
     for n in not_searched {
         let lang = if n.lang == "python" { "Python" } else { "Ruby" };
@@ -1379,7 +1408,7 @@ fn cmd_find(
         Ok(prepared)
     });
     let python_pattern: Option<Result<python::Pattern, String>> =
-        wanted(Lang::Python).then(|| python::Pattern::prepare(pattern).map_err(|e| e.to_string()));
+        wanted(Lang::Python).then(|| python_pattern(pattern, "pattern"));
 
     let (scoped, named) = match targets(paths, common) {
         Ok(t) => t,
@@ -1472,7 +1501,7 @@ fn cmd_find(
                     Lang::Ruby => walked.ruby.len() + walked.templates.len(),
                     Lang::Python => walked.python.len(),
                 },
-                reason: format!("the pattern is not valid {}: {e}", lang.title()),
+                reason: e.clone(),
             })
         })
         .collect();
@@ -2305,18 +2334,36 @@ fn cmd_apply(
     let has_ruby = !walked_ruby.is_empty() || !walked_templates.is_empty();
     let has_python = python_in_scope && !walked_python.is_empty();
     let present_ruby = has_ruby || !has_python;
-    let ruby_error = ruby_engine.as_ref().and_then(|e| e.as_ref().err());
-    let python_error = python_engine.as_ref().and_then(|e| e.as_ref().err());
+    let ruby_error = ruby_engine.as_ref().and_then(|e| e.as_ref().err()).cloned();
+    // For an inline run, whether Python's failure is a template rwr declines
+    // for a pattern it can match; a rule file's errors stopped the run above.
+    let (python_error, python_declines) =
+        match python_engine.as_ref().and_then(|e| e.as_ref().err()) {
+            Some(e) if inline => {
+                let (why, declines) =
+                    python_inline_problem(rule_arg, replace.unwrap_or_default(), e);
+                (Some(why), declines)
+            }
+            Some(e) => (Some(e.clone()), false),
+            None => (None, false),
+        };
     let run_ruby = ruby_engine.as_ref().is_some_and(Result::is_ok) && present_ruby;
     let run_python = python_engine.as_ref().is_some_and(Result::is_ok) && has_python;
     let mut not_searched: Vec<NotSearched> = Vec::new();
+    // Python sites the pattern matches and the template cannot be written to:
+    // each file holding one is refused, as a declined file is.
+    let mut declined_python: Vec<Refused> = Vec::new();
+    // What that search could not read, reported with the rest.
+    let mut declined_unread: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     if inline {
         let failed = [
             (Lang::Ruby, present_ruby, ruby_error),
             (Lang::Python, has_python, python_error),
         ];
+        // Runnable nowhere it applies: the argument is what needs fixing, as
+        // for a rule file refused at load.
         if !run_ruby && !run_python {
-            for (_, present, error) in failed {
+            for (_, present, error) in &failed {
                 if let (true, Some(e)) = (present, error) {
                     eprintln!("rwr: {e}");
                 }
@@ -2324,16 +2371,47 @@ fn cmd_apply(
             return Exit::PatternError.into();
         }
         for (lang, present, error) in failed {
-            if let (true, Some(e)) = (present, error) {
-                not_searched.push(NotSearched {
-                    lang: lang.as_str(),
-                    files: match lang {
-                        Lang::Ruby => walked_ruby.len() + walked_templates.len(),
-                        Lang::Python => walked_python.len(),
-                    },
-                    reason: format!("the pattern or template is not valid {}: {e}", lang.title()),
-                });
+            let (true, Some(e)) = (present, error) else {
+                continue;
+            };
+            if lang == Lang::Python && python_declines {
+                // Declining the template is only a refusal where there was a
+                // site to decline, so the pattern is searched for them.
+                let pattern = match python::Pattern::prepare(rule_arg) {
+                    Ok(p) => p,
+                    Err(why) => {
+                        eprintln!("rwr: {why}");
+                        return Exit::Error.into();
+                    }
+                };
+                let scan = match scan_python(&pattern, &walked_python, changed.as_ref()) {
+                    Ok(scan) => scan,
+                    Err(why) => {
+                        eprintln!("rwr: {why}");
+                        return Exit::Error.into();
+                    }
+                };
+                declined_unread = (scan.unparsed, scan.unreadable);
+                let mut seen = std::collections::HashSet::new();
+                for site in scan.found {
+                    if seen.insert(site.file.clone()) {
+                        declined_python.push(Refused {
+                            line: Some(site.line),
+                            reason: format!("line {}:{}: {e}", site.line, site.col),
+                            file: site.file,
+                        });
+                    }
+                }
+                continue;
             }
+            not_searched.push(NotSearched {
+                lang: lang.as_str(),
+                files: match lang {
+                    Lang::Ruby => walked_ruby.len() + walked_templates.len(),
+                    Lang::Python => walked_python.len(),
+                },
+                reason: e,
+            });
         }
     }
     // A method designator names a Ruby method: say how many Python files its
@@ -2503,6 +2581,10 @@ fn cmd_apply(
     // Refused whole, the run still reports: nothing is written, and every file
     // that caused it is in `refused`, so `-j` names them as stderr does.
     let mut refusals: Vec<Refused> = Vec::new();
+    for r in &declined_python {
+        eprintln!("rwr: refused {}: {}", r.file, r.reason);
+    }
+    refusals.extend(declined_python);
     let mut blocked = false;
     if engine.renames_a_definition() {
         // The same decision for the other road to a half-applied rename: a
@@ -2895,7 +2977,8 @@ fn cmd_apply(
     // Nothing is left uncomputed for Python here: its rules move no name, so
     // residue does not apply (D7), and its directives are read (D134).
     let not_computed: &[NotComputed] = &[];
-    let languages: Vec<&'static str> = [(Lang::Ruby, run_ruby), (Lang::Python, run_python)]
+    let searched_python = run_python || (inline && python_declines && has_python);
+    let languages: Vec<&'static str> = [(Lang::Ruby, run_ruby), (Lang::Python, searched_python)]
         .iter()
         .filter(|(_, ran)| *ran)
         .map(|(l, _)| l.as_str())
@@ -2906,8 +2989,10 @@ fn cmd_apply(
     let mut unparsed = unparsed.into_inner().unwrap_or_default();
     unparsed.sort();
     let mut python_unparsed = python_unparsed.into_inner().unwrap_or_default();
+    python_unparsed.extend(declined_unread.0);
     python_unparsed.sort();
     let mut unreadable = unreadable.into_inner().unwrap_or_default();
+    unreadable.extend(declined_unread.1);
     unreadable.sort();
     // One list in the document, as `find` gives it: each path names its language.
     let every_unparsed: Vec<String> = {

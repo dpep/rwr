@@ -28,13 +28,6 @@ impl Lang {
             Lang::Python => "python",
         }
     }
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Lang::Ruby => "Ruby",
-            Lang::Python => "Python",
-        }
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]

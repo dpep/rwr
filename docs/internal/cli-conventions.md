@@ -51,7 +51,9 @@ is the reason to prefer them in any script.
 - **Every refusal is in the document** (schema 9): `refused` lists `{file, line?, reason}` for each
   file rwr declined, on every verb, in both languages. `line` is present when the reason opens with
   the place it names. A rename refused whole still emits its document, with `changed` empty and the
-  files that caused it in `refused`.
+  files that caused it in `refused`. An inline run whose Python template rwr declines (a deletion,
+  say) while its pattern matches lists each Python file holding a matched site there too, since
+  those sites stay unchanged; a pattern Python cannot match at all is `not_searched`, as on `find`.
 
 Error messages name the fix, per rq:
 
