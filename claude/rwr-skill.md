@@ -86,7 +86,7 @@ means:
 | `residue` | read, but could not be tied to the method | triage each by its `context` |
 | `unparsed` | a Ruby file with a syntax error | fix the file and rerun; the run never saw it |
 | `unreadable` | a file rwr could not open | fix permissions and rerun; the run never saw it |
-| `templates_skipped`, `template_residue` | a template rwr cannot parse (Haml), text-searched | check by hand — grep-grade evidence |
+| `templates_skipped`, `template_residue` | a template rwr cannot parse (Haml, Slim, ERB that does not stitch): no rule searched it; a rename text-searches it | check by hand — grep-grade evidence |
 | `stale_suppressions` | rwr ran that rule and it fired nowhere | delete the comment |
 | `unknown_suppressions` | rwr never ran that rule — the id is wrong | the finding is probably still live; fix the id, which `did_you_mean` often names |
 | `template_directives` | a `rwr:ignore` in a template, which rwr does not honour | the site was not suppressed; move the exception onto the Ruby |
@@ -526,7 +526,8 @@ prints why for each; `--unsafe` runs them anyway. Read the reasons before
 passing it.
 
 **`N occurrence(s) ... found by text search rather than parsed`.** ERB is parsed
-like Ruby, so a rename reaches inside a view. Haml is not: those files are
+like Ruby, so a rename reaches inside a view and every rule's findings include
+its templates. Haml is not: those files are
 text-searched and reported as their own, weaker class. Treat anything in that
 block as a lead to check by hand, not a fact.
 

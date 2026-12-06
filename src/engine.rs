@@ -237,6 +237,13 @@ pub(crate) struct Context {
     sigs: crate::sigs::Signatures,
 }
 
+impl Context {
+    /// A finding's `via`: `"signature"` when a signature resolved its receiver.
+    pub(crate) fn via(&self, hit: &matcher::Match<'_>) -> Option<&'static str> {
+        matcher::rests_on_signature(hit, &self.hierarchy, &self.sigs).then_some("signature")
+    }
+}
+
 /// Restricting a scan to the lines a change touched.
 #[derive(Clone, Copy)]
 pub(crate) struct Only<'a> {
@@ -898,12 +905,7 @@ impl Engine {
                                                 end,
                                                 Some(&comments),
                                             ),
-                                            via: matcher::rests_on_signature(
-                                                hit,
-                                                &ctx.hierarchy,
-                                                &ctx.sigs,
-                                            )
-                                            .then_some("signature"),
+                                            via: ctx.via(hit),
                                             lang: "ruby",
                                         });
                                     }

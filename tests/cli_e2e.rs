@@ -7301,3 +7301,176 @@ fn a_nested_splat_site_is_deferred_not_refused() {
         assert_eq!(read(&dir, name), want, "{name}");
     }
 }
+
+// ---------------------------------------------- templates, first-class
+
+/// The template every test in this block reads: a finding site on line 3,
+/// below HTML, so a stitched-program coordinate cannot pass for a template one.
+const PAGE: &str = "<h1>Widgets</h1>\n<p>\n  <%= foo(1) %>\n</p>\n";
+
+/// A finding rule reports in a template as in a `.rb` file, at the template's
+/// own line, column and bytes.
+#[test]
+fn a_finding_rule_reports_in_a_template() {
+    let dir = files(&[
+        ("a.rb", "foo(1)\n"),
+        ("page.html.erb", PAGE),
+        ("r.yml", "id: no-foo\nmatch: foo($A)\ndescription: no foo\n"),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "r.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 2, "{doc}");
+    let page = findings
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().ends_with("page.html.erb"))
+        .expect("the template's finding");
+    let at = PAGE.find("foo").unwrap();
+    assert_eq!(page["line"], 3, "{doc}");
+    assert_eq!(page["col"], 7, "{doc}");
+    assert_eq!(page["byte_start"], at, "{doc}");
+    assert_eq!(page["byte_end"], at + "foo(1)".len(), "{doc}");
+    assert_eq!(page["text"], "foo(1)", "{doc}");
+    assert_eq!(page["rule"], "no-foo", "{doc}");
+    assert_eq!(doc["templates_skipped"], 0, "{doc}");
+}
+
+/// A `review:` rule's template finding carries its reason and gates nothing.
+#[test]
+fn a_review_finding_in_a_template_is_a_question() {
+    let dir = files(&[
+        ("page.html.erb", PAGE),
+        (
+            "r.yml",
+            "id: maybe-foo\nmatch: foo($A)\ndescription: foo\nreview: real when foo is slow\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "r.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(
+        doc["findings"][0]["review"], "real when foo is slow",
+        "{doc}"
+    );
+}
+
+/// A directive in a template is reported, never honoured, so it does not
+/// accept the finding beside it.
+#[test]
+fn a_directive_in_a_template_does_not_accept_its_finding() {
+    let dir = files(&[
+        ("page.html.erb", "<%# rwr:ignore no-foo %>\n<%= foo(1) %>\n"),
+        ("r.yml", "id: no-foo\nmatch: foo($A)\ndescription: no foo\n"),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "r.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"][0]["line"], 2, "{doc}");
+    assert_eq!(doc["suppressed"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["template_directives"][0]["line"], 1, "{doc}");
+}
+
+/// `--diff` scopes a template's findings by line, as it scopes its rewrites.
+#[test]
+fn a_diff_scopes_template_findings_by_line() {
+    let dir = committed(&[
+        ("untouched.html.erb", "<p><%= foo(1) %></p>\n"),
+        ("touched.html.erb", "<p><%= foo(1) %></p>\n<p>hi</p>\n"),
+        ("r.yml", "id: no-foo\nmatch: foo($A)\ndescription: no foo\n"),
+    ]);
+    std::fs::write(
+        dir.path().join("touched.html.erb"),
+        "<p><%= foo(1) %></p>\n<p>hi</p>\n<p><%= foo(2) %></p>\n",
+    )
+    .expect("write");
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "r.yml"),
+        "--diff",
+        "-j",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 1, "only the added site: {doc}");
+    assert!(
+        findings[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("touched.html.erb")
+    );
+    assert_eq!(findings[0]["line"], 3, "{doc}");
+}
+
+/// A designator's template site is a match, not residue: `find` and `check`
+/// share the pipeline, and a site found is accounted for.
+#[test]
+fn a_designators_template_site_is_a_match() {
+    let dir = files(&[
+        (
+            "account.rb",
+            "class Account\n  def display_name\n    @n\n  end\nend\n",
+        ),
+        (
+            "show.html.erb",
+            "<p>\n<%= Account.new.display_name %>\n</p>\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "find",
+        "Account#display_name",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let in_view = doc["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .find(|m| m["file"].as_str().unwrap().ends_with("show.html.erb"))
+        .unwrap_or_else(|| panic!("the view's call is a match: {doc}"));
+    assert_eq!(in_view["line"], 2, "{doc}");
+    assert_eq!(doc["residue"], serde_json::json!([]), "{doc}");
+}
+
+/// A template that holds no Ruby was read whole; one with an unclosed tag was
+/// not, and a finding rule says so as a rename does.
+#[test]
+fn a_finding_rule_names_the_templates_it_could_not_parse() {
+    let dir = files(&[
+        ("static.html.erb", "<p>just html</p>\n"),
+        ("unclosed.html.erb", "<%= foo(1) %>\n<%= foo(2)\n"),
+        ("r.yml", "id: no-foo\nmatch: foo($A)\ndescription: no foo\n"),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "r.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    let doc = json(&out);
+    assert_eq!(doc["templates_skipped"], 1, "{doc}");
+    assert_eq!(doc["findings"], serde_json::json!([]), "{doc}");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let out = rwr(&["check", &arg(&dir, "r.yml"), dir.path().to_str().unwrap()]);
+    assert!(stderr(&out).contains("not searched"), "{}", stderr(&out));
+}

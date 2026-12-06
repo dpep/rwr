@@ -12,7 +12,8 @@
 //! discourse and mastodon).
 //!
 //! A template that does not parse is reported and left alone, exactly as an
-//! unparseable `.rb` file is.
+//! unparseable `.rb` file is. So is one with a tag left open, whose Ruby would
+//! otherwise be read only up to the tag.
 
 /// One tag body, and where it came from.
 #[derive(Debug, Clone, Copy)]
@@ -54,12 +55,27 @@ impl Translated {
             first.template + (end - first.ruby),
         ))
     }
+
+    /// Where a Ruby byte range is reported in the template: each end mapped on
+    /// its own, so a span crossing tags covers the text between them. For
+    /// reporting and scoping only; a splice goes through [`Self::to_template`].
+    pub(crate) fn place(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        Some((template_offset(self, start)?, template_offset(self, end)?))
+    }
+}
+
+/// Whether a template is ERB, the one dialect whose Ruby rwr reads. Haml and
+/// Slim are line-oriented and stay with the text search.
+pub(crate) fn is_erb(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e, "erb" | "rhtml" | "erubi"))
 }
 
 /// Pull the Ruby out of an ERB template.
 ///
-/// Returns `None` when the template holds no Ruby at all, so a page of static
-/// HTML costs nothing beyond the scan.
+/// A page of static HTML is empty Ruby, read whole. `None` when a tag is left
+/// open: the Ruby after it cannot be read, so the template is not read at all.
 pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
     let mut ruby: Vec<u8> = Vec::new();
     let mut fragments = Vec::new();
@@ -72,9 +88,7 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
             at = after + 1;
             continue;
         }
-        let Some(close) = find(template, after, b"%>") else {
-            break;
-        };
+        let close = find(template, after, b"%>")?;
         // A comment tag holds prose, not Ruby.
         let comment = template.get(after) == Some(&b'#');
         // `<%=`, `<%==` and `<%-` all introduce Ruby; the sigil is not part of it.
@@ -105,7 +119,7 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
         at = close + 2;
     }
 
-    (!fragments.is_empty()).then_some(Translated { ruby, fragments })
+    Some(Translated { ruby, fragments })
 }
 
 /// Apply Ruby-coordinate edits to the template they came from.
@@ -262,7 +276,33 @@ mod tests {
         assert_eq!(translate(b"<%- a -%>").expect("ruby").ruby, b"a\n");
         assert_eq!(translate(b"<%== a %>").expect("ruby").ruby, b"a\n");
         // A comment holds prose, and `<%%` is an escaped literal.
-        assert!(translate(b"<%# just a note %>").is_none());
-        assert!(translate(b"<h1>plain</h1>").is_none());
+        assert!(
+            translate(b"<%# just a note %>")
+                .expect("read")
+                .ruby
+                .is_empty()
+        );
+        assert!(
+            translate(b"<h1>plain <%%= x %></h1>")
+                .expect("read")
+                .ruby
+                .is_empty()
+        );
+    }
+
+    /// A tag left open hides the Ruby after it, so nothing is read rather
+    /// than the part before it.
+    #[test]
+    fn an_unclosed_tag_is_not_read() {
+        assert!(translate(b"<%= a %>\n<%= b\n").is_none());
+    }
+
+    /// A span crossing tags is placed over the text between them, end to end.
+    #[test]
+    fn a_span_across_tags_is_placed_end_to_end() {
+        let template = b"<% if a %><p>x</p><% end %>";
+        let t = translate(template).expect("ruby");
+        let (start, end) = t.place(0, t.ruby.len() - 1).expect("places");
+        assert_eq!(&template[start..end], b"if a %><p>x</p><% end");
     }
 }

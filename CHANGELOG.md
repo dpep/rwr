@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
+`review:` rule and a method designator under `find`, now finds its sites in templates, at the
+template's own line and bytes, scoped by `--diff` like any other site. Before, it skipped every
+template, and the template counted as read, so a `check` gate passed over views it never searched:
+expect new findings in views on your next run. `# rwr:ignore` still has no effect in a template;
+put the exception on the Ruby the view calls. `templates_skipped` now counts a template no rule
+could read (Haml, Slim, ERB whose tags do not stitch into Ruby) under every rule, not only a
+rename.
+
 **A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
 comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
 `resp = old_fetch(url).json` into `resp = http.get(url)  # TODO: check.json` and exited 0, and

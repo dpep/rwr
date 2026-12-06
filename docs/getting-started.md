@@ -276,7 +276,7 @@ it never read at all, on every report from every verb:
 |---|---|
 | `unparsed` | a Ruby file with a syntax error — nothing in it was searched |
 | `unreadable` | a file rwr could not open, usually permissions — likewise |
-| `templates_skipped` / `template_residue` | a template rwr cannot parse (Haml), text-searched instead; grep-grade evidence |
+| `templates_skipped` / `template_residue` | a template rwr cannot parse (Haml, Slim, ERB whose tags do not stitch into Ruby): no rule searched it, and a rename text-searches it instead; grep-grade evidence |
 | `unknown_suppressions` | a `# rwr:ignore` naming a rule this run does not have, so it suppressed nothing — see [suppressing findings](suppressing.md) |
 
 `unparsed` and `unreadable` are the same blind spot with opposite fixes — one is

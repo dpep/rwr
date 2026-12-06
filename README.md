@@ -185,9 +185,13 @@ metavariable that was never captured, a version string that isn't one.
 ERB is parsed, matched and rewritten. Tag bodies are stitched into a single Ruby
 program — 95% of real templates parse that way — so a rename reaches inside a
 view and leaves every byte of HTML where it was. An edit spanning two tags is
-refused, since the bytes between them are not Ruby.
+refused, since the bytes between them are not Ruby. Every rule runs on a parsed
+template as on a `.rb` file: a rule that only reports finds its sites there, at
+the template's own line and bytes.
 
-Haml is not parsed. Templates rwr cannot parse are text-searched at
+Haml and Slim are not parsed, nor is ERB whose tags do not stitch into Ruby.
+Every report counts those templates in `templates_skipped`, since no rule
+searched them, and a rename text-searches them at
 whole-identifier boundaries and reported as their own class: grep-grade
 evidence, labelled as weaker than anything parsed, because a call site missing
 from the account is the dangerous direction.

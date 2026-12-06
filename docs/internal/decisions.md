@@ -4581,3 +4581,34 @@ files are refused now; the rest were already refused, without a line, by templat
 *Reverses if:* real rules routinely write a splat capture in a slot this refuses where the meaning
 provably holds (an assignment that was itself `x = *xs`, say). Then the slot of origin joins the
 rule -- "where it came from, or a call argument" -- never a per-case exception.
+
+## DNEXT - A template is searched, reported and verified as a `.rb` file is
+
+**Decided.** Amends D65, whose template pass ran only the rules that rewrite. A rule that only
+reports skipped every template it parsed, and the template was counted as read, so `check` over
+`<%= foo(1) %>` with a `match: foo($A)` rule reported the `.rb` sites, nothing in the view, and
+exited as if the view were clean. A designator's `find` is the same pipeline, so a view's call to
+the method was residue rather than a match.
+
+**Findings.** A finding in a parsed template is the `.rb` row: line, column and bytes in the
+template, text from the stitched Ruby without its comments, `review` from the rule. Its span maps
+end to end (`Translated::place`), so a block opened in one tag and closed in another covers the HTML
+between. `--diff` scopes it on those lines, as D105 scopes a template rewrite. A site a finding
+showed you is not also residue, under the same condition as `.rb`: nothing in the template was
+rewritten, so the offsets still agree.
+
+**Directives stay reported, never honoured.** D72's reasoning is unchanged by findings: stitching
+discards the line structure node scoping depends on. So a template finding cannot be accepted where
+it stands; the exception goes on the Ruby the view calls, as `docs/suppressing.md` already says. A
+`check` gate meeting a finding it must accept in a view has that one road, which costs a refactor.
+
+**What was not read is counted for every rule.** `templates_skipped` counted only under a rename,
+because only a rename text-searched them. A template no rule could read is a blind spot for every
+rule, so the count is unconditional; the text search still runs only where there are names to look
+for, and the text report says which. ERB is told apart by extension: Haml, Slim and Liquid are not
+fed to the ERB reader. A template with no tags is read whole, and one with a tag left open is not
+read at all, rather than up to the open tag.
+
+*Reverses if:* a real codebase needs to accept findings in views often enough that moving the
+exception onto Ruby is the wrong cost. Then directives in templates need a scoping rule that can be
+stated in template lines, not a reuse of D72's.

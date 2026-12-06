@@ -750,8 +750,17 @@ fn report_rejections(rejections: &[Rejection]) {
 /// rename under-report, the dangerous direction -- and saying something weaker
 /// than usual and marking it weaker. The second is better, as long as the mark
 /// is honest.
-fn report_text_residue(found: &[Residue], templates: usize) {
+fn report_text_residue(found: &[Residue], templates: usize, searched: bool) {
     if templates == 0 {
+        return;
+    }
+    // Text search looks for the names a rule moves; a rule that moves none
+    // has nothing to look for, so those templates went unsearched.
+    if !searched {
+        eprintln!(
+            "\n{templates} template file(s) could not be parsed and were not searched \
+             (not ERB, or ERB whose tags do not stitch into Ruby)."
+        );
         return;
     }
     if found.is_empty() {
@@ -1573,7 +1582,11 @@ fn cmd_find(
             report_unread(&ruby.unparsed, &unreadable);
             report_unparsed(&python.unparsed, "Python");
             report_residue(&ruby.residues);
-            report_text_residue(&ruby.template_residue, ruby.templates_skipped);
+            report_text_residue(
+                &ruby.template_residue,
+                ruby.templates_skipped,
+                ruby.text_searched,
+            );
             report_not_searched(&not_searched);
             if python_searched {
                 eprintln!(
@@ -1648,6 +1661,8 @@ struct RubyScan {
     unreadable: Vec<String>,
     template_residue: Vec<Residue>,
     templates_skipped: usize,
+    /// Whether the skipped templates were searched by text.
+    text_searched: bool,
 }
 
 fn scan_ruby(
@@ -1837,6 +1852,7 @@ fn scan_ruby(
         unreadable,
         template_residue,
         templates_skipped,
+        text_searched: true,
     }
 }
 
@@ -2074,6 +2090,7 @@ struct TemplateOutcome {
     refusal: Option<crate::engine::Refusal>,
     rewritten: Option<Vec<u8>>,
     residue: Vec<Residue>,
+    flagged: Vec<Finding>,
     widened: Vec<crate::engine::Widened>,
 }
 
@@ -2796,10 +2813,17 @@ fn cmd_apply(
     let template_outcomes: Vec<TemplateOutcome> = templates
         .par_iter()
         .filter_map(|path| {
+            if !crate::erb::is_erb(path) {
+                return None;
+            }
             let source = source::open(path);
             let mut current = source.bytes().to_vec();
             let mut sites = 0usize;
-            let mut residue = Vec::new();
+            // Each beside the stitched offset it was found at, so a site a
+            // finding reported can be told from what the rules missed.
+            let mut residue: Vec<(usize, Residue)> = Vec::new();
+            let mut flagged: Vec<Finding> = Vec::new();
+            let mut reported: Vec<(usize, usize)> = Vec::new();
             let mut parsed_ok = false;
             let mut refusal: Option<crate::engine::Refusal> = None;
             let mut widened: Vec<crate::engine::Widened> = Vec::new();
@@ -2808,8 +2832,8 @@ fn cmd_apply(
             // Naive by design: re-translate per rule. There are a few hundred
             // templates and they are small, so the simple version costs nothing
             // worth the complexity of threading a live map through the loop.
-            for (index, (rule, prepared)) in engine.prepared().enumerate() {
-                // No tags at all: a page of static HTML, nothing to do.
+            'rules: for (index, (rule, prepared)) in engine.prepared().enumerate() {
+                // A tag left open: leave it to the text search.
                 let translated = crate::erb::translate(&current)?;
                 let ruby = ruby_prism::parse(&translated.ruby);
                 if ruby.errors().count() > 0 {
@@ -2841,16 +2865,15 @@ fn cmd_apply(
                             &translated.ruby,
                             &constants,
                         )
-                        .and_then(|(s, e)| {
-                            let s = crate::erb::template_offset(&translated, s)?;
-                            let e = crate::erb::template_offset(&translated, e)?;
-                            Some((
+                        .and_then(|(s, e)| translated.place(s, e))
+                        .map(|(s, e)| {
+                            (
                                 source::line_col(&current, s).0,
                                 source::line_col(&current, e).0,
-                            ))
+                            )
                         });
-                        // A span that does not map spans two tags, and the
-                        // splice below refuses it: kept, so it is heard.
+                        // A span that does not map ends past every tag: kept,
+                        // so whatever the run does with it is heard.
                         let Some((first, last)) = lines else {
                             return true;
                         };
@@ -2881,19 +2904,53 @@ fn cmd_apply(
                                 continue;
                             };
                             let (line, col) = source::line_col(&current, at);
-                            residue.push(Residue {
-                                file: path.display().to_string(),
-                                line,
-                                col,
-                                context: o.context,
-                                rule: rule.id.clone(),
-                                text: source::line_at(&current, at),
-                            });
+                            residue.push((
+                                o.byte_start,
+                                Residue {
+                                    file: path.display().to_string(),
+                                    line,
+                                    col,
+                                    context: o.context,
+                                    rule: rule.id.clone(),
+                                    text: source::line_at(&current, at),
+                                },
+                            ));
                         }
                     }
                 }
 
+                // A finding rule reports where a `.rb` finding would, in the
+                // template's own coordinates, and leaves the template alone.
                 let Some(template) = rule.rewrite.as_deref() else {
+                    let comments = source::comment_ranges(&ruby);
+                    for hit in &hits {
+                        let (start, end) = rewrite::effective_range(&hit.node);
+                        let Some((byte_start, byte_end)) = translated.place(start, end) else {
+                            refusal = Some(crate::engine::Refusal::whole(
+                                "a finding's place in the template could not be found".to_string(),
+                            ));
+                            break 'rules;
+                        };
+                        let (line, col) = source::line_col(&current, byte_start);
+                        reported.push((start, end));
+                        flagged.push(Finding {
+                            file: path.display().to_string(),
+                            line,
+                            col,
+                            byte_start,
+                            byte_end,
+                            rule: rule.id.clone().unwrap_or_default(),
+                            note: rule.description.clone().unwrap_or_default(),
+                            text: source::span_text_without(
+                                &translated.ruby,
+                                start,
+                                end,
+                                Some(&comments),
+                            ),
+                            via: context.via(hit),
+                            lang: "ruby",
+                        });
+                    }
                     continue;
                 };
                 if hits.is_empty() {
@@ -2933,8 +2990,14 @@ fn cmd_apply(
 
             // A rename expands to several rules and each anchors on the same
             // name, so one occurrence is found once per rule.
-            residue.sort_by_key(|r| (r.line, r.col));
-            residue.dedup_by_key(|r| (r.line, r.col));
+            residue.sort_by_key(|(_, r)| (r.line, r.col));
+            residue.dedup_by_key(|(_, r)| (r.line, r.col));
+            // A site a finding showed you is accounted for, as in `.rb`; only
+            // while nothing was rewritten do the offsets still agree.
+            if sites == 0 {
+                residue.retain(|(at, _)| !reported.iter().any(|(s, e)| at >= s && at < e));
+            }
+            let residue: Vec<Residue> = residue.into_iter().map(|(_, r)| r).collect();
 
             // Produced whenever the template *parsed*, findings or not: this is
             // also the record of which templates need no text fallback, and a
@@ -2948,6 +3011,8 @@ fn cmd_apply(
                 // rule set that could not finish is worse than none.
                 rewritten: (sites > 0 && refusal_free).then(|| current.clone()),
                 residue,
+                // A refused template reports its refusal, as a `.rb` file does.
+                flagged: if refusal_free { flagged } else { Vec::new() },
                 // A refused template writes nothing, so nothing widened.
                 widened: if refusal_free { widened } else { Vec::new() },
             })
@@ -2979,11 +3044,10 @@ fn cmd_apply(
             .collect();
         left_over_text = text_residue(&templates, &anchors, &parsed_templates);
     }
-    let templates_skipped = if engine.claims_completeness() {
-        templates.len() - parsed_templates.len()
-    } else {
-        0
-    };
+    // Every rule runs over a template it can read, so one it cannot is a blind
+    // spot for every rule, residue or not.
+    let templates_skipped = templates.len() - parsed_templates.len();
+    let text_searched = engine.claims_completeness();
 
     for outcome in &template_outcomes {
         // Same treatment as a `.rb` refusal: named on stderr, and it sets the
@@ -3175,6 +3239,11 @@ fn cmd_apply(
 
     let mut findings: Vec<Finding> = every()
         .flat_map(|o| o.scanned.flagged.iter().cloned())
+        .chain(
+            template_outcomes
+                .iter()
+                .flat_map(|o| o.flagged.iter().cloned()),
+        )
         .collect();
     findings.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     // Rules sharing an id agree on `review:` (checked at load), so the id says.
@@ -3235,7 +3304,7 @@ fn cmd_apply(
             report_residue(&left_over);
             // Only the templates that fell back: one rwr parsed has real
             // evidence and does not belong in a paragraph about guesses.
-            report_text_residue(&left_over_text, templates_skipped);
+            report_text_residue(&left_over_text, templates_skipped, text_searched);
             report_not_searched(&not_searched);
         }
         _ if mode == Mode::Find => {
