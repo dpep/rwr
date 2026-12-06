@@ -4822,3 +4822,19 @@ and after.
 *Reverses if:* authors routinely want a directive to reach a whole block in a view -- the evidence
 would be stale reports on directives above `<% ... do %>` lines. Then the unit would be the tag
 pair, stated in template terms, not D72's stitched statement.
+
+## DNEXT - A pattern is a fragment of a block body, so `next`, `break` and `redo` are Ruby too
+
+**Decided.** Amends D145. `prepare::syntax_errors` also tolerates "Invalid next", "Invalid break"
+and "Invalid redo", so `next nil` -> `next`, the twin of `style/return-nil`, can be written.
+
+**Same evidence as D145.** Prism builds the node first and only then checks its context
+(`parse_block_exit`, skipped under `partial_script`); a block exit outside a block or loop is
+queued and reported by `flush_block_exits`, which adds a diagnostic and touches no tree. Pinned by
+`a_top_level_block_exit_is_reported_but_built_whole`. All three are one Prism error,
+`PM_ERR_INVALID_BLOCK_EXIT`. `retry` is a different one and stays refused.
+
+**The written file is not tolerated**, as for `yield`: `rewrite::check` reparses it, so a template
+that writes `next` outside any block or loop is refused, exit 5.
+
+*Reverses if:* as D145.

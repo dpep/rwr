@@ -7980,6 +7980,37 @@ fn a_pattern_can_match_a_yield() {
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
 }
 
+/// `next`, `break` and `redo` are fragments of a block body, as `yield` is of
+/// a method body. The written file is still verified, so one written outside
+/// any block or loop is refused.
+#[test]
+fn a_pattern_and_template_can_hold_a_block_exit() {
+    let src = "xs.each do |x|\n  next nil if x\n  break nil\nend\n";
+    for (pattern, template, want) in [
+        (
+            "next nil",
+            "next",
+            "xs.each do |x|\n  next if x\n  break nil\nend\n",
+        ),
+        (
+            "break nil",
+            "break",
+            "xs.each do |x|\n  next nil if x\n  break\nend\n",
+        ),
+    ] {
+        let dir = files(&[("t.rb", src)]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "t.rb")]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        assert_eq!(read(&dir, "t.rb"), want, "{pattern}");
+    }
+
+    let src = "def a\n  return nil\nend\n";
+    let dir = files(&[("t.rb", src)]);
+    let out = rwr(&["rewrite", "return nil", "-r", "next", &arg(&dir, "t.rb")]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "t.rb"), src);
+}
+
 /// A template may write a `yield`. The written file is still verified as Ruby,
 /// so a `yield` outside any method is refused there.
 #[test]

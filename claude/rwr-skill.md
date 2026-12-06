@@ -150,8 +150,8 @@ A method designator (`Account#foo`) already reaches both.
 reaches every call. A template may write it back only where it spreads: a call
 argument or an array/list element, and Ruby's `**opts`/`key: 1` only as a call's
 last argument. Anywhere else (`x = $A`, `$A + 1`, a hash value) the file is
-refused at exit 5, naming the capture in `refused`. `yield` is valid in a pattern
-and a template.
+refused at exit 5, naming the capture in `refused`. `yield`, `next`, `break` and
+`redo` are valid in a pattern and a template.
 
 ## Finding a *method*, not a shape
 

@@ -61,17 +61,26 @@ impl fmt::Display for PrepareError {
 
 /// The diagnostics that make a pattern or template not Ruby.
 ///
-/// Everything but Prism's "Invalid yield": a pattern is a fragment of a method
-/// body, where `yield` is valid. Prism reports it after building the node and
-/// leaves the tree as it is (`parse_yield`, which its `partial_script` option
-/// skips for the same reason), so nothing needs recovering.
+/// Everything but Prism's "Invalid yield/next/break/redo": a pattern is a
+/// fragment of a block body inside a method, where each is valid. Prism reports
+/// them after building the node and leaves the tree as it is (`parse_yield`,
+/// `parse_block_exit`, which its `partial_script` option skips for the same
+/// reason), so nothing needs recovering.
 pub(crate) fn syntax_errors<'a>(
     result: &'a ruby_prism::ParseResult<'_>,
 ) -> impl Iterator<Item = ruby_prism::Diagnostic<'a>> {
-    result.errors().filter(|d| d.message() != INVALID_YIELD)
+    result
+        .errors()
+        .filter(|d| !CONTEXT_ONLY.contains(&d.message()))
 }
 
 const INVALID_YIELD: &str = "Invalid yield";
+const CONTEXT_ONLY: [&str; 4] = [
+    INVALID_YIELD,
+    "Invalid next",
+    "Invalid break",
+    "Invalid redo",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -466,6 +475,40 @@ mod tests {
             &root,
             &wrapped.body().iter().next().expect("yield"),
         ));
+    }
+
+    /// `next`, `break` and `redo` alone are reported, and built as they are
+    /// inside a block.
+    #[test]
+    fn a_top_level_block_exit_is_reported_but_built_whole() {
+        for (exit, message) in [
+            ("next nil", "Invalid next"),
+            ("break nil", "Invalid break"),
+            ("redo", "Invalid redo"),
+        ] {
+            let alone = ruby_prism::parse(exit.as_bytes());
+            let messages: Vec<String> = alone.errors().map(|d| d.message().to_string()).collect();
+            assert_eq!(messages, [message]);
+            assert_eq!(syntax_errors(&alone).count(), 0);
+
+            let source = format!("xs.each do\n{exit}\nend\n");
+            let inside = ruby_prism::parse(source.as_bytes());
+            assert_eq!(inside.errors().count(), 0);
+            let call = inside
+                .node()
+                .as_program_node()
+                .expect("program")
+                .statements();
+            let call = call.body().iter().next().expect("call");
+            let block = call.as_call_node().expect("call").block().expect("block");
+            let body = block.as_block_node().expect("block").body().expect("body");
+            let body = body.as_statements_node().expect("statements");
+            let root = crate::pattern::matcher::pattern_root(&alone.node()).expect("one");
+            assert!(crate::pattern::compare::node_eq(
+                &root,
+                &body.body().iter().next().expect("exit"),
+            ));
+        }
     }
 
     fn parses(pattern: &str) -> Prepared {
