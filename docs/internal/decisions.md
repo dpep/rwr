@@ -4272,9 +4272,9 @@ is the failure this avoids. `where:` predicates run inside the matcher's backtra
 requires of Ruby. Templates must be one expression; deletion is refused, since removing an
 expression is a statement-level edit and none exist yet. A template comment no bracket of the
 template's own closes off is refused at load: spliced mid-line it comments out the rest of the
-line. Refusing is the one rule that holds at every site; dropping it, as Ruby does for some
-templates, silently discards text the author wrote, and keeping it is safe only where nothing
-follows on the line, which makes the outcome depend on the site.
+line. Refusing is the one rule that holds at every site; dropping it silently discards text the
+author wrote, and keeping it is safe only where nothing follows on the line, which makes the
+outcome depend on the site. Ruby applies the same rule (D140).
 
 **Every site re-renders whole.** The edit replaces the matched expression's own range with the
 template, each capture spliced in as its own source text, so a capture keeps its bytes and its
@@ -4490,3 +4490,44 @@ finding as it did before. The one it then misreads is the consumer that gates on
 *Reverses if:* review findings become a significant share of what users run and a consumer gating
 on `findings` is surprised often enough to matter. Then review findings move to their own array and
 the schema number moves with them.
+
+## D140 - Ruby rewrites: the whole file is verified, template comments, the file's coordinates
+
+**Decided.** Three changes that close the Ruby half of what D135 settled for Python.
+
+**The rewritten file must be the original with only the sites changed.** `rewrite::check` parses a
+rule's result once and asks three questions: does it parse, is each site what the template
+describes (`template_holds`), and is the tree outside the sites the original's. The last compares
+with `compare`'s equality, locations ignored, each matched span a hole. A deletion's site vanishes,
+and so does a statements, arguments or keyword-hash list it empties, because Prism drops those
+nodes rather than keeping them empty; an empty one is ignored on both sides. Before it, 0.7.0
+wrote `resp = http.get(url)  # TODO: check.json` and exited 0: the file parsed and the site
+matched its template, and nothing asked about the `.json` beside it. A template comment is the
+instance; the check is for the class, so an operator rebinding its neighbour or anything not yet
+thought of fails the same way. On mastodon and discourse, `rewrite all --unsafe` writes
+byte-identical trees with and without it and refuses no file; the result is parsed once where the
+two older checks parsed it twice.
+
+What the comparison does not see: Prism flags (`&.` versus `.`) are not atoms, so a change only
+there would pass. It cannot arise from bytes outside an edit, which are copied verbatim; only from
+how they reparse, which the variant and atom comparison covers.
+
+**A template that ends in a comment is refused at load; any other comment is written.** Spliced
+mid-line, a comment the template ends in swallows the rest of each site's line, and `=begin`/`=end`
+closing a template does the same. Python's rule says "outside the template's own brackets"; in
+Python that is the same set, since a newline outside brackets ends the expression. A Ruby
+expression continues past a newline (`new($X) # why` / `.then`), so the rule is stated as where the
+text ends. A comment with template after it is written, so a template carrying one is rendered
+whole: the structural diff edits nodes, a comment is in none, and diffing dropped it whenever
+pattern and template agreed in shape.
+
+**A later rule works in the file's coordinates.** Each generation rewrites `current`; every offset
+a later rule computes goes back through `rewrite::Origin` before it is scoped by `--diff`, meets a
+directive, or is reported, and refusals carry offsets that the engine places
+(`Refusal::locate`). Directives are read once, from the file. Before, a site on a changed line
+after a deletion rule was skipped silently, findings and refusals named the rewritten text's lines,
+and a directive deleted along with its code was never reported stale.
+
+*Reverses if:* the outside check refuses correct work a real rule needs -- a site whose edit
+reaches outside its matched span by design. Then that edit's span joins the holes; the check is
+not loosened to a per-site lookup.
