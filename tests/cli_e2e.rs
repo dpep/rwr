@@ -6668,3 +6668,43 @@ fn only_the_repository_roots_tmp_and_log_are_skipped() {
     // A directory named on the command line is searched, as it always was.
     assert_eq!(count(&arg(&dir, "tmp")), Some(1));
 }
+
+/// Under `--diff`, a rule set's language with no changed file had nothing to
+/// search, which is not searching nothing: a Ruby pack on a Python-only change
+/// (and the mirror) exits clean, still naming the files it did not search. A
+/// pack for a language the tree does not hold at all is still exit 3.
+#[test]
+fn a_diff_that_misses_a_packs_language_is_not_searching_nothing() {
+    let dir = files(&[
+        ("app/a.py", "x = 1\n"),
+        ("app/b.rb", "x = 1\n"),
+        ("rb.yml", "id: r/old\nmatch: old($X)\n"),
+        ("py.yml", "lang: python\nid: p/old\nmatch: old($X)\n"),
+    ]);
+    let path = dir.path();
+    git(path, &["init", "-q", "--initial-branch=main", "."]);
+    git(path, &["config", "user.email", "t@e.st"]);
+    git(path, &["config", "user.name", "t"]);
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "base"]);
+    let app = arg(&dir, "app");
+    let run = |rules: &str| rwr(&["check", &arg(&dir, rules), &app, "--diff", "-j"]);
+
+    std::fs::write(path.join("app/a.py"), "x = 2\n").expect("write");
+    let out = run("rb.yml");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["not_searched"][0]["lang"], "python");
+
+    git(path, &["checkout", "-q", "--", "."]);
+    std::fs::write(path.join("app/b.rb"), "x = 2\n").expect("write");
+    let out = run("py.yml");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["not_searched"][0]["lang"], "ruby");
+
+    // No Ruby anywhere: the pack can never search this tree.
+    git(path, &["rm", "-qf", "app/b.rb"]);
+    git(path, &["commit", "-qm", "no ruby"]);
+    std::fs::write(path.join("app/a.py"), "x = 3\n").expect("write");
+    let out = run("rb.yml");
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+}

@@ -2342,25 +2342,33 @@ fn cmd_apply(
         return Exit::PatternError.into();
     }
 
-    let (walked_ruby, walked_templates, walked_python) = profile::span_noted(
-        "walk",
-        || {
-            let walked = source::walk_all(&scoped, common.include_vendored);
-            (
-                only_changed(walked.ruby, changed.as_ref()),
-                walked.templates,
-                only_changed(walked.python, changed.as_ref()),
-            )
-        },
-        |(f, t, p)| {
-            format!(
-                "{} files, {} template(s), {} Python file(s)",
-                f.len(),
-                t.len(),
-                p.len()
-            )
-        },
-    );
+    // Also whether the tree holds each language's files before `--diff` narrows
+    // it: a language the diff did not touch had nothing to search.
+    let (walked_ruby, walked_templates, walked_python, (any_ruby, any_python)) =
+        profile::span_noted(
+            "walk",
+            || {
+                let walked = source::walk_all(&scoped, common.include_vendored);
+                let any = (
+                    !walked.ruby.is_empty() || !walked.templates.is_empty(),
+                    !walked.python.is_empty(),
+                );
+                (
+                    only_changed(walked.ruby, changed.as_ref()),
+                    walked.templates,
+                    only_changed(walked.python, changed.as_ref()),
+                    any,
+                )
+            },
+            |(f, t, p, _)| {
+                format!(
+                    "{} files, {} template(s), {} Python file(s)",
+                    f.len(),
+                    t.len(),
+                    p.len()
+                )
+            },
+        );
 
     // Which languages run. With no files at all, Ruby stands in, so an empty
     // scope gives the error it always did (D133).
@@ -2485,8 +2493,16 @@ fn cmd_apply(
     }
     // Files were here and no language searched them. Reported in full below,
     // then refused as a pattern error, as D133 has it: searching nothing in
-    // scope is not a clean run.
-    let searched_nothing = !run_ruby && !run_python && (has_ruby || has_python);
+    // scope is not a clean run. Except where a language with a ready engine
+    // was left out by `--diff` alone: it had nothing to search, as a diff with
+    // no changes at all has nothing.
+    let diff_missed = changed.is_some()
+        && ((ruby_engine.as_ref().is_some_and(Result::is_ok) && any_ruby && !has_ruby)
+            || (python_engine.as_ref().is_some_and(Result::is_ok)
+                && python_in_scope
+                && any_python
+                && !has_python));
+    let searched_nothing = !run_ruby && !run_python && (has_ruby || has_python) && !diff_missed;
 
     let engine = match ruby_engine.filter(|_| run_ruby) {
         Some(Ok(e)) => e,

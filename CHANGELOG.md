@@ -58,7 +58,8 @@ empty `changed` with exit 5. A rename refused whole now also prints its document
 method designator like `Account#name` over Python files only, used to print nothing and exit 0 (1
 under `find`). It now names the files it did not search, in text and in `not_searched`, and exits 3
 under every verb. A rule set run over a mixed tree names the files of the language it has no rule
-for. A scope with no files at all is unchanged.
+for. A scope with no files at all is unchanged, and so is a `--diff`/`--since` run whose change
+touched only the other language: a Ruby pack on a Python-only change exits 0.
 
 **An inline rewrite that cannot be written in Python refuses the Python sites it matches.** In a
 tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) rewrote Ruby and

@@ -4379,7 +4379,11 @@ present and for a method designator over Python files only, which exited 0 under
 and 1 under `find`. The document is still emitted, with `languages: []` and the files in
 `not_searched`, followed by "nothing in scope was searched" on stderr. Searched-and-found-nothing
 keeps its verb's clean code. No files at all is not this case: it searches nothing because there is
-nothing, which is how `--diff` with no changes must read. `find --lang ruby` puts Python files out
+nothing, which is how `--diff` with no changes must read. The same holds per language: under `--diff`/`--since`, a
+language the rule set has rules for, whose files the tree holds but the change did not touch, had
+nothing to search. A Ruby pack on a Python-only change exits clean, with the Python files still under
+`not_searched`, or the documented `rwr check all --since main` gate fails every Python-only pull
+request in a mixed repository. A pack for a language the tree does not hold at all is still exit 3. `find --lang ruby` puts Python files out
 of scope, so a designator there no longer counts them.
 
 **A match's one-line `text` drops its comments.** Joining a multi-line match put the code after a

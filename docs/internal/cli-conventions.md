@@ -91,7 +91,8 @@ everything" by status alone — it has to read the output, which is the trade th
 `3` also covers a run that **searched nothing in scope**: files are there, and no language the
 argument can search has any (a Ruby rule pack over Python files, a method designator over Python
 only). The document is still emitted, with `languages: []` and the files under `not_searched`. A
-scope with no files at all is not this case.
+scope with no files at all is not this case, nor is a `--diff`/`--since` run whose change did not
+touch the files of a language the argument can search.
 
 `3` separates a **pattern** parse failure from a **source file** parse failure — jq splits
 compile-time from runtime errors the same way, and the two need different responses: fix the
