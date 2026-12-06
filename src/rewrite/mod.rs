@@ -741,6 +741,9 @@ pub(crate) fn plan(
     {
         return Err(Refusal::Malformed { edit: edit.clone() });
     }
+    // An edit that writes the bytes already there changes nothing, so it is no
+    // site; kept, a wider one would also swallow the real edits inside it.
+    edits.retain(|(_, e)| source[e.start..e.end] != *e.text.as_bytes());
 
     // Outermost first: a wider edit that contains a narrower one wins, and the
     // contained match is dropped rather than applied against stale offsets.
@@ -1410,8 +1413,9 @@ fn structural_diff(
         }
     }
 
-    // An endless `def` is a different form, not a different atom.
-    if endless(pattern) != endless(template) {
+    // An endless `def` is a different form, not a different atom. A target
+    // already in the template's form has none to change.
+    if endless(pattern) != endless(template) && endless(target) != endless(template) {
         return None;
     }
 
@@ -1498,11 +1502,13 @@ fn structural_diff(
     match (operator(pattern), operator(template)) {
         (Some(p), Some(t)) if p != t => {
             let x = target.as_call_node()?.call_operator_loc()?;
-            edits.push(Edit {
-                start: x.start_offset(),
-                end: x.end_offset(),
-                text: String::from_utf8_lossy(&t).into_owned(),
-            });
+            if x.as_slice() != t.as_slice() {
+                edits.push(Edit {
+                    start: x.start_offset(),
+                    end: x.end_offset(),
+                    text: String::from_utf8_lossy(&t).into_owned(),
+                });
+            }
         }
         (p, t) if p.is_some() != t.is_some() => return None,
         _ => {}

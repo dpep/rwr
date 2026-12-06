@@ -8451,6 +8451,41 @@ fn a_template_changes_the_form_of_a_definition() {
     assert_eq!(after, src);
 }
 
+/// A site already in the template's form has nothing to change: it is not
+/// counted, listed or reformatted, so a check over compliant code passes.
+#[test]
+fn a_site_already_in_the_templates_form_is_left_alone() {
+    for (pattern, template, src) in [
+        (
+            "def $M($A); $B; end",
+            "def $M($A) = $B",
+            "class Widget\n  def x(a)=a + 1\nend\n",
+        ),
+        (
+            "def $M($A) = $B",
+            "def $M($A); $B; end",
+            "class Widget\n  def x(a)\n    a + 1\n  end\nend\n",
+        ),
+        ("$X.items", "$X::items", "widget::items\n"),
+        ("$X.()", "$X.call()", "widget.call()\n"),
+    ] {
+        let dir = files(&[("t.rb", src)]);
+        let out = rwr(&["check", pattern, "-r", template, &arg(&dir, "t.rb")]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{pattern}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let out = rwr(&["rewrite", pattern, "-r", template, "-j", &arg(&dir, "t.rb")]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(v["changed"], serde_json::json!([]), "{pattern}");
+        let after = std::fs::read_to_string(dir.path().join("t.rb")).expect("read");
+        assert_eq!(after, src, "{pattern} -> {template}");
+    }
+}
+
 /// `possible-n-plus-one` is a review rule: `check all` runs it without
 /// `--unsafe`, reports it with its reason, and does not fail on it.
 #[test]
