@@ -7534,6 +7534,77 @@ fn a_template_rewrite_that_disturbs_its_neighbour_is_refused() {
     assert_eq!(read(&dir, "page.html.erb"), page);
 }
 
+const LAYOUT: &str = "<html>\n<head><title><%= yield :title %></title></head>\n\
+                      <body>\n  <%= foo(1) %>\n  <%= yield %>\n</body>\n</html>\n";
+
+/// A layout yields at the top level, which is valid in the method body
+/// ActionView compiles a template into, so it is read rather than skipped.
+#[test]
+fn find_reads_a_layout_that_yields() {
+    let dir = files(&[("layout.html.erb", LAYOUT)]);
+    let out = rwr(&["find", "foo($A)", dir.path().to_str().unwrap(), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["templates_skipped"], 0, "{doc}");
+    assert_eq!(doc["template_residue"], serde_json::json!([]), "{doc}");
+    let matches = doc["matches"].as_array().expect("matches");
+    assert_eq!(matches.len(), 1, "{doc}");
+    assert_eq!(matches[0]["line"], 4, "{doc}");
+    assert_eq!(
+        matches[0]["byte_start"],
+        LAYOUT.find("foo").unwrap(),
+        "{doc}"
+    );
+}
+
+/// A rewrite in a yielding layout lands on the template's bytes, and an
+/// identity rewrite gives the template back unchanged.
+#[test]
+fn a_layout_that_yields_is_rewritten_in_place() {
+    let dir = files(&[
+        ("layout.html.erb", LAYOUT),
+        ("same.yml", "id: same\nmatch: foo($A)\nrewrite: foo($A)\n"),
+        ("bar.yml", "id: bar\nmatch: foo($A)\nrewrite: bar($A)\n"),
+    ]);
+    let root = dir.path().to_str().unwrap();
+
+    let out = rwr(&["rewrite", &arg(&dir, "same.yml"), root, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["templates_skipped"], 0);
+    assert_eq!(read(&dir, "layout.html.erb"), LAYOUT);
+
+    let out = rwr(&["rewrite", &arg(&dir, "bar.yml"), root, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "layout.html.erb"),
+        LAYOUT.replace("foo(1)", "bar(1)")
+    );
+}
+
+/// Yielding does not excuse anything else: a template whose Ruby does not
+/// parse as a method body is still skipped and counted, including a stray
+/// `end` that would otherwise close the method around it.
+#[test]
+fn a_yielding_template_that_does_not_parse_stays_skipped() {
+    let dir = files(&[
+        ("open.html.erb", "<% if foo(1) %>\n<%= yield %>\n"),
+        ("stray.html.erb", "<% end %>\n<%= foo(2) %>\n<%= yield %>\n"),
+        ("r.yml", "id: bar\nmatch: foo($A)\nrewrite: bar($A)\n"),
+    ]);
+    let root = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "foo($A)", root, "-j"]);
+    let doc = json(&out);
+    assert_eq!(doc["templates_skipped"], 2, "{doc}");
+    assert_eq!(doc["matches"], serde_json::json!([]), "{doc}");
+
+    let out = rwr(&["rewrite", &arg(&dir, "r.yml"), root, "-j"]);
+    assert_eq!(json(&out)["templates_skipped"], 2);
+    assert_eq!(
+        read(&dir, "stray.html.erb"),
+        "<% end %>\n<%= foo(2) %>\n<%= yield %>\n"
+    );
+}
+
 // ---- Rule language: `.` versus `&.`, negative scope ------------------------
 
 /// A rename reaches every spelling of a call on a resolved receiver, `&.`

@@ -4637,6 +4637,25 @@ at the top level, which Prism rejects outside a method, so they were never read 
 are now counted under every rule. `rewrite all --unsafe` writes byte-identical trees, three
 templates among them, and the whole-file check refuses nothing.
 
+**Amended: the stitched program is a method body.** ActionView's `Template#compile` puts a
+template's Ruby between `def <name>(local_assigns, output_buffer, &_)` and `end`, and `erb::translate`
+now does the same, without the parameters (they would make `local_assigns` a local where it is a
+call today). That makes a top-level `yield` valid, as it is when Rails runs the template. The
+wrapper sits outside every fragment, so no range touching it maps: a match, finding or edit that
+reaches it is refused, never placed. Prism's `partial_script` option is the other way to the same
+tree, but ruby-prism 1.9 does not expose options, and every reparse of the stitched program -- the
+whole-file check among them -- would need it; tolerating the "Invalid yield" diagnostic alone fails
+the same way. The wrap needs no caller to know. A stray `end` cannot close the wrapper and pass:
+the wrapper's own `end` is then left over, and the template stays skipped. On discourse and
+mastodon every ERB template that parsed before parses wrapped, the 9 skipped ones (7 and 2, every
+error "Invalid yield") now parse, findings are unchanged, and `rewrite all --unsafe` writes the
+same trees plus one hash-shorthand edit in a newly read layout. What `templates_skipped` still
+counts there is Haml.
+
+*The amendment reverses if:* a template that Rails renders fails to parse wrapped where it parsed bare, or the
+matcher grows a rule that reads the enclosing method's name. Then the wrapper needs a shape no
+pattern can confuse with the template's own Ruby.
+
 *Reverses if:* a real codebase needs to accept findings in views often enough that moving the
 exception onto Ruby is the wrong cost. Then directives in templates need a scoping rule that can be
 stated in template lines, not a reuse of D72's.

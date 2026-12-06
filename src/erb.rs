@@ -11,6 +11,11 @@
 //! they are one program, and 95% of templates parse that way (159 of 168 across
 //! discourse and mastodon).
 //!
+//! **The program is a method body**, as ActionView compiles it: wrapped in a
+//! `def` and an `end`, so a layout's top-level `yield` parses. The wrapper sits
+//! outside every fragment, so nothing in it maps back to the template -- a
+//! match, finding or edit that reaches it is refused rather than placed.
+//!
 //! A template that does not parse is reported and left alone, exactly as an
 //! unparseable `.rb` file is. So is one with a tag left open, whose Ruby would
 //! otherwise be read only up to the tag.
@@ -72,12 +77,18 @@ pub(crate) fn is_erb(path: &std::path::Path) -> bool {
         .is_some_and(|e| matches!(e, "erb" | "rhtml" | "erubi"))
 }
 
-/// Pull the Ruby out of an ERB template.
+/// What ActionView puts around a template's Ruby (`Template#compile`), minus
+/// the parameters: they would turn `local_assigns` from a call into a local.
+const PREFIX: &[u8] = b"def __rwr_template\n";
+const SUFFIX: &[u8] = b"end\n";
+
+/// Pull the Ruby out of an ERB template, as the body of a method.
 ///
-/// A page of static HTML is empty Ruby, read whole. `None` when a tag is left
-/// open: the Ruby after it cannot be read, so the template is not read at all.
+/// A page of static HTML is an empty method, read whole. `None` when a tag is
+/// left open: the Ruby after it cannot be read, so the template is not read at
+/// all.
 pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
-    let mut ruby: Vec<u8> = Vec::new();
+    let mut ruby: Vec<u8> = PREFIX.to_vec();
     let mut fragments = Vec::new();
     let mut at = 0;
 
@@ -118,6 +129,7 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
         }
         at = close + 2;
     }
+    ruby.extend_from_slice(SUFFIX);
 
     Some(Translated { ruby, fragments })
 }
@@ -209,8 +221,8 @@ pub(crate) fn refusal(
     };
     match placed {
         Some(r) => r.locate(|at| Position::of(template, at)),
-        // Only an offset at the very end of the stitched program fails to map;
-        // its place is not the template's, so the reason says whose it is.
+        // Only an offset in the method wrapper fails to map; its place is not
+        // the template's, so the reason says whose it is.
         None => {
             let reason = r.locate(|at| Position::of(&translated.ruby, at)).reason;
             crate::engine::Refusal::whole(format!("{reason} (in the template's stitched Ruby)"))
@@ -226,15 +238,26 @@ fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
+    /// The Ruby a template's tags hold, without the method around it.
+    fn body(t: &Translated) -> &[u8] {
+        let inner = t.ruby.strip_prefix(PREFIX).expect("wrapped");
+        inner.strip_suffix(SUFFIX).expect("wrapped")
+    }
+
+    /// Where a byte of the body sits in the whole program.
+    fn at(offset: usize) -> usize {
+        PREFIX.len() + offset
+    }
+
     #[test]
     fn a_tag_body_maps_back_to_the_template() {
         let template = b"<h1><%= account.display_name %></h1>\n";
         let t = translate(template).expect("has ruby");
-        assert_eq!(t.ruby, b"account.display_name\n");
+        assert_eq!(body(&t), b"account.display_name\n");
 
-        // `display_name` starts at 8 in the Ruby, and the same text in the
+        // `display_name` starts at 8 in the body, and the same text in the
         // template is at 8 + the `<h1><%= ` prefix.
-        let (start, end) = t.to_template(8, 20).expect("maps");
+        let (start, end) = t.to_template(at(8), at(20)).expect("maps");
         assert_eq!(&template[start..end], b"display_name");
     }
 
@@ -242,8 +265,32 @@ mod tests {
     #[test]
     fn control_flow_across_tags_becomes_one_program() {
         let t = translate(b"<% posts.each do |p| %>\n<%= p.title %>\n<% end %>").expect("ruby");
-        assert_eq!(t.ruby, b"posts.each do |p|\np.title\nend\n");
+        assert_eq!(body(&t), b"posts.each do |p|\np.title\nend\n");
         assert_eq!(ruby_prism::parse(&t.ruby).errors().count(), 0);
+    }
+
+    /// A layout's `yield` is invalid at the top level of a script, and valid in
+    /// the method body ActionView compiles the template into.
+    #[test]
+    fn a_top_level_yield_parses() {
+        let t = translate(b"<title><%= yield :title %></title><%= yield %>").expect("ruby");
+        assert_eq!(ruby_prism::parse(&t.ruby).errors().count(), 0);
+        assert!(ruby_prism::parse(body(&t)).errors().count() > 0);
+    }
+
+    /// Nothing in the wrapper is the template's: no range touching it maps,
+    /// so no match, finding or edit can land there.
+    #[test]
+    fn the_method_wrapper_maps_nowhere() {
+        let t = translate(b"<%= a %>").expect("ruby");
+        let whole = t.ruby.len();
+        assert!(t.to_template(0, at(1)).is_none());
+        assert!(t.to_template(at(0), whole).is_none());
+        assert!(t.place(0, at(1)).is_none());
+        assert!(t.place(at(0), whole).is_none());
+        assert!(template_offset(&t, 0).is_none());
+        assert!(template_offset(&t, whole - 1).is_none());
+        assert_eq!(t.to_template(at(0), at(1)), Some((4, 5)));
     }
 
     /// A range spanning two tags covers template text that is not Ruby, so
@@ -251,9 +298,9 @@ mod tests {
     #[test]
     fn a_range_crossing_two_fragments_refuses() {
         let t = translate(b"<%= a %> and <%= b %>").expect("ruby");
-        assert_eq!(t.ruby, b"a\nb\n");
-        assert!(t.to_template(0, 1).is_some());
-        assert!(t.to_template(0, 3).is_none());
+        assert_eq!(body(&t), b"a\nb\n");
+        assert!(t.to_template(at(0), at(1)).is_some());
+        assert!(t.to_template(at(0), at(3)).is_none());
     }
 
     /// The whole point: an edit computed against the Ruby lands in the template.
@@ -262,8 +309,8 @@ mod tests {
         let template = b"<h1><%= account.display_name %></h1>\n".to_vec();
         let t = translate(&template).expect("ruby");
         let edits = vec![crate::rewrite::Edit {
-            start: 8,
-            end: 20,
+            start: at(8),
+            end: at(20),
             text: "full_name".to_string(),
         }];
         let out = splice(&t, &template, &edits).expect("splices");
@@ -272,22 +319,12 @@ mod tests {
 
     #[test]
     fn sigils_and_trims_are_not_ruby() {
-        assert_eq!(translate(b"<%= a %>").expect("ruby").ruby, b"a\n");
-        assert_eq!(translate(b"<%- a -%>").expect("ruby").ruby, b"a\n");
-        assert_eq!(translate(b"<%== a %>").expect("ruby").ruby, b"a\n");
+        assert_eq!(body(&translate(b"<%= a %>").expect("ruby")), b"a\n");
+        assert_eq!(body(&translate(b"<%- a -%>").expect("ruby")), b"a\n");
+        assert_eq!(body(&translate(b"<%== a %>").expect("ruby")), b"a\n");
         // A comment holds prose, and `<%%` is an escaped literal.
-        assert!(
-            translate(b"<%# just a note %>")
-                .expect("read")
-                .ruby
-                .is_empty()
-        );
-        assert!(
-            translate(b"<h1>plain <%%= x %></h1>")
-                .expect("read")
-                .ruby
-                .is_empty()
-        );
+        assert!(body(&translate(b"<%# just a note %>").expect("read")).is_empty());
+        assert!(body(&translate(b"<h1>plain <%%= x %></h1>").expect("read")).is_empty());
     }
 
     /// A tag left open hides the Ruby after it, so nothing is read rather
@@ -302,7 +339,8 @@ mod tests {
     fn a_span_across_tags_is_placed_end_to_end() {
         let template = b"<% if a %><p>x</p><% end %>";
         let t = translate(template).expect("ruby");
-        let (start, end) = t.place(0, t.ruby.len() - 1).expect("places");
+        let last = t.ruby.len() - SUFFIX.len() - 1;
+        let (start, end) = t.place(at(0), last).expect("places");
         assert_eq!(&template[start..end], b"if a %><p>x</p><% end");
     }
 }
