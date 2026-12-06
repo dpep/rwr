@@ -21,3 +21,9 @@ pub(crate) mod sigs;
 pub(crate) mod source;
 pub(crate) mod splat;
 pub(crate) mod suppress;
+
+/// Stack for every thread that parses or walks source. Prism, ruff and rwr's
+/// own walks recurse over nesting someone else wrote, and an overflow aborts
+/// the whole run rather than failing one file. Only the pages a deep file
+/// touches are committed.
+pub const STACK: usize = 256 << 20;

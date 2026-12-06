@@ -625,7 +625,7 @@ mod tests {
         let depth = 10_000;
         let src = format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth));
         let done = std::thread::Builder::new()
-            .stack_size(crate::python::STACK)
+            .stack_size(crate::STACK)
             .spawn(move || drop(e.scan("t.py", src.as_bytes(), None, false)))
             .expect("spawns")
             .join();

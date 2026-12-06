@@ -18,7 +18,7 @@ use crate::suppress::{Directive, Units};
 /// the same pair `suppress::directives` returns for Ruby.
 ///
 /// Recurses with the statement nesting, so call it on a thread with
-/// `python::STACK`, as the parse itself is.
+/// `crate::STACK`, as the parse itself is.
 pub(crate) fn directives(
     parsed: &Parsed<ModModule>,
     source: &[u8],
@@ -300,7 +300,7 @@ mod tests {
             + &" ".repeat(depth)
             + "pass  # rwr:ignore a/b\n";
         let result = std::thread::Builder::new()
-            .stack_size(crate::python::STACK)
+            .stack_size(crate::STACK)
             .spawn(move || {
                 ruff_python_parser::parse_module(&src)
                     .ok()

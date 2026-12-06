@@ -17,11 +17,6 @@ pub(crate) use pattern::{Pattern, PatternError};
 
 use std::ops::Range;
 
-/// Stack for a thread that parses or searches Python. ruff's parser and the
-/// search recurse over input someone else wrote, and an overflow aborts the
-/// whole run rather than failing one file.
-pub(crate) const STACK: usize = 256 << 20;
-
 /// Why a file yielded no tree.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unparsed;
@@ -209,7 +204,7 @@ mod tests {
             + &format!("{}1{}\n", "[".repeat(depth), "]".repeat(depth));
         let p = Pattern::prepare("[$X]").expect("valid");
         let result = std::thread::Builder::new()
-            .stack_size(crate::python::STACK)
+            .stack_size(crate::STACK)
             .spawn(move || find(&p, src.as_bytes()).map(|v| v.len()))
             .expect("spawns")
             .join()

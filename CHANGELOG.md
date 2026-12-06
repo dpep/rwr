@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Deeply nested Ruby no longer crashes `find` or `rewrite`.** In 0.7.0 a generated file nested
+about a thousand levels deep aborted the whole run with a stack overflow. Ruby now runs on the
+same large stacks as Python, up to Prism's own nesting limit. One expression of more than about
+200,000 terms can still overflow; see [Limits](docs/getting-started.md#limits).
+
 **Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
 `review:` rule and a method designator under `find`, now finds its sites in templates, at the
 template's own line and bytes, scoped by `--diff` like any other site. Such rules used to skip

@@ -4740,3 +4740,35 @@ an Enumerator yielder, one `def yield`, and one JavaScript `yield` in a heredoc.
 
 *Reverses if:* ruby-prism exposes parse options. Then `partial_script` says the same thing without
 matching a message string.
+
+## D146 - Every thread gets a 256 MiB stack; no file-size cap
+
+**Decided.** `main` builds the global rayon pool with `rwr::STACK` (256 MiB) stacks and runs
+`cli::run` on a thread of the same size. The per-site Python pools from D133 are gone: they ran
+the same work on the same stack, so the global pool covers them.
+
+**Why.** Prism, ruff and rwr's own walks recurse with the source's nesting, and an overflow aborts
+the process -- no report, no exit code worth reading. 0.7.0 ran Ruby on default stacks: a
+release build overflowed a 2 MiB worker at 1,000 nested parentheses, and the 8 MiB main thread
+(which takes a single-file run) at 5,000; a debug build at under 1,000. Prism itself accepts
+10,000 levels and reports deeper files as unparsed. The stack is virtual memory, committed only
+as a deep file touches it: peak RSS on a copy of mastodon was unchanged within noise (`find`
+11.2-11.8 MB before, 11.1-11.7 after; `check all` 66.7-67.5 MB before, 67.3-68.4 after; five
+runs each). Pinned by the `*_survives_deep_nesting` e2e tests, which run one file (the calling
+thread) and a directory (the workers).
+
+**The remaining limit.** One expression with enough terms still overflows, because a
+left-associative chain is a tree as deep as it is long. Measured on a release build, one file:
+a `x + x + ...` chain of 220,000 terms is found and rewritten, 240,000 aborts in rwr's pattern
+walk (Prism's own teardown overflows an 8 MiB stack below 200,000, so it would be next). Python
+took 240,000. Documented in the public limits section rather than capped: a size cap refuses
+large ordinary files to catch a shape it cannot see, and the depth that matters is only known
+after parsing.
+
+**Not fixed: `&&` is quadratic in Prism.** Each `&&`/`||`/`and` node checks its left operand is a
+value expression by walking the left spine (`pm_check_value_expression`), so a chain of n costs
+n². Pure Prism 1.9.0 parse: 10,000 -> 0.13 s, 40,000 -> 2.2 s, 160,000 -> 33 s. An upstream
+report, not a workaround here.
+
+*Reverses if:* a user's real file overflows at 256 MiB. Then the walks that recurse go iterative,
+starting with the one that overflowed; a bigger stack only moves the line.

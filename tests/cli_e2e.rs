@@ -7763,3 +7763,72 @@ fn rules_sharing_an_id_report_a_site_once() {
         assert_eq!(findings.len(), 1, "{name}: {doc}");
     }
 }
+
+/// Copies of generated source nested past what a default stack takes, below
+/// Prism's own limit, and the targets to run on: one file, which runs on the
+/// calling thread, and the directory, which fans out to the workers.
+fn deeply_nested(ext: &str, wrap: impl Fn(&str) -> String) -> (tempfile::TempDir, [String; 2]) {
+    let depth = 2_000;
+    let nested = format!("{}foo(1){}", "(".repeat(depth), ")".repeat(depth));
+    let dir = tempfile::tempdir().expect("temp dir");
+    for i in 0..8 {
+        std::fs::write(dir.path().join(format!("{i}{ext}")), wrap(&nested)).expect("write");
+    }
+    let targets = [
+        arg(&dir, &format!("0{ext}")),
+        dir.path().to_str().unwrap().to_string(),
+    ];
+    (dir, targets)
+}
+
+/// Deep nesting is searched, not a stack overflow that aborts the run.
+#[test]
+fn find_survives_deep_nesting() {
+    let (_dir, targets) = deeply_nested(".rb", |s| format!("{s}\n"));
+    for (target, matches) in targets.iter().zip([1, 8]) {
+        let out = rwr(&["find", "foo($X)", target, "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr(&out));
+        assert_eq!(json(&out)["matches"].as_array().unwrap().len(), matches);
+    }
+}
+
+#[test]
+fn rewrite_survives_deep_nesting() {
+    let (dir, targets) = deeply_nested(".rb", |s| format!("{s}\n"));
+    for target in &targets {
+        let out = rwr(&["rewrite", "foo($X)", "--replace", "bar($X)", target, "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr(&out));
+    }
+    let written = std::fs::read_to_string(dir.path().join("7.rb")).unwrap();
+    assert!(written.contains("bar(1)"), "rewritten");
+}
+
+/// Templates parse and search through their own path.
+#[test]
+fn template_find_survives_deep_nesting() {
+    let (_dir, targets) = deeply_nested(".html.erb", |s| format!("<p><%= {s} %></p>\n"));
+    for (target, matches) in targets.iter().zip([1, 8]) {
+        let out = rwr(&["find", "foo($X)", target, "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr(&out));
+        assert_eq!(json(&out)["matches"].as_array().unwrap().len(), matches);
+    }
+}
+
+/// Python shares the workers, in `find` and in a rule.
+#[test]
+fn python_survives_deep_nesting() {
+    let (dir, targets) = deeply_nested(".py", |s| format!("{s}\n"));
+    let rule = dir.path().join("rule.yml");
+    std::fs::write(&rule, "lang: python\nmatch: foo($X)\nrewrite: bar($X)\n").unwrap();
+    for (target, matches) in targets.iter().zip([1, 8]) {
+        let out = rwr(&["find", "foo($X)", target, "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr(&out));
+        assert_eq!(json(&out)["matches"].as_array().unwrap().len(), matches);
+    }
+    for target in &targets {
+        let out = rwr(&["rewrite", rule.to_str().unwrap(), target, "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{target}: {}", stderr(&out));
+    }
+    let written = std::fs::read_to_string(dir.path().join("7.py")).unwrap();
+    assert!(written.contains("bar(1)"), "rewritten");
+}

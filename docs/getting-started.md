@@ -284,6 +284,18 @@ the file's problem, the other your permissions' — which is why they are separa
 lists. Neither changes the exit code: eighty matches plus one unreadable vendored
 file is a successful run with a gap declared in it.
 
+## Limits
+
+Generated code can nest deeper than any person writes. rwr searches nesting up
+to Prism's own limit (a file past it is listed in `unparsed`), with one
+exception: a single Ruby expression of more than about 200,000 terms, such as
+a generated `a + b + c + …` chain, can still overflow the stack and abort the
+run without a report. Leave such files out of the paths you pass.
+
+A long `&&` or `||` chain parses in time that grows with the square of its
+length: a chain of 40,000 takes a couple of seconds, and 160,000 about half a
+minute.
+
 ## Apply the built-in rules
 
 ```sh

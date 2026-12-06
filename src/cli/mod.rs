@@ -1545,13 +1545,7 @@ fn cmd_find(
         None => RubyScan::default(),
     };
     let python = match python_ready.filter(|_| run_python) {
-        Some(p) => match scan_python(p, &walked.python, changed.as_ref()) {
-            Ok(scan) => scan,
-            Err(e) => {
-                eprintln!("rwr: {e}");
-                return Exit::Error.into();
-            }
-        },
+        Some(p) => scan_python(p, &walked.python, changed.as_ref()),
         None => PythonScan::default(),
     };
 
@@ -1977,66 +1971,52 @@ fn scan_python(
     pattern: &python::Pattern,
     files: &[std::path::PathBuf],
     changed: Option<&crate::diff::Changed>,
-) -> Result<PythonScan, String> {
+) -> PythonScan {
     let unparsed: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let unreadable: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    // ruff's parser and the search recurse over the file's nesting, and a stack
-    // overflow aborts the run rather than failing one file.
-    let pool = rayon::ThreadPoolBuilder::new()
-        .stack_size(python::STACK)
-        .build()
-        .map_err(|e| format!("cannot start the Python workers: {e}"))?;
-
     let scanning = profile::now();
-    let found: Vec<Found> = pool.install(|| {
-        files
-            .par_iter()
-            .flat_map_iter(|path| {
-                let Ok(src) = std::fs::read(path) else {
-                    note(&unreadable, path);
-                    return Vec::new().into_iter();
-                };
-                let Ok(mut hits) = python::find(pattern, &src) else {
-                    note(&unparsed, path);
-                    return Vec::new().into_iter();
-                };
-                if let Some(changed) = changed {
-                    let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
-                    hits.retain(|r| {
-                        let (first, _) = source::line_col(&src, r.start);
-                        let (last, _) = source::line_col(&src, r.end);
-                        changed.touches(&absolute, first, last)
-                    });
-                }
-                // Tokenized again only for a file with a site a comment could be in.
-                let comments = hits
-                    .iter()
-                    .any(|r| src[r.clone()].contains(&b'#'))
-                    .then(|| python_comments(&src));
-                hits.into_iter()
-                    .map(|r| {
-                        let (line, col) = source::line_col(&src, r.start);
-                        Found {
-                            file: path.display().to_string(),
-                            line,
-                            col,
-                            byte_start: r.start,
-                            byte_end: r.end,
-                            text: source::span_text_without(
-                                &src,
-                                r.start,
-                                r.end,
-                                comments.as_deref(),
-                            ),
-                            via: None,
-                            lang: "python",
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-            })
-            .collect()
-    });
+    let found: Vec<Found> = files
+        .par_iter()
+        .flat_map_iter(|path| {
+            let Ok(src) = std::fs::read(path) else {
+                note(&unreadable, path);
+                return Vec::new().into_iter();
+            };
+            let Ok(mut hits) = python::find(pattern, &src) else {
+                note(&unparsed, path);
+                return Vec::new().into_iter();
+            };
+            if let Some(changed) = changed {
+                let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
+                hits.retain(|r| {
+                    let (first, _) = source::line_col(&src, r.start);
+                    let (last, _) = source::line_col(&src, r.end);
+                    changed.touches(&absolute, first, last)
+                });
+            }
+            // Tokenized again only for a file with a site a comment could be in.
+            let comments = hits
+                .iter()
+                .any(|r| src[r.clone()].contains(&b'#'))
+                .then(|| python_comments(&src));
+            hits.into_iter()
+                .map(|r| {
+                    let (line, col) = source::line_col(&src, r.start);
+                    Found {
+                        file: path.display().to_string(),
+                        line,
+                        col,
+                        byte_start: r.start,
+                        byte_end: r.end,
+                        text: source::span_text_without(&src, r.start, r.end, comments.as_deref()),
+                        via: None,
+                        lang: "python",
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+        })
+        .collect();
 
     let mut unparsed = unparsed.into_inner().unwrap_or_default();
     unparsed.sort();
@@ -2051,11 +2031,11 @@ fn scan_python(
             unreadable.len()
         )
     });
-    Ok(PythonScan {
+    PythonScan {
         found,
         unparsed,
         unreadable,
-    })
+    }
 }
 
 /// A file rwr would change, or did.
@@ -2583,13 +2563,7 @@ fn cmd_apply(
                         return Exit::Error.into();
                     }
                 };
-                let scan = match scan_python(&pattern, &walked_python, changed.as_ref()) {
-                    Ok(scan) => scan,
-                    Err(why) => {
-                        eprintln!("rwr: {why}");
-                        return Exit::Error.into();
-                    }
-                };
+                let scan = scan_python(&pattern, &walked_python, changed.as_ref());
                 declined_unread = (scan.unparsed, scan.unreadable);
                 let mut seen = std::collections::HashSet::new();
                 for site in scan.found {
@@ -3195,53 +3169,39 @@ fn cmd_apply(
     let python_outcomes: Vec<Outcome> = match &python_engine {
         None => Vec::new(),
         Some(py) => {
-            // ruff's parser and the search recurse over a file's nesting, and
-            // a stack overflow aborts the whole run.
-            let pool = match rayon::ThreadPoolBuilder::new()
-                .stack_size(python::STACK)
-                .build()
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("rwr: cannot start the Python workers: {e}");
-                    return Exit::Error.into();
-                }
-            };
             let scanning = profile::now();
-            let found: Vec<Outcome> = pool.install(|| {
-                python_files
-                    .par_iter()
-                    .filter_map(|path| {
-                        let Ok(bytes) = std::fs::read(path) else {
-                            note(&unreadable, path);
-                            return None;
-                        };
-                        let file = path.display().to_string();
-                        let absolute =
-                            scope.map(|_| path.canonicalize().unwrap_or_else(|_| path.clone()));
-                        let only = scope
-                            .zip(absolute.as_ref())
-                            .map(|(changed, absolute)| crate::engine::Only { changed, absolute });
-                        match py.scan(&file, &bytes, only, common.explain) {
-                            crate::engine::ScanOutcome::Unparseable => {
-                                note(&python_unparsed, path);
-                                None
-                            }
-                            crate::engine::ScanOutcome::Quiet => None,
-                            crate::engine::ScanOutcome::Refused(reason) => Some(Outcome {
-                                file,
-                                scanned: crate::engine::Scanned::default(),
-                                refusal: Some(reason),
-                            }),
-                            crate::engine::ScanOutcome::Scanned(scanned) => Some(Outcome {
-                                file,
-                                scanned: *scanned,
-                                refusal: None,
-                            }),
+            let found: Vec<Outcome> = python_files
+                .par_iter()
+                .filter_map(|path| {
+                    let Ok(bytes) = std::fs::read(path) else {
+                        note(&unreadable, path);
+                        return None;
+                    };
+                    let file = path.display().to_string();
+                    let absolute =
+                        scope.map(|_| path.canonicalize().unwrap_or_else(|_| path.clone()));
+                    let only = scope
+                        .zip(absolute.as_ref())
+                        .map(|(changed, absolute)| crate::engine::Only { changed, absolute });
+                    match py.scan(&file, &bytes, only, common.explain) {
+                        crate::engine::ScanOutcome::Unparseable => {
+                            note(&python_unparsed, path);
+                            None
                         }
-                    })
-                    .collect()
-            });
+                        crate::engine::ScanOutcome::Quiet => None,
+                        crate::engine::ScanOutcome::Refused(reason) => Some(Outcome {
+                            file,
+                            scanned: crate::engine::Scanned::default(),
+                            refusal: Some(reason),
+                        }),
+                        crate::engine::ScanOutcome::Scanned(scanned) => Some(Outcome {
+                            file,
+                            scanned: *scanned,
+                            refusal: None,
+                        }),
+                    }
+                })
+                .collect();
             profile::mark("scan python", scanning, || {
                 format!("{} of {} files", found.len(), python_files.len())
             });
@@ -3808,16 +3768,7 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         // signature writes it into the input, rather than being handed one.
         let python = langs[owners[index].0] == Lang::Python;
         let outcome = if python {
-            // ruff's parser recurses over the snippet's nesting.
-            match std::thread::scope(|s| {
-                std::thread::Builder::new()
-                    .stack_size(python::STACK)
-                    .spawn_scoped(s, || python_engine.scan("fixture.py", bytes, None, false))
-                    .map(|h| h.join())
-            }) {
-                Ok(Ok(outcome)) => outcome,
-                _ => return test_stopped(out, "cannot run a Python fixture", Exit::Error),
-            }
+            python_engine.scan("fixture.py", bytes, None, false)
         } else {
             let sources = [source::Source::Owned(bytes.to_vec())];
             let context = engine.context(&sources);
