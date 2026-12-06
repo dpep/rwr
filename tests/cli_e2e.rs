@@ -840,7 +840,7 @@ fn a_rule_without_a_template_is_a_finding() {
         dir.path().to_str().unwrap(),
     ]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("finding(s) for review"), "{text}");
+    assert!(text.contains("finding(s), no edit proposed"), "{text}");
     assert!(text.contains("say which you meant"), "{text}");
     // A finding is work to do, exactly as an edit is -- a lint that exits 0
     // gates nothing.

@@ -886,10 +886,7 @@ fn report_findings(findings: &[Flagged]) {
     let (asked, flagged): (Vec<&Flagged>, Vec<&Flagged>) =
         findings.iter().partition(|f| f.review.is_some());
     if !flagged.is_empty() {
-        println!(
-            "\n{} finding(s) for review, no edit proposed:",
-            flagged.len()
-        );
+        println!("\n{} finding(s), no edit proposed:", flagged.len());
         report_finding_groups(&flagged);
     }
     if !asked.is_empty() {
