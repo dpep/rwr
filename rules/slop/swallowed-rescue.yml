@@ -1,25 +1,34 @@
-# A lint: a broad rescue whose whole body is `nil` discards the error and
-# answers "no value", so a bug reads as an absence. Broad means bare,
-# StandardError or Exception; rescuing a named class and returning nil is a
-# decision about that error, and stays out.
+# A review lint: a broad rescue (bare, StandardError or Exception) whose whole
+# body is `nil`, around a single no-argument call on a receiver. Nothing passed
+# in can be bad, so the rescue is about the call itself -- and when the method
+# is misspelt, the NoMethodError becomes nil on every run and the line silently
+# does nothing.
 #
-# RuboCop's Lint/SuppressedException covers the empty body but allows a nil one
-# by default (AllowNil), which is the spelling this targets.
+# The shape is narrow on measured grounds (rules/README.md has the numbers): a
+# call with arguments is parse-or-nil on purpose (`URI.parse(raw)`), a body of
+# several statements is a best-effort step, and releasing a resource that may
+# already be gone (`close`, `unlink`, ...) is cleanup. Each was most of the
+# wider rule's findings and none of its bugs.
 #
 # The `begin` pattern also matches a def's or block's implicit begin, so one
-# shape covers all three. A body that does anything besides `nil` (logging,
-# re-raising, a fallback value) is not matched.
-- description: &why >-
-    A broad rescue whose only statement is `nil` discards the error and reports
-    "no value", so a bug reads as an absence. Rescue the class you expect, or
-    handle the error.
+# shape covers all three. One rule per spelling of the rescue clause.
+- description: &what >-
+    A broad rescue returning nil around one no-argument call: if that call
+    raises, the caller sees "no value".
+  review: &why >-
+    Real when the method is misspelt or not defined on what the receiver can
+    be: the NoMethodError becomes nil on every run and the line never does its
+    job. Check the method exists on the receiver. Deliberate when the receiver
+    may be nil (say so with `&.`) or the call can fail for a reason you expect
+    (rescue that class instead).
   lang: ruby
-  match: begin; $B; rescue; nil; end
+  match: begin; $R.$M; rescue; nil; end
+  where:
+    $M: &cleanup { name_not: [close, unlink, delete, finish, kill] }
   tests:
     - input: |
         begin
-          a
-          b
+          file.unlnk
         rescue
           nil
         end
@@ -27,57 +36,93 @@
     # A def's implicit begin.
     - input: |
         def go
-          a
+          widget.frobnicate
         rescue
           nil
         end
       finds: 1
     # A block's implicit begin.
     - input: |
-        items.map do |i|
-          i.go
+        items.each do |i|
+          i.frobnicate
         rescue
           nil
         end
       finds: 1
+    # Releasing what may already be gone is cleanup, written on purpose.
+    - input: |
+        begin
+          file.close
+        rescue
+          nil
+        end
+      finds: 0
+    # An argument is what the rescue is about: parse-or-nil.
+    - input: |
+        begin
+          URI.parse(raw)
+        rescue
+          nil
+        end
+      finds: 0
+    # Several statements are a best-effort step, even with the error bound and
+    # dropped.
+    - input: |
+        begin
+          a.prepare
+          a.run
+        rescue => e
+          nil
+        end
+      finds: 0
     # Doing something with the error is handling it.
     - input: |
         begin
-          a
+          widget.frobnicate
         rescue
           log
           nil
         end
       finds: 0
+    # The modifier spelling is the same shape and left out on measured grounds:
+    # mature code writes it on purpose (rules/README.md).
+    - input: |
+        widget.frobnicate rescue nil
+      finds: 0
 
-- description: *why
+- description: *what
+  review: *why
   lang: ruby
-  match: begin; $B; rescue => $E; nil; end
+  match: begin; $R.$M; rescue => $E; nil; end
+  where:
+    $M: *cleanup
   tests:
     - input: |
         begin
-          a
+          widget.frobnicate
         rescue => e
           nil
         end
       finds: 1
 
-- description: *why
+- description: *what
+  review: *why
   lang: ruby
-  match: begin; $B; rescue $C; nil; end
+  match: begin; $R.$M; rescue $C; nil; end
   where:
     $C: { name: [StandardError, Exception] }
+    $M: *cleanup
   tests:
     - input: |
-        def go
-          a
+        begin
+          file.unlnk
         rescue StandardError
           nil
         end
       finds: 1
     - input: |
         begin
-          a
+          widget.frobnicate
         rescue Exception
           nil
         end
@@ -85,37 +130,30 @@
     # A named class is a decision about that error.
     - input: |
         begin
-          Integer(s)
-        rescue ArgumentError
+          widget.frobnicate
+        rescue NoMethodError
           nil
         end
       finds: 0
-    # No class at all is the rule above's. A fixture counts the whole set, so
-    # this pins that it is reported once, not twice.
-    - input: |
-        begin
-          a
-        rescue => e
-          nil
-        end
-      finds: 1
 
-- description: *why
+- description: *what
+  review: *why
   lang: ruby
-  match: begin; $B; rescue $C => $E; nil; end
+  match: begin; $R.$M; rescue $C => $E; nil; end
   where:
     $C: { name: [StandardError, Exception] }
+    $M: *cleanup
   tests:
     - input: |
         begin
-          a
+          widget.frobnicate
         rescue StandardError => e
           nil
         end
       finds: 1
     - input: |
         begin
-          a
+          widget.frobnicate
         rescue KeyError => e
           nil
         end

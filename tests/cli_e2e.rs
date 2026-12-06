@@ -6924,7 +6924,10 @@ fn an_inline_template_error_names_the_flag() {
 /// family `all` left out must not read as one that found nothing.
 #[test]
 fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
-    let dir = files(&[("widget.rb", "def load\n  read\nrescue => e\n  nil\nend\n")]);
+    let dir = files(&[(
+        "widget.rb",
+        "def load\n  file.unlnk\nrescue => e\n  nil\nend\n",
+    )]);
     let path = arg(&dir, "widget.rb");
 
     let out = rwr(&["check", "all", &path, "-j"]);
@@ -6936,9 +6939,12 @@ fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
         stderr(&out)
     );
 
+    // slop is review as well as opt-in: its findings do not fail `check`.
     let out = rwr(&["check", "slop", &path, "-j"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert_eq!(json(&out)["findings"][0]["rule"], "slop/swallowed-rescue");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let finding = &json(&out)["findings"][0];
+    assert_eq!(finding["rule"], "slop/swallowed-rescue");
+    assert!(finding["review"].is_string(), "{finding}");
     assert!(!stderr(&out).contains("opt-in"), "{}", stderr(&out));
 }
 

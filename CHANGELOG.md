@@ -7,14 +7,14 @@ unwritten.** The prefilter required every keyword in the pattern to appear in th
 `begin; $B; rescue; nil; end` never saw a def or block body with a `rescue` (an implicit
 `begin`) unless the file happened to spell `begin` elsewhere. Those files are searched now.
 
-**`slop`: an opt-in rule family for shapes generated Ruby leaves behind.** Run it by name,
-`rwr check slop app/`; `rwr check all` leaves it out and says so. Its rules are lints: they report
-and propose no edit. See [the rule pack](rules/README.md#opt-in-families-slop).
-
-**`review:` marks a lint whose findings are worth a look, not necessarily wrong.** The value says
-what makes a finding real; it prints above the rule's findings, rides on each in `-j` as `review`,
-and such findings do not make `check` exit 1. A rule cannot have both `review:` and `rewrite:`. See
-[Writing rules](docs/writing-rules.md#rules-that-only-report).
+**`review:` marks a lint whose findings are worth a look, not necessarily wrong, and `slop` is
+the first family to use it.** The value says what makes a finding real; it prints above the rule's
+findings, rides on each in `-j` as `review`, and such findings do not make `check` exit 1. A rule
+cannot have both `review:` and `rewrite:`. See
+[Writing rules](docs/writing-rules.md#rules-that-only-report). `slop` is opt-in: run it by name,
+`rwr check slop app/`; `rwr check all` leaves it out and says so. Its one rule,
+`slop/swallowed-rescue`, flags a broad rescue returning nil around a single no-argument call,
+where a misspelt method goes silent. See [the rule pack](rules/README.md#opt-in-families-slop).
 
 **`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
 parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for

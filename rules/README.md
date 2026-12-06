@@ -308,7 +308,53 @@ a lint that cries wolf gets turned off and takes the family with it; a shape
 that mature code writes on purpose does not belong here, however often it hides
 a bug.
 
+Opt-in and [review](#review-rules-worth-a-look-not-necessarily-wrong) are
+separate choices, and `slop` makes both: its rules are review rules, so their
+findings print with what makes one real and do not fail `check`.
+
+### Precision, measured
+
+Hand-checked on discourse, mastodon and rails, 2026-12-05. Each finding is
+*real* (what the rule's reason says to look for is there), *defensible* (a
+deliberate choice) or *false* (the advice is wrong for it). "Before" is the rule
+as first written, sampled at 30; "after" is every finding.
+
+| rule | before | after |
+|---|---|---|
+| `swallowed-rescue` | 199 findings; 4 real, 26 defensible, 0 false | 31 findings; 5 real, 26 defensible, 0 false |
+| `rescue-nil` | 151; 2, 28, 0 | dropped (24 when narrowed; 0, 24, 0) |
+| `fetch-nil-default` | 37; 3, 23, 4 | dropped (16 if narrowable; 0, 11, 5) |
+
+`swallowed-rescue`'s five real findings are one mistake, `file.unlind` pasted
+into five import scripts, each inside `rescue StandardError; nil`. The rule as
+first written found them among 199; narrowing to a single no-argument call on a
+receiver, and leaving out `close`, `unlink`, `delete`, `finish` and `kill`,
+keeps all five and drops what was most of the noise: parse-or-nil around a call
+with arguments (`URI.parse(raw)`), multi-statement best-effort steps, and
+cleanup. What remains defensible is a receiver that may be nil or a call doing
+I/O, which the reason tells a reader how to recognise.
+
 ## What is not here, and why
+
+**`slop/rescue-nil` (`x rescue nil`).** All 151 findings were in rails:
+discourse and mastodon run RuboCop's `Style/RescueModifier`, which already
+rejects every rescue modifier. Most were test teardown in an `ensure`, and rwr
+cannot scope a rule away from tests or `ensure` clauses: a rule constrains the
+tree, never the path, and there is no negative scope. Narrowed to the shape
+`swallowed-rescue` keeps (`$R.$M rescue nil`, not a cleanup), 24 remain, none
+real, 13 of them test teardown.
+
+**`slop/fetch-nil-default` (`h.fetch(k, nil)`).** The advice, "drop the default
+if the key is required, use `[]` if it is optional", is wrong in two places it
+fires: behind `&.`, where `fetch(k, nil)` is the readable spelling of
+`&.[](k)` (21 of the 37), and on a hash with a default or default proc,
+where `[]` returns the default and changes the result. The second cannot be
+seen syntactically. The first could, but a pattern's `.` matches `&.` too, so
+the rule cannot leave them out. Without them, 16 findings remain: none shows a
+required key, 11 are the optional-key convention, and 5 are false (four
+tests exercising `fetch` itself, one default-proc hash). A rewrite to
+`key?(k) ? h[k] : nil` is equivalent but longer and evaluates the receiver
+twice, so there is nothing to propose either.
 
 **`if !x` → `unless x`.** An `IfNode` and an `UnlessNode` are different kinds,
 so the structural diff cannot align them and falls back to re-rendering the
