@@ -4626,6 +4626,15 @@ for, and the text report says which. ERB is told apart by extension: Haml, Slim 
 fed to the ERB reader. A template with no tags is read whole, and one with a tag left open is not
 read at all, rather than up to the open tag.
 
+**Measured on discourse** (124 ERB templates), 0.7.0 against this change. `check all` reports the
+same findings and changes; the shipped pack has no finding rule that matches in a view. A finding
+rule `$R.html_safe` gives 52 findings in `.rb` both ways, plus 27 in views now, each at the right
+template bytes. `find '$R.html_safe'` gives the same 27 view matches, and its text fallback drops
+from 28 occurrences over 124 "unparsed" templates to 1 over 7. Those 7 are layouts calling `yield`
+at the top level, which Prism rejects outside a method, so they were never read by any rule and
+are now counted under every rule. `rewrite all --unsafe` writes byte-identical trees, three
+templates among them, and the whole-file check refuses nothing.
+
 *Reverses if:* a real codebase needs to accept findings in views often enough that moving the
 exception onto Ruby is the wrong cost. Then directives in templates need a scoping rule that can be
 stated in template lines, not a reuse of D72's.

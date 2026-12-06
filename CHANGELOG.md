@@ -4,16 +4,16 @@
 
 **Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
 `review:` rule and a method designator under `find`, now finds its sites in templates, at the
-template's own line and bytes, scoped by `--diff` like any other site. A bare `find` pattern searches parsed templates
-structurally too, where it called every template unparsed and text-searched it. Before, it skipped every
-template, and the template counted as read, so a `check` gate passed over views it never searched:
-expect new findings in views on your next run. A rewrite in a template is now verified as a `.rb`
-rewrite is: one that changed code beside its site, such as `foo(1) * 2` rewritten by
-`rewrite: $A + 3` into `1 + 3 * 2`, was written and exited 0, and is now refused (exit 5) with
-the template untouched. `# rwr:ignore` still has no effect in a template;
-put the exception on the Ruby the view calls. `templates_skipped` now counts a template no rule
-could read (Haml, Slim, ERB whose tags do not stitch into Ruby) under every rule, not only a
-rename.
+template's own line and bytes, scoped by `--diff` like any other site. Such rules used to skip
+every template while counting it as read, so a `check` gate passed over views it never searched:
+expect new findings in views on your next run. `# rwr:ignore` still has no effect in a template,
+so put the exception on the Ruby the view calls. A bare `find` pattern now searches parsed
+templates structurally too; it used to call every template unparsed and text-search it. A rewrite
+in a template is checked the way a `.rb` rewrite is: one that changed the code beside its site,
+such as `rewrite: $A + 3` turning `foo(1) * 2` into `1 + 3 * 2`, was written at exit 0 and is now
+refused (exit 5), with the template left as it was. `templates_skipped` now counts, under every
+rule and not only a rename, each template no rule could read (Haml, Slim, ERB whose tags do not
+stitch into Ruby).
 
 **A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
 comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
