@@ -7132,6 +7132,28 @@ fn a_renamed_template_site_is_not_residue() {
     assert_eq!(doc["residue"].as_array().map(Vec::len), Some(0), "{doc}");
 }
 
+/// A rewrite whose text holds `%>` would end its ERB tag early; the template
+/// is refused and keeps its bytes rather than written broken.
+#[test]
+fn a_rewrite_writing_tag_syntax_refuses_the_template() {
+    let original = "<p><%= foo(1) %></p>\n";
+    let dir = files(&[("a.html.erb", original)]);
+    let out = rwr(&[
+        "rewrite",
+        "foo($X)",
+        "-r",
+        "bar($X, \"%>\")",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    let refused = doc["refused"].as_array().expect("refused");
+    assert_eq!(refused.len(), 1, "{doc}");
+    assert!(refused[0]["file"].as_str().unwrap().ends_with("a.html.erb"));
+    assert_eq!(read(&dir, "a.html.erb"), original);
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]

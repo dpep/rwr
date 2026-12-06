@@ -4618,9 +4618,14 @@ with no check at all, not even a reparse: `<%= foo(1) * 2 %>` under `rewrite: $A
 `<%= 1 + 3 * 2 %>` at exit 0, while the same line in a `.rb` file was refused. `rewrite::check`
 runs as-is on the stitched program, the original parse against `apply` of the planned edits, before
 `erb::splice`; its refusals are placed in template lines by `erb::refusal`, as plan refusals were.
-Checking the stitched program rather than the template is sound because the splice copies the
-same edits into the same fragment bytes: what differs between the two is HTML and tag syntax,
-which no edit touches (an edit across tags is refused by the splice).
+Checking the stitched program rather than the template is sound only once the template is shown
+to stitch back to it. The splice copies the same edits into the same fragment bytes, and an edit
+across tags is refused by the splice, but an edit's *text* can hold tag syntax: `bar($X, "%>")`
+ends its tag at the string, and a sigil written at a tag's start or a `-` at its end changes what
+the tag is. So the spliced template is translated again and must read back as the program
+`check` verified (`erb::reads_back`), or the file is refused; each of those drops delimiter text
+from the Ruby, so the comparison sees it. It ignores blank lines and whitespace at line edges,
+which is exactly what `translate`'s trimming changes when an edit empties a tag.
 
 **Directives stay reported, never honoured.** D72's reasoning is unchanged by findings: stitching
 discards the line structure node scoping depends on. So a template finding cannot be accepted where

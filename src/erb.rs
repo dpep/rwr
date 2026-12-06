@@ -172,6 +172,26 @@ pub(crate) fn splice(
     Some(out)
 }
 
+/// Whether `template` reads back as `ruby`, the stitched program a rewrite
+/// verified. An edit's text can hold tag syntax: `%>` in a string ends its tag
+/// early, and a leading sigil or trailing `-` changes what the tag is. Each
+/// drops delimiter text from the Ruby, so the two differ. Compared line by line
+/// with blank lines and edge whitespace ignored, as `translate` trims a
+/// fragment and drops one an edit emptied.
+pub(crate) fn reads_back(template: &[u8], ruby: &[u8]) -> bool {
+    let Some(translated) = translate(template) else {
+        return false;
+    };
+    let lines = |s: &[u8]| -> Vec<Vec<u8>> {
+        s.split(|&b| b == b'\n')
+            .map(<[u8]>::trim_ascii)
+            .filter(|l| !l.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    lines(&translated.ruby) == lines(ruby)
+}
+
 /// Where a Ruby offset sits in the template, for reporting a line number.
 pub(crate) fn template_offset(translated: &Translated, ruby: usize) -> Option<usize> {
     translated.to_template(ruby, ruby).map(|(start, _)| start)
@@ -399,6 +419,29 @@ mod tests {
         }];
         let out = splice(&t, &template, &edits).expect("splices");
         assert_eq!(out, b"<h1><%= account.full_name %></h1>\n");
+    }
+
+    /// A splice reads back as the program it was verified as, an emptied tag
+    /// included; text that writes tag syntax does not.
+    #[test]
+    fn a_splice_must_read_back_as_the_verified_program() {
+        let edit = |template: &[u8], from: &str, to: &str| {
+            let t = translate(template).expect("ruby");
+            let start = memchr::memmem::find(&t.ruby, from.as_bytes()).expect("site");
+            let edits = vec![crate::rewrite::Edit {
+                start,
+                end: start + from.len(),
+                text: to.to_string(),
+            }];
+            let spliced = splice(&t, template, &edits).expect("splices");
+            let ruby = crate::rewrite::apply(&t.ruby, &edits);
+            reads_back(&spliced, ruby.as_bytes())
+        };
+        assert!(edit(b"<p><%= foo(1) %></p>", "foo", "bar"));
+        assert!(edit(b"<% debug(1) %><%= a %>", "debug(1)", ""));
+        assert!(!edit(b"<p><%= foo(1) %></p>", "1", r#"1, "%>""#));
+        assert!(!edit(b"<p><%foo(1)%></p>", "foo", "=foo"));
+        assert!(!edit(b"<p><%= foo%></p>", "foo", "foo-"));
     }
 
     #[test]

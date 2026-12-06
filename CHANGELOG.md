@@ -120,6 +120,8 @@ checks every Ruby rewrite against the whole file before writing it.
   exited 0 with the inner match unwritten.
 - **A template's `changed` entry lists its `rules`**, and the per-rule tally counts template sites.
 - **A rename no longer lists the template sites it rewrote as residue.**
+- **A template rewrite whose text holds ERB tag syntax is refused**, exit 5. `-r 'bar($X, "%>")'`
+  wrote a tag that closed inside the string, at exit 0.
 
 ## 0.7.0 — 2026-11-22
 

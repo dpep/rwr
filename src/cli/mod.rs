@@ -2982,6 +2982,16 @@ fn cmd_apply(
                 // Ruby; `splice` refuses it rather than writing HTML into an
                 // expression.
                 match crate::erb::splice(&translated, &current, &planned.edits) {
+                    // What `check` verified is the stitched program, so the
+                    // template written must read back as it.
+                    Some(next) if !crate::erb::reads_back(&next, rewritten.as_bytes()) => {
+                        refusal = Some(crate::engine::Refusal::whole(
+                            "the rewritten template does not read back as the Ruby rwr \
+                             verified: the rewrite's text holds ERB tag syntax, such as `%>`"
+                                .to_string(),
+                        ));
+                        break;
+                    }
                     Some(next) => {
                         sites += planned.sites;
                         deferred += planned.dropped;
