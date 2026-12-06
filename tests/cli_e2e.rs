@@ -5609,17 +5609,53 @@ fn an_instance_variable_an_ancestor_uses_refuses() {
     assert!(stderr(&out).contains("sizing.rb"), "{}", stderr(&out));
 }
 
-/// A multiple assignment's target cannot be rewritten as a variable read, so
-/// the rename refuses rather than leave it behind.
+/// An assignment target -- a multiple assignment's, `rescue =>`'s -- cannot be
+/// rewritten as a variable read, so the rename refuses rather than leave it.
 #[test]
-fn an_instance_variable_in_a_multiple_assignment_refuses() {
-    let source = "class Widget\n  attr_reader :size\n\n  def initialize\n    \
-                  @size, @n = 1, 2\n  end\nend\n";
-    let dir = fixture(source);
-    let out = rename_size(dir.path());
-    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
-    assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
-    assert!(stderr(&out).contains("line 5"), "{}", stderr(&out));
+fn an_instance_variable_as_an_assignment_target_refuses() {
+    for target in ["@size, @n = 1, 2", "go\n  rescue => @size\n    nil"] {
+        let source = format!(
+            "class Widget\n  attr_reader :size\n\n  def initialize\n    {target}\n  end\nend\n"
+        );
+        let dir = fixture(&source);
+        let out = rename_size(dir.path());
+        assert_eq!(out.status.code(), Some(5), "{target}: {}", stderr(&out));
+        assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
+        assert!(
+            stderr(&out).contains("is an assignment target"),
+            "{}",
+            stderr(&out)
+        );
+    }
+}
+
+/// A view's `@size` is its controller's variable, not the model's, and a bare
+/// `@size` pattern is a search, not a rename: neither reports the variable.
+#[test]
+fn an_instance_variable_outside_the_rename_is_not_residue() {
+    let dir = files(&[
+        (
+            "widget.rb",
+            "class Widget\n  attr_reader :size\n\n  def initialize\n    @size = 1\n  end\nend\n",
+        ),
+        ("app/views/show.html.erb", "<p><%= @size %></p>\n"),
+    ]);
+    let args = ["check", "Widget#size", "-r", "dimension", "."];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(1), "{}", stderr(&text));
+    assert_eq!(doc["residue"], serde_json::json!([]), "{doc}");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_rwr"))
+        .args(["find", "@size", "widget.rb", "-j"])
+        .current_dir(dir.path())
+        .output()
+        .expect("binary runs");
+    assert_eq!(
+        json(&out)["residue"],
+        serde_json::json!([]),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// A hand-written reader names its variable by convention only, so renaming

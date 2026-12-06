@@ -246,8 +246,8 @@ Where rwr cannot move the variable safely, the rename is refused (exit 5) and
 nothing is written:
 
 - `@caption` is already a variable of those instances, so the two would merge;
-- `@label` is a multiple-assignment target (`@label, @x = ...`): split the
-  assignment and rerun;
+- `@label` is an assignment target (`@label, @x = ...`, `rescue => @label`):
+  assign it on its own line and rerun;
 - an ancestor, or a module also included elsewhere, uses `@label`: its methods
   run on objects the rename does not cover.
 
@@ -255,7 +255,8 @@ A `@label` in a class method is the class object's own variable and is left
 alone. One in a block that may run with another `self` (a `before_save { }`
 in the class body, `define_method`, `instance_eval`) is reported as
 `instance_variable` residue, and so is `instance_variable_get(:@label)`, as a
-`symbol`.
+`symbol`. A view's `@label` is its controller's variable, not the model's, and
+is not reported.
 
 ## Read the residue report
 

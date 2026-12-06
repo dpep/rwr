@@ -193,8 +193,9 @@ then rerun.
 **An `attr_*` rename carries its instance variable.** `@label` moves in the
 instance methods of the class, its subclasses and a concern only they include;
 a hand-written `def label` leaves `@label` alone. It refuses (exit 5, nothing
-written) when `@caption` is already in use, when `@label` is a
-multiple-assignment target (split it and rerun), or when an ancestor or a shared
+written) when `@caption` is already in use, when `@label` is an
+assignment target (`@label, @x = ...`, `rescue => @label`: assign it on its own
+line and rerun), or when an ancestor or a shared
 module uses `@label`. A `@label` in a class-body block (`before_save { }`,
 `define_method`) or `instance_eval` comes back as `instance_variable` residue;
 check whether that block runs on an instance.

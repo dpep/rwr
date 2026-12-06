@@ -223,8 +223,8 @@ fn shadowed(scopes: &[(usize, usize, Vec<String>)], offset: usize, name: &str) -
 ///
 /// Three ways, each a variable the rename could neither move nor leave: the new
 /// name is already a variable of an instance the rename covers, so the two would
-/// merge; the old one is a multiple-assignment target, which no template can
-/// rewrite; or it is used where the code also runs on instances outside the
+/// merge; the old one is an assignment target (`@a, @b =`, `rescue =>`),
+/// which no template can rewrite; or it is used where the code also runs on instances outside the
 /// rename -- an ancestor, or a module included beyond it.
 fn ivar_conflict(
     root: &ruby_prism::Node<'_>,
@@ -267,8 +267,8 @@ fn ivar_conflict(
                 && matches!(node, ruby_prism::Node::InstanceVariableTargetNode { .. })
             {
                 Some(format!(
-                    "`{old}` is a multiple-assignment target, which rwr cannot rename; \
-                     split the assignment and rerun"
+                    "`{old}` is an assignment target (`@a, @b =`, `rescue =>`), which rwr \
+                     cannot rename; assign it on its own line and rerun"
                 ))
             } else {
                 None
@@ -1275,14 +1275,20 @@ impl Engine {
             let Some(p_root) = matcher::pattern_root(&p_node) else {
                 continue;
             };
-            let anchors = residue::anchors(&p_root, prepared, &rule.constraints);
+            // A carried variable is accounted for by its read rule alone, and
+            // only where the rename carries it: a bare `@size` pattern, or a
+            // view's `@size`, is not this variable.
+            let anchors = match (&rule.scope.backing, &rule.scope.inside) {
+                (Some(backing), Some(class))
+                    if p_root.as_instance_variable_read_node().is_some()
+                        && ctx.hierarchy.backs(class, &backing.name) =>
+                {
+                    vec![format!("@{}", backing.name).into_bytes()]
+                }
+                (Some(_), _) => continue,
+                _ => residue::anchors(&p_root, prepared, &rule.constraints),
+            };
             if anchors.is_empty() {
-                continue;
-            }
-            // A variable the rename does not carry is nobody's residue.
-            if let (Some(backing), Some(class)) = (&rule.scope.backing, &rule.scope.inside)
-                && !ctx.hierarchy.backs(class, &backing.name)
-            {
                 continue;
             }
             let mut occurrences = residue::find(&parsed.node(), &anchors, reported, current);

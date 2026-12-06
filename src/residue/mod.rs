@@ -485,11 +485,6 @@ pub(crate) fn anchors(
     if constraints.values().any(|c| c.macro_writer.is_some()) {
         return Vec::new();
     }
-    // An instance variable is anchored on itself, sigil and all: `@size` is
-    // not a mention of the method `size`.
-    if let Some(ivar) = pattern.as_instance_variable_read_node() {
-        return vec![ivar.name().as_slice().to_vec()];
-    }
     // A `def` names exactly what it renames, and is the shape a hand-written
     // rename most obviously takes. Without this the rule claimed completeness --
     // `defines_a_method` says a DefNode does -- and then had nothing to search

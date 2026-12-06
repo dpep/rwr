@@ -4905,6 +4905,10 @@ neither move one nor leave it.
   splits this one's.
 - **Reported, not rewritten:** `instance_variable_get(:@size)` and `"@size"`, as `symbol` and
   `string`, the way D85 treats a literal name handed to a dispatcher.
+- **Not reported:** a template's `@size`, which is its controller's or component's, and any
+  `@size` outside the covered classes. The variable's residue comes from the engine for the read
+  rule alone, not from `residue::anchors`, so a bare `find '@size'` and the template passes stay
+  as they were.
 
 **The hierarchy walks up as well as down for this.** A grandparent's file need not name the anchor,
 so the walk down never parses it, and the guard answered "no ancestor uses `@size`" without having
