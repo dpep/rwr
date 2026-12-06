@@ -439,8 +439,11 @@ rwr rewrite '$D.has_key($K)' -r '$K in $D'
 
 A rule without `lang:` is Ruby and never touches a `.py` file, even where its
 pattern happens to parse as Python. A file holds rules of one language. The
-inline form runs on each language where both pattern and template are valid,
-and names the files of the other in `not_searched`. A rule set names the files
+inline form runs on each language where both pattern and template are valid.
+Where the pattern is not valid in a language, that language's files are named
+in `not_searched`. Where the pattern matches but the template cannot be written
+(a deletion, or Ruby that is not Python), each file holding a match is refused,
+exit 5, and the other language is still written. A rule set names the files
 of a language it has no rule for the same way, and if that leaves nothing in
 scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
 

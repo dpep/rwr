@@ -135,9 +135,9 @@ reach Ruby gives `memoize def m # rwr:ignore ...`. Between two decorators it
 covers nothing and is reported stale. A marker inside a string is never a
 directive: rwr reads comments from the Python tokenizer, not the text.
 
-`find` takes a bare pattern, which has no rule id for a directive to name, so it
-reads no directives in either language. Python `check` and `rewrite` are not
-built yet.
+`check` and `rewrite` honour Python directives as they honour Ruby ones. `find`
+takes a bare pattern, which has no rule id for a directive to name, so it reads
+no directives in either language.
 
 ## A rename cannot be accepted in part
 
@@ -174,7 +174,7 @@ directives have nothing left to accept, in text and in `-j`:
 
 ```
 rwr: 2 finding(s) accepted by rwr:ignore directive(s)
-rwr: 1 stale rwr:ignore directive(s) -- nothing left to accept there:
+rwr: 1 stale rwr:ignore rule id(s) -- nothing left to accept there:
   app/models/order.rb:14: style/return-nil -- delete the comment
 ```
 
@@ -186,7 +186,7 @@ a suppression list becoming a permanent monument to work nobody did.
 `unknown_suppressions`, separately from stale:
 
 ```
-rwr: 1 rwr:ignore directive(s) name a rule this run does not have, so they suppressed nothing:
+rwr: 1 rwr:ignore rule id(s) name a rule this run does not have, so they suppressed nothing:
   app/models/order.rb:14: style/return_nil -- did you mean `style/return-nil`?
 ```
 

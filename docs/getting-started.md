@@ -61,8 +61,8 @@ rwr find --lang python 'Account.objects' .
 - `check` and `rewrite` run Python too: an inline pattern and template run on
   each language they are valid in, and a rule file says `lang: python`
   ([Writing rules](writing-rules.md#python-rules-experimental)).
-- Not built yet for Python: residue. A Python `find` says so rather than
-  reporting nothing. `# rwr:ignore` reads as in Ruby
+- Not built yet for Python: residue. A Python `find` says so in
+  `not_computed` rather than reporting nothing. `# rwr:ignore` reads as in Ruby
   ([Suppressing findings](suppressing.md#in-python)); `find` honours none in
   either language, since a bare pattern has no rule id. `Account#name` is a
   Ruby method; `--lang python` refuses it.
@@ -359,7 +359,13 @@ move the exit code, so it never fails the gate on its own.
 | 2 | usage or I/O error, a path that does not exist included |
 | 3 | the pattern or rule is wrong, or nothing in scope was searched |
 | 4 | retryable — an edit sat inside a wider one; **run again** |
-| 5 | refused — ambiguity, and zero edits were made |
+| 5 | refused — rwr declined to guess |
+
+**A refusal is per file.** A refused file keeps its bytes and is listed under
+`refused` in `-j`, with the reason and, where it has one, the line. Every other
+file is still written. A rename is the exception: it is one edit across many
+files, so a refusal anywhere in it refuses the whole rename and nothing is
+written.
 
 `rewrite` never exits 1: having applied whatever there was to apply is success.
 It reports falling short with 4 or 5 instead. So a rewrite that matched nothing
