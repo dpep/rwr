@@ -400,8 +400,10 @@ and names the files of the other in `not_searched`.
   lines inside a string, whose value would change.
 - **Refused, rather than guessed:** keyword arguments that matched in another
   order than the source has them, a comment inside the match that no capture
-  writes back, and quotes, backslashes, `#` or newlines inside an f-string's
-  braces. A rewritten file must reparse, or none of its edits are written.
+  writes back, quotes, backslashes, `#` or newlines inside an f-string's
+  braces, and any edit inside an f-string's `{expr=}` field, which prints its
+  own source text. A rewritten file must reparse, or none of its edits are
+  written.
 
 ## There are no per-rule options
 

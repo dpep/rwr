@@ -4299,7 +4299,9 @@ an expression only the string case can change meaning.
 the source has them, or a positional argument written after a keyword (re-rendering would change
 evaluation order; D127); a `**$K` whose keywords another argument separates; a comment inside the
 match that no written-back capture contains; quotes, backslashes, `#` or newlines written inside an
-f-string's braces, which Python before 3.12 rejects. A match inside an edit already made is dropped
+f-string's braces, which Python before 3.12 rejects; any edit inside an f-string's `{expr=}` field,
+which prints its own source text, so the output changes while both verifications, which compare
+trees, pass. A match inside an edit already made is dropped
 and counted (D15, exit 4) without being rendered -- rendering every level of a deep nest would cost
 the square of its depth -- so it is counted whether or not it would have changed anything, which can
 only overstate what a rerun has left.

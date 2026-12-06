@@ -29,8 +29,10 @@ use super::matcher::{self, Bound, Hit, Span};
 use super::pattern::{Arity, Pattern};
 use ruff_python_ast::comparable::ComparableExpr;
 use ruff_python_ast::token::{TokenKind, Tokens};
-use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
-use ruff_python_ast::{Expr, ModModule};
+use ruff_python_ast::visitor::source_order::{
+    SourceOrderVisitor, walk_expr, walk_interpolated_string_element,
+};
+use ruff_python_ast::{Expr, InterpolatedStringElement, ModModule};
 use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
@@ -57,6 +59,9 @@ pub(crate) enum Refusal {
     /// An edit inside an f-string would write a quote, backslash, `#` or
     /// newline into a replacement field, which Python before 3.12 rejects.
     InsideFString { at: String },
+    /// The match is inside an f-string's `{expr=}` field, which prints its
+    /// own source text: any edit there changes the program's output.
+    DebugField { at: String },
     /// The rendering is not its template with the captures put back: valid
     /// Python that means something other than the rule says.
     TemplateMismatch { at: String, text: String },
@@ -89,6 +94,12 @@ impl std::fmt::Display for Refusal {
                 f,
                 "{at}: the replacement would put a quote, backslash, `#` or newline inside an \
                  f-string, which Python before 3.12 cannot parse"
+            ),
+            Refusal::DebugField { at } => write!(
+                f,
+                "{at}: the match is inside an f-string's `=` field, which prints its own source \
+                 text, so rewriting it would change the output -- drop the `=` or rewrite this \
+                 site by hand"
             ),
             Refusal::TemplateMismatch { at, text } => write!(
                 f,
@@ -416,15 +427,30 @@ impl Site<'_, '_> {
     }
 }
 
-/// Ranges of every f-string and t-string in the module.
-struct Literals(Vec<TextRange>);
+/// Ranges in the module that constrain an edit inside them.
+#[derive(Default)]
+struct Literals {
+    /// Every f-string and t-string.
+    strings: Vec<TextRange>,
+    /// The expression of every `{expr=}` field, whose text is printed.
+    debug: Vec<TextRange>,
+}
 
 impl<'a> SourceOrderVisitor<'a> for Literals {
     fn visit_expr(&mut self, expr: &'a Expr) {
         if matches!(expr, Expr::FString(_) | Expr::TString(_)) {
-            self.0.push(expr.range());
+            self.strings.push(expr.range());
         }
         walk_expr(self, expr);
+    }
+
+    fn visit_interpolated_string_element(&mut self, element: &'a InterpolatedStringElement) {
+        if let InterpolatedStringElement::Interpolation(i) = element
+            && i.debug_text.is_some()
+        {
+            self.debug.push(i.expression.range());
+        }
+        walk_interpolated_string_element(self, element);
     }
 }
 
@@ -453,7 +479,7 @@ pub(crate) fn plan(
         .filter(|t| t.kind() == TokenKind::Comment)
         .map(Ranged::range)
         .collect();
-    let mut literals = Literals(Vec::new());
+    let mut literals = Literals::default();
     literals.visit_body(&parsed.syntax().body);
 
     // Outermost first, so a match inside an edit already made is dropped and
@@ -501,8 +527,11 @@ pub(crate) fn plan(
                 at: at(src, c.start().to_usize()),
             });
         }
+        if literals.debug.iter().any(|d| d.contains_range(range)) {
+            return Err(Refusal::DebugField { at: at(src, start) });
+        }
         if literals
-            .0
+            .strings
             .iter()
             .any(|l| l.contains_range(range) && *l != range)
             && rendered.text.contains(['\'', '"', '\\', '#', '\n'])
@@ -717,6 +746,13 @@ mod tests {
             ("f($X)", "g($X)", "f(f(1))\n", "g(f(1))\n"),
             // An attribute-name capture written back as a name.
             ("$O.$M()", "call($O, $M)", "a.b()\n", "call(a, b)\n"),
+            // A `=` field's format spec is not part of the printed text.
+            (
+                "old($X)",
+                "new($X)",
+                "f\"{x=:{old(a)}}\"\n",
+                "f\"{x=:{new(a)}}\"\n",
+            ),
         ];
         for (pattern, template, src, want) in cases {
             assert_eq!(
@@ -779,6 +815,15 @@ mod tests {
                 "f\"{a.upper()}\"\n",
                 "f-string",
             ),
+            // A `=` field prints its own source text, so any edit inside
+            // changes the output, and both verifications compare trees.
+            (
+                "$D.has_key($K)",
+                "$K in $D",
+                "print(f\"{d.has_key(k)=}\")\n",
+                "`=` field",
+            ),
+            ("old($X)", "new($X)", "t\"{ g(old(a)) = }\"\n", "`=` field"),
         ];
         for (pattern, template, src, needle) in cases {
             let p = Pattern::prepare(pattern).expect("pattern");
