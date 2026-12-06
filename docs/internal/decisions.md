@@ -4232,7 +4232,7 @@ Python `check`/`rewrite` call `python::directives::directives`.
 and expect them to cover something. That would argue for a wider Python unit, but only together
 with the same change to Ruby's `elsif`/`else`, never for Python alone.
 
-## DNEXT - Python `check` and `rewrite`: `lang:` on rules, whole-site re-rendering, verified twice
+## D135 - Python `check` and `rewrite`: `lang:` on rules, whole-site re-rendering, verified twice
 
 **Decided.** The second Python capability under D132, after `find` (D133).
 
