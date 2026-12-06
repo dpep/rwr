@@ -6708,3 +6708,32 @@ fn a_diff_that_misses_a_packs_language_is_not_searching_nothing() {
     let out = run("rb.yml");
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
 }
+
+/// A template that is Ruby but not Python declines every Python site the
+/// pattern matches, as a deletion does: the Ruby half is written, and each
+/// matched Python file is refused rather than counted as not searched.
+#[test]
+fn a_ruby_only_template_refuses_the_python_sites_it_matches() {
+    let dir = files(&[("a.rb", "f(1)\n"), ("b.py", "f(1)\n")]);
+    let out = rwr(&[
+        "rewrite",
+        "f($X)",
+        "-r",
+        "g($X) if $X",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(read(&dir, "a.rb"), "g(1) if 1\n");
+    assert_eq!(read(&dir, "b.py"), "f(1)\n");
+    assert_eq!(doc["refused"][0]["line"], 1, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not valid Python"),
+        "{doc}"
+    );
+    assert_eq!(doc["not_searched"].as_array().map(Vec::len), Some(0));
+}

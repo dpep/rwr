@@ -1297,8 +1297,9 @@ fn python_pattern(pattern: &str, what: &str) -> Result<python::Pattern, String> 
 
 /// Why an inline pattern and template do not run in Python, given the error
 /// the Python engine gave for them, and whether it is the template rwr
-/// declines for a pattern it can match. Only then are there Python sites rwr
-/// found and will not change; otherwise Python files were never matched.
+/// declines for a pattern it can match -- as Python syntax or otherwise. Only
+/// then are there Python sites rwr found and will not change; otherwise Python
+/// files were never matched.
 fn python_inline_problem(pattern: &str, template: &str, engine: &str) -> (String, bool) {
     if let Err(why) = python_pattern(pattern, "pattern") {
         return (why, false);
@@ -1306,7 +1307,7 @@ fn python_inline_problem(pattern: &str, template: &str, engine: &str) -> (String
     if !template.trim().is_empty()
         && let Err(python::PatternError::Syntax(why)) = python::Pattern::prepare(template)
     {
-        return (format!("the template is not valid Python: {why}"), false);
+        return (format!("the template is not valid Python: {why}"), true);
     }
     (engine.to_string(), true)
 }

@@ -62,8 +62,8 @@ for. A scope with no files at all is unchanged, and so is a `--diff`/`--since` r
 touched only the other language: a Ruby pack on a Python-only change exits 0.
 
 **An inline rewrite that cannot be written in Python refuses the Python sites it matches.** In a
-tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) rewrote Ruby and
-exited 0. It still rewrites Ruby, and now lists each Python file holding a match under `refused`
+tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) or a Ruby-only
+template such as `-r 'g($X) if $X'` rewrote Ruby and exited 0. It still rewrites Ruby, and now lists each Python file holding a match under `refused`
 and exits 5. A pattern Python cannot match at all, such as a statement, is still only counted under
 `not_searched`.
 
