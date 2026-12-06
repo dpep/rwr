@@ -85,6 +85,17 @@ pub(crate) struct Rule {
     #[serde(default, rename = "unsafe")]
     pub unsafe_because: Option<String>,
 
+    /// What makes a finding of this rule real, when a match is worth a look
+    /// rather than wrong on sight.
+    ///
+    /// Present means review, and the value is the reason, as with `unsafe:`. A
+    /// review finding is reported with its reason and does not fail `check`: a
+    /// lint that admits what it cannot know gets read, and one that gates on a
+    /// guess gets turned off. Only on a rule that proposes no edit -- a review
+    /// is a question, and a rewrite would be its answer.
+    #[serde(default)]
+    pub review: Option<String>,
+
     /// Fixtures pinning what this rule does, run by `rwr test`.
     ///
     /// Not an option (D57): a fixture parameterizes nothing and cannot change
@@ -1487,7 +1498,7 @@ fn load_file(path: &Path, id: &str) -> Result<Vec<Rule>, RuleError> {
 
 /// The keys a `lang: python` rule takes; the rest of `Rule`'s are refused for it.
 const PYTHON_KEYS: &str =
-    "`id`, `description`, `match`, `rewrite`, `lang`, `where`, `unsafe`, `tests`";
+    "`id`, `description`, `match`, `rewrite`, `lang`, `where`, `unsafe`, `review`, `tests`";
 
 /// serde's unknown-field message for a Python rule, listing Python's keys in
 /// place of every key `Rule` has -- `scope` and `ruby` would only be refused.
@@ -1570,6 +1581,28 @@ fn parse(raw: &str, id: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
         if rule.id.is_none() {
             rule.id = Some(id.to_string());
         }
+    }
+    if rules
+        .iter()
+        .any(|r| r.review.is_some() && r.rewrite.is_some())
+    {
+        return Err(malformed(
+            "`review:` marks a finding to look into and `rewrite:` makes an edit -- a rule \
+             cannot ask the question and answer it; drop one"
+                .to_string(),
+        ));
+    }
+    // A finding reports under its rule's id, so the rules sharing one must
+    // agree on whether its findings are a review.
+    if rules
+        .iter()
+        .any(|a| rules.iter().any(|b| a.id == b.id && a.review != b.review))
+    {
+        return Err(malformed(
+            "rules sharing an id disagree on `review:` -- they report as one rule, so mark \
+             each the same way (a YAML anchor keeps them in step)"
+                .to_string(),
+        ));
     }
     Ok(rules)
 }
@@ -2191,6 +2224,22 @@ mod tests {
         let rules = load_all(path.to_str().expect("utf8"), None).expect("rule set");
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[1].pattern, "$R.display_name");
+    }
+
+    /// Findings report under their rule's id, so rules sharing one must agree
+    /// on `review:`; rules that name themselves apart need not.
+    #[test]
+    fn rules_sharing_an_id_agree_on_review() {
+        let set = |second: &str| {
+            parse(
+                &format!("- review: why\n  match: a($X)\n- {second}match: b($X)\n"),
+                "t",
+                "t",
+            )
+        };
+        assert!(set("review: why\n  ").is_ok());
+        assert!(set("").is_err_and(|e| e.to_string().contains("review")));
+        assert!(set("id: other\n  ").is_ok());
     }
 
     #[test]

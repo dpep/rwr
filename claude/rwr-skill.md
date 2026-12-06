@@ -56,7 +56,9 @@ The document is one shape across the verbs:
 Current `schema` is `9`: `refused` lists `{file, line?, reason}` for every file
 rwr declined -- read it whenever the exit is 5. `check`/`rewrite` carry
 `languages`, `not_searched` and `not_computed` too, and `findings` rows carry
-`lang`.
+`lang`. A finding from a rule marked `review:` also carries `review`, the
+sentence saying what makes it real: check that before acting, since such
+findings are worth a look rather than wrong on sight and do not fail `check`.
 
 **`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
 extension; every match row carries `lang`. `not_searched` counts files of a
@@ -567,6 +569,9 @@ look for `would rewrite N site(s)`; never conclude from the exit code alone.**
 A rule with no `rewrite:` is a **finding**: it prints its matches with its
 `description` and proposes no edit, and still exits 1 so a gate can act on it.
 Use it for shapes where the right answer depends on something rwr cannot see.
+Marked `review:` (the value says what makes a finding real), its findings are
+worth a look rather than wrong, print in their own block, and do not fail
+`check`; it cannot also have `rewrite:`.
 
 `contains:` puts a whole sub-pattern inside a constraint, with shared
 metavariables required to refer to the same thing:

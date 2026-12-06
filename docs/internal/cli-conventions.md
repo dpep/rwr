@@ -54,6 +54,10 @@ is the reason to prefer them in any script.
   files that caused it in `refused`. An inline run whose Python template rwr declines (a deletion,
   say) while its pattern matches lists each Python file holding a matched site there too, since
   those sites stay unchanged; a pattern Python cannot match at all is `not_searched`, as on `find`.
+- **A `findings` row from a rule marked `review:` carries `review`**, the rule's sentence on what
+  makes the finding real; it is absent on every other row, so the schema number did not move. Such
+  findings do not make `check` exit 1. A consumer gating on findings should gate on the exit code,
+  or skip rows that carry `review`.
 
 `rwr test` stopping before any case runs (a rule that does not load, no fixtures) still answers
 `-j`/`-J` with its document, `error` set and no cases.
@@ -80,7 +84,7 @@ commit where a rule correctly matches nothing. ast-grep splits `run` (grep polar
 |---|---|---|---|---|---|---|
 | `find` | matched | no match | error | pattern/rule parse error | — | refused |
 | `rewrite` | applied, or nothing to apply | rename half applied | error | pattern/rule parse error | retryable | refused |
-| `check` | clean | violations found | error | pattern/rule parse error | — | refused |
+| `check` | clean, or only `review:` findings | violations found | error | pattern/rule parse error | — | refused |
 
 **`rewrite` returns 1 for one thing only: a half-applied rename** (D122) — it moved call sites
 and no definition, so the edit it made is real but the rename is not finished. Otherwise having

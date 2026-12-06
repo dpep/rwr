@@ -166,7 +166,9 @@ That is `performance/possible-n-plus-one`, which narrows discourse's 637
 `description` and proposes nothing, for shapes where the right answer depends on
 something rwr cannot see — `.size` on a relation is `count` unloaded and `length`
 loaded, and only the caller knows which was meant. Findings make `check` exit 1
-like edits do; a lint that exits 0 gates nothing.
+like edits do; a lint that exits 0 gates nothing. A rule marked `review:` is the
+exception: its findings are worth a look, not necessarily wrong, print with the
+sentence saying what makes one real, and leave the exit code alone.
 
 **Deletion** is `-d`, or an empty `rewrite:`; `-r ''` means the same. Removing a
 definition takes the doc comment above it and one of the blank lines that

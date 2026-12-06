@@ -4451,3 +4451,42 @@ everything in it.
 *Reverses if:* a second axis of opt-in appears (per rule rather than per family), or the families
 in `all` become something users pick from routinely. Then selection wants a real expression, not a
 marker file.
+
+## DNEXT - `review:` marks a finding worth a look, not necessarily wrong
+
+**Decided.** A rule key, modelled on `unsafe:`: present means review, and the value is the reason,
+which must say what makes a finding real. A review rule's findings print in their own block,
+labelled "worth a look, not necessarily wrong", under the reason; `-j` carries the reason on each
+such finding as `review`, absent on every other finding. They do not make `check` exit 1. A plain
+finding in the same run still does.
+
+**Why a key and not a softer exit or a flag.** Some shapes hide real bugs at a rate worth reading
+and not worth gating on: a broad rescue whose body is `nil` hid misspelt `unlink` calls in a real
+app's import scripts, among many deliberate best-effort cleanups. A lint like that gates nothing
+useful -- it fails every build until someone turns it off, and takes its true positives with it.
+What it can do is admit what it cannot know and say what to check, which is a property of the
+rule, so it lives in the rule file beside `unsafe:` (D57: no options, the rule *is* the option).
+
+**Independent of opt-in.** Opt-in (the family's `OPTIONAL`) decides whether `all` runs a rule;
+review decides what its findings mean. `slop` is both; a review rule could ship in `all`, and an
+opt-in family could gate.
+
+**Not with `rewrite:` -- refused at load.** A review finding is a question and a rewrite is an
+answer. A rewrite that might be wrong is what `unsafe:` describes; a rewrite whose match might not
+be a problem at all should not write anything. Refusing beats either reading of the pair.
+
+**Rules sharing an id agree on it, checked at load.** A finding reports under its rule's id, and a
+set (D54) reports as one rule, so a set half marked would print one block's reason over the other
+half's findings. Rules that name themselves apart need not agree.
+
+**`rwr test` is unchanged.** `finds:` counts every finding, review or not: a fixture pins what the
+rule matches, and whether a match gates is how a run reads it, as with `unsafe:` holdback (D69).
+
+**JSON: additive, schema unchanged.** `review` is absent unless set, so a document with no review
+rule in it is byte-for-byte what it was, and a consumer that never heard of the field reads every
+finding as it did before. The one it then misreads is the consumer that gates on
+`findings.length` rather than the exit code, and only for a rule it chose to run.
+
+*Reverses if:* review findings become a significant share of what users run and a consumer gating
+on `findings` is surprised often enough to matter. Then review findings move to their own array and
+the schema number moves with them.

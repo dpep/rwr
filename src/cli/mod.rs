@@ -874,23 +874,44 @@ fn text_residue(
 /// Print what the finding rules flagged.
 ///
 /// Separate from the edit list because it is a different kind of answer: these
-/// are shapes a human has to judge, not changes a tool is proposing.
-fn report_findings(findings: &[Finding]) {
-    if findings.is_empty() {
-        return;
+/// are shapes a human has to judge, not changes a tool is proposing. A review
+/// rule's findings get their own block, with the reason that makes one real.
+fn report_findings(findings: &[Flagged]) {
+    let (asked, flagged): (Vec<&Flagged>, Vec<&Flagged>) =
+        findings.iter().partition(|f| f.review.is_some());
+    if !flagged.is_empty() {
+        println!(
+            "\n{} finding(s) for review, no edit proposed:",
+            flagged.len()
+        );
+        report_finding_groups(&flagged);
     }
-    let mut rules: Vec<&str> = findings.iter().map(|f| f.rule.as_str()).collect();
+    if !asked.is_empty() {
+        println!(
+            "\n{} finding(s) worth a look, not necessarily wrong (these do not fail `check`):",
+            asked.len()
+        );
+        report_finding_groups(&asked);
+    }
+}
+
+/// Each rule's findings under its description, and its `review:` reason if any.
+fn report_finding_groups(findings: &[&Flagged]) {
+    let mut rules: Vec<&str> = findings.iter().map(|f| f.finding.rule.as_str()).collect();
     rules.sort_unstable();
     rules.dedup();
-    println!(
-        "\n{} finding(s) for review, no edit proposed:",
-        findings.len()
-    );
     for rule in rules {
-        let mine: Vec<&Finding> = findings.iter().filter(|f| f.rule == rule).collect();
-        let note = mine.first().map_or("", |f| f.note.as_str());
+        let mine: Vec<&Flagged> = findings
+            .iter()
+            .copied()
+            .filter(|f| f.finding.rule == rule)
+            .collect();
+        let note = mine.first().map_or("", |f| f.finding.note.as_str());
         println!("\n  {rule} — {note}");
-        for f in mine.iter().take(RESIDUE_DETAIL_CAP) {
+        if let Some(why) = mine.first().and_then(|f| f.review) {
+            println!("    review: {why}");
+        }
+        for f in mine.iter().take(RESIDUE_DETAIL_CAP).map(|f| f.finding) {
             println!("    {}:{}:{}: {}", f.file, f.line, f.col, f.text);
         }
         if mine.len() > RESIDUE_DETAIL_CAP {
@@ -1233,6 +1254,18 @@ struct Found {
     via: Option<&'static str>,
     /// `ruby` or `python`.
     lang: &'static str,
+}
+
+/// A finding as reported: the engine's row, and its rule's `review:` reason.
+///
+/// Absent on a finding that is a violation, so a document with no review rule
+/// in it reads as it always did.
+#[derive(Debug, Serialize)]
+struct Flagged<'a> {
+    #[serde(flatten)]
+    finding: &'a Finding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<&'a str>,
 }
 
 /// Files of a language that were in scope and not searched, and why.
@@ -1964,7 +1997,7 @@ struct Report<'a> {
     rwr_version: &'static str,
     changed: &'a [Changed],
     /// Matches of rules that propose no edit -- lints rather than rewrites.
-    findings: &'a [Finding],
+    findings: &'a [Flagged<'a>],
     /// Occurrences the rule could not account for.
     ///
     /// Three states, because an empty list would otherwise mean two opposite
@@ -3144,6 +3177,19 @@ fn cmd_apply(
         .flat_map(|o| o.scanned.flagged.iter().cloned())
         .collect();
     findings.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    // Rules sharing an id agree on `review:` (checked at load), so the id says.
+    let reviews: std::collections::HashMap<&str, &str> = rules
+        .iter()
+        .chain(python_rules)
+        .filter_map(|r| Some((r.id.as_deref()?, r.review.as_deref()?)))
+        .collect();
+    let flagged: Vec<Flagged> = findings
+        .iter()
+        .map(|finding| Flagged {
+            finding,
+            review: reviews.get(finding.rule.as_str()).copied(),
+        })
+        .collect();
 
     let mut left_over: Vec<Residue> = every()
         .flat_map(|o| o.scanned.residue.iter().cloned())
@@ -3169,7 +3215,7 @@ fn cmd_apply(
                     println!("{}:{}:{}: {}", f.file, f.line, f.col, f.text);
                 }
             } else {
-                report_findings(&findings);
+                report_findings(&flagged);
             }
             report_by_rule(&changed);
             report_signatures(&findings);
@@ -3238,7 +3284,7 @@ fn cmd_apply(
                 schema: REPORT_SCHEMA,
                 rwr_version: env!("CARGO_PKG_VERSION"),
                 changed: &changed,
-                findings: &findings,
+                findings: &flagged,
                 residue: engine.claims_completeness().then_some(left_over.as_slice()),
                 rejections: common.explain.then_some(rejections.as_slice()),
                 languages: &languages,
@@ -3373,7 +3419,9 @@ fn cmd_apply(
     if !half_applied.is_empty() {
         return Exit::Negative.into();
     }
-    if write || (changed.is_empty() && findings.is_empty()) {
+    // A review finding is a question, not work to do: it never fails `check`.
+    let gating = flagged.iter().any(|f| f.review.is_none());
+    if write || (changed.is_empty() && !gating) {
         Exit::Ok.into()
     } else {
         Exit::Negative.into()

@@ -243,6 +243,7 @@ matches nothing.
 | `id:` | what the rule is called in reports; defaults to the file's stem, or its path within a pack |
 | `ruby:` | the lowest Ruby version this rule's *output* parses on |
 | `unsafe:` | why the rewrite can change behaviour (below) |
+| `review:` | what makes a finding real, for a lint worth a look rather than wrong on sight (below) |
 | `tests:` | fixtures (below) |
 
 An unknown key is refused rather than ignored: `wher:` for `where:` would
@@ -264,6 +265,20 @@ undetected version holds the rule back rather than assuming the newest.
 A rule with no `rewrite:` is a **finding**: it prints its matches with its
 `description`, proposes no edit, and still exits 1 so a gate can act on it. Use
 it where the right answer depends on something rwr cannot see.
+
+When a match is worth a look but not wrong on sight, mark it `review:` and say
+what makes one real:
+
+```yaml
+review: >-
+  Real when the rescued call can fail for a reason nobody meant to allow.
+```
+
+Its findings print in their own block, "worth a look, not necessarily wrong",
+under that sentence; `-j` carries it on each one as `review`; and they do not
+make `check` exit 1. Write the reason for someone deciding about one finding:
+what to look at, and what they would see if it is real. A review rule cannot
+also have `rewrite:`, and rules sharing an id must agree on it.
 
 ## Sets
 
@@ -386,7 +401,7 @@ of a language it has no rule for the same way, and if that leaves nothing in
 scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
 
 - **Keys.** `match:`, `rewrite:`, `where:` with `name:`, `name_not:` and
-  `value:`, `tests:`, `unsafe:`, `id:`, `description:`. `value:` entries are
+  `value:`, `tests:`, `unsafe:`, `review:`, `id:`, `description:`. `value:` entries are
   Python literals: `[200, '"200"', None]`. Keys that read Ruby semantics --
   `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
   `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`

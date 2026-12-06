@@ -6941,3 +6941,98 @@ fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
     assert_eq!(json(&out)["findings"][0]["rule"], "slop/swallowed-rescue");
     assert!(!stderr(&out).contains("opt-in"), "{}", stderr(&out));
 }
+
+// ------------------------------------------------------------- review rules
+
+/// A `review:` finding is worth a look, not a violation: it prints its reason,
+/// carries it in `-j` as `review`, and leaves `check` at 0 -- while a plain
+/// finding in the same run still gates, and carries no `review` at all.
+#[test]
+fn a_review_finding_says_why_and_does_not_fail_check() {
+    let dir = files(&[
+        (
+            "rules/maybe.yml",
+            "description: a call worth a second look\n\
+             review: real when the widget is shared across threads\n\
+             match: frob($X)\n",
+        ),
+        (
+            "rules/wrong.yml",
+            "description: never call zap\nmatch: zap($X)\n",
+        ),
+        ("only.rb", "frob(1)\n"),
+        ("both.rb", "frob(1)\nzap(2)\n"),
+    ]);
+    let rules = arg(&dir, "rules");
+
+    let out = rwr(&["check", &rules, &arg(&dir, "only.rb")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("not necessarily wrong"), "{text}");
+    assert!(
+        text.contains("real when the widget is shared across threads"),
+        "{text}"
+    );
+
+    let out = rwr(&["check", &rules, &arg(&dir, "both.rb"), "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 2, "{doc}");
+    assert_eq!(
+        findings[0]["review"],
+        "real when the widget is shared across threads"
+    );
+    assert!(findings[1].get("review").is_none(), "{doc}");
+}
+
+/// `review:` is language-neutral: a Python rule takes it as a Ruby one does.
+#[test]
+fn a_python_rule_takes_review() {
+    let dir = files(&[
+        (
+            "maybe.yml",
+            "lang: python\nreview: real when x is user input\nmatch: frob($X)\n",
+        ),
+        ("t.py", "frob(1)\n"),
+    ]);
+    let out = rwr(&["check", &arg(&dir, "maybe.yml"), &arg(&dir, "t.py"), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        json(&out)["findings"][0]["review"],
+        "real when x is user input"
+    );
+}
+
+/// A review finding is a question and a rewrite is an answer: a rule claiming
+/// both is refused at load, before any file is touched.
+#[test]
+fn a_review_rule_with_a_rewrite_is_refused_at_load() {
+    let dir = files(&[
+        (
+            "both.yml",
+            "review: real when it matters\nmatch: frob($X)\nrewrite: frab($X)\n",
+        ),
+        ("a.rb", "frob(1)\n"),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "both.yml"), &arg(&dir, "a.rb")]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("review") && !err.contains("unknown field"),
+        "{err}"
+    );
+    assert_eq!(read(&dir, "a.rb"), "frob(1)\n");
+}
+
+/// A fixture counts review findings with `finds:`, as it counts any finding.
+#[test]
+fn rwr_test_counts_review_findings() {
+    let dir = files(&[(
+        "maybe.yml",
+        "review: real when it matters\nmatch: frob($X)\n\
+         tests:\n  - input: \"frob(1)\\n\"\n    finds: 1\n",
+    )]);
+    let out = rwr(&["test", &arg(&dir, "maybe.yml")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}

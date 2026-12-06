@@ -252,11 +252,36 @@ match: $R.where($C).size
 ```
 
 Findings make `check` exit 1, like edits do — a lint that exits 0 gates nothing.
+A [review rule](#review-rules-worth-a-look-not-necessarily-wrong) is the
+exception.
 `rewrite` reports them and writes nothing for them.
 
 This is for shapes where the right answer depends on something rwr cannot see.
 `.size` on a relation is `count` unloaded and `length` loaded, and only the
 caller knows which was meant; proposing either would be guessing.
+
+## Review rules: worth a look, not necessarily wrong
+
+Some shapes hide a real bug often enough to read and not often enough to gate
+on. A lint that fails the build on them gets turned off, taking its true
+positives with it. Such a rule says so, and says what to check:
+
+```yaml
+review: >-
+  Real when the rescued call can fail for a reason nobody meant to allow: a
+  typo, a nil receiver, a missing method. Look at the call, not the rescue.
+```
+
+Present means review, and the value is the reason, as with `unsafe:`. Its
+findings print in their own block under that reason, carry it in `-j` as
+`review`, and do not make `check` exit 1; a plain finding in the same run still
+does. **The reason is the rule's whole value**: a person or an agent reading one
+finding must be able to tell from it whether this one is real. "Might be a bug"
+is not a reason; "real when the rescued call can raise something other than the
+`Errno` it was written for" is.
+
+A review rule proposes no edit, and `review:` with `rewrite:` is refused at
+load: a review finding is a question, and a rewrite would be its answer.
 
 ## Opt-in families: `slop`
 

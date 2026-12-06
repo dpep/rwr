@@ -109,6 +109,8 @@ for changed in report.get("changed", []):
 # are often the ones a reviewer most needs, which no suggestion block can carry.
 for f in report.get("findings", []):
     body = f"{DART} " + (f.get("note") or "Worth a look.")
+    if f.get("review"):
+        body += f"\n\nWorth a look, not necessarily wrong. {f['review']}"
     if f.get("rule"):
         body += f"\n\n<sub>`{f['rule']}` · no automatic fix; this one needs a decision</sub>"
     comments.append(at(f, body))
