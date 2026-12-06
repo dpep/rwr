@@ -3813,8 +3813,19 @@ rename correctly left alone: a fourth false positive on a testbed budget of thre
 does not parse fails the whole run at `Engine::new` -- so every predicate rename died at exit 3
 until the rule was gated on the name ending in an identifier character.
 
-**Not covered:** `x.foo += 1` and the other operator-assignment forms, which are distinct nodes and
-would need a rule each. Measured on rails: 172 against 8,173 plain attribute writes, 2.1%.
+**Operator assignments move when both methods do, and are refused when only one does.**
+`self.label += 1`, `w.label ||= 1` and `w&.label &&= x` are one message calling `label` and
+`label=`, so the same gate decides them, with the other half of the answer: a site whose receiver
+resolves and whose writer is not macro-defined would half-move, and is refused (exit 5, the whole
+rename, through D120) rather than left calling a method that no longer exists. The hand-written
+pair is the case this refuses; its writer callers stay untouched, as above. A site whose receiver
+does not resolve is residue, a `call`, as a plain call is. One rule per operator, because the
+operator is one of the node's atoms; each requires its operator in the prefilter, so the extra
+rules walk only the files that spell it. Measured on rails: 172 operator-assignment call sites
+against 8,173 plain attribute writes, 2.1%.
+
+*Reverses if:* rwr can rename a hand-written writer alongside its reader (D99 refuses the
+designator today). Then the hand-written pair moves as one edit and the refusal becomes a rename.
 
 ## D126 - D122's guard was keyed on the literal macro name, and a macro rename is a definition
 

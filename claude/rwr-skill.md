@@ -184,6 +184,12 @@ class body configures `Account#display_name`; the identical line inside
 `class << self` configures `Account.display_name`. Same bytes, different method,
 and each designator reaches only its own.
 
+**An `attr_accessor` rename carries its writer calls and operator assignments**
+(`w.label = 1`, `self.label += 1`, `w.label ||= x`). Where only the reader moves
+(a hand-written `def label=`), an operator assignment is refused at its line,
+exit 5, and nothing is written: spell the site out (`self.label = label + 1`),
+then rerun.
+
 **An unqualified class name is resolved against the classes the run can see.** It
 means the class of exactly that name if there is one, and otherwise the single
 class whose qualified name ends with it — so `Account#display_name` finds

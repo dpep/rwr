@@ -93,6 +93,11 @@ checks every Ruby rewrite against the whole file before writing it.
 
 ### Fixes
 
+- **An `attr_accessor` rename reaches operator assignments.** `self.size += 1`, `w.size ||= 1` and
+  `w&.size &&= x` were left calling the old name at exit 0, with nothing reported. A site whose
+  receiver resolves is renamed; one whose receiver does not is residue. Where only the reader
+  would move (a hand-written `def size=`), the rename is refused at that line, exit 5. If you
+  renamed an `attr_accessor` with 0.7.0, search for the old name followed by an operator and `=`.
 - **Deeply nested Ruby no longer crashes `find` or `rewrite`.** Nesting is searched up to Prism's
   own limit. One expression of more than about 200,000 terms can still overflow; see
   [Limits](docs/getting-started.md#limits).

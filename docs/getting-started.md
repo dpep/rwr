@@ -227,7 +227,11 @@ renaming it to `caption` renames both — and the rename carries the `w.label = 
 call sites with it. A hand-written `def label=` is a separate method: the rename
 leaves it, and its callers, exactly where they are.
 
-`w.label += 1` and the other operator-assignment forms are not reached yet.
+An operator assignment — `w.label += 1`, `||=`, `&&=` — calls `label` and
+`label=` at once, so it moves with an `attr_accessor` rename. Where only the
+reader would move (a hand-written `def label=`, or a writer rwr cannot see), the
+rename is refused at that line rather than half-applied. Spell the site out —
+`w.label = w.label + 1` — and rerun.
 
 ## Read the residue report
 
