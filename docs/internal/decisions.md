@@ -4823,7 +4823,7 @@ and after.
 would be stale reports on directives above `<% ... do %>` lines. Then the unit would be the tag
 pair, stated in template terms, not D72's stitched statement.
 
-## DNEXT - A pattern is a fragment of a block body, so `next`, `break` and `redo` are Ruby too
+## D148 - A pattern is a fragment of a block body, so `next`, `break` and `redo` are Ruby too
 
 **Decided.** Amends D145. `prepare::syntax_errors` also tolerates "Invalid next", "Invalid break"
 and "Invalid redo", so `next nil` -> `next`, the twin of `style/return-nil`, can be written.
