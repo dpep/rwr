@@ -1420,7 +1420,7 @@ fn cmd_find(
             let walked = source::walk_all(&scoped, common.include_vendored);
             source::Walked {
                 ruby: only_changed(walked.ruby, changed.as_ref()),
-                templates: walked.templates,
+                templates: only_changed(walked.templates, changed.as_ref()),
                 python: only_changed(walked.python, changed.as_ref()),
             }
         },
@@ -2041,6 +2041,7 @@ struct TemplateOutcome {
     refusal: Option<crate::engine::Refusal>,
     rewritten: Option<Vec<u8>>,
     residue: Vec<Residue>,
+    widened: Vec<crate::engine::Widened>,
 }
 
 /// One rule's share of a file's edits.
@@ -2356,7 +2357,7 @@ fn cmd_apply(
                 );
                 (
                     only_changed(walked.ruby, changed.as_ref()),
-                    walked.templates,
+                    only_changed(walked.templates, changed.as_ref()),
                     only_changed(walked.python, changed.as_ref()),
                     any,
                 )
@@ -2759,6 +2760,8 @@ fn cmd_apply(
             let mut residue = Vec::new();
             let mut parsed_ok = false;
             let mut refusal: Option<crate::engine::Refusal> = None;
+            let mut widened: Vec<crate::engine::Widened> = Vec::new();
+            let absolute = scope.map(|_| path.canonicalize().unwrap_or_else(|_| path.clone()));
 
             // Naive by design: re-translate per rule. There are a few hundred
             // templates and they are small, so the simple version costs nothing
@@ -2782,7 +2785,46 @@ fn cmd_apply(
                     continue;
                 };
                 let criteria = engine.criteria(index, &context);
-                let hits = matcher::search(&p_root, &ruby.node(), prepared, &criteria);
+                let mut hits = matcher::search(&p_root, &ruby.node(), prepared, &criteria);
+                // Scoped as a `.rb` site is (D105, D106), on the template lines
+                // its edit lands on.
+                if let (Some(changed), Some(absolute)) = (scope, absolute.as_deref()) {
+                    let constants = rule.constant_captures();
+                    hits.retain(|hit| {
+                        let lines = crate::engine::accountable_span(
+                            hit,
+                            &p_root,
+                            prepared,
+                            rule.rewrite.as_deref(),
+                            &translated.ruby,
+                            &constants,
+                        )
+                        .and_then(|(s, e)| {
+                            let s = crate::erb::template_offset(&translated, s)?;
+                            let e = crate::erb::template_offset(&translated, e)?;
+                            Some((
+                                source::line_col(&current, s).0,
+                                source::line_col(&current, e).0,
+                            ))
+                        });
+                        // A span that does not map spans two tags, and the
+                        // splice below refuses it: kept, so it is heard.
+                        let Some((first, last)) = lines else {
+                            return true;
+                        };
+                        if !changed.touches(absolute, first, last) {
+                            return false;
+                        }
+                        if rule.rewrite.is_some() && !changed.holds(absolute, first, last) {
+                            widened.push(crate::engine::Widened {
+                                file: path.display().to_string(),
+                                line: first,
+                                last,
+                            });
+                        }
+                        true
+                    });
+                }
 
                 // Residue first: it reads the *current* text either way.
                 if engine.claims_completeness() {
@@ -2866,6 +2908,8 @@ fn cmd_apply(
                 // rule set that could not finish is worse than none.
                 rewritten: (sites > 0 && refusal_free).then(|| current.clone()),
                 residue,
+                // A refused template writes nothing, so nothing widened.
+                widened: if refusal_free { widened } else { Vec::new() },
             })
         })
         .collect();
@@ -3077,6 +3121,11 @@ fn cmd_apply(
     let mut widened: Vec<crate::engine::Widened> = every()
         .flat_map(|o| o.scanned.widened.iter().cloned())
         .collect();
+    widened.extend(
+        template_outcomes
+            .iter()
+            .flat_map(|o| o.widened.iter().cloned()),
+    );
     widened.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
 
     let mut rejections: Vec<Rejection> = every()

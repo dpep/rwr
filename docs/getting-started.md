@@ -310,6 +310,7 @@ A scope names lines, and a site is in it when the **bytes the rule would write**
 fall on one of them — not when the code it matched happens to span one. A rename
 matches a whole `def … end` and writes only the signature, so editing line 40 of
 a method does not put its signature on line 12 in scope.
+ERB templates are scoped the same way, by the template line the edit lands on.
 
 The other direction is not free. A site is rewritten whole or not at all, so
 naming one line of an expression that spans three writes all three:

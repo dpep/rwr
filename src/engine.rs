@@ -272,7 +272,7 @@ pub(crate) struct Widened {
 /// carries as `byte_start`/`byte_end`.
 ///
 /// `None` is a site the rule leaves untouched -- no bytes, so no scope holds it.
-fn accountable_span(
+pub(crate) fn accountable_span(
     hit: &matcher::Match<'_>,
     pattern_root: &ruby_prism::Node<'_>,
     prepared: &prepare::Prepared,

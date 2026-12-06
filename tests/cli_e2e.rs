@@ -6755,3 +6755,102 @@ fn an_inline_ruby_template_error_names_no_rule() {
     assert_eq!(err.matches("$Y").count(), 1, "said once: {err}");
     assert!(!err.contains("not a rule"), "{err}");
 }
+
+// ------------------------------------------------------------ ERB's account
+
+/// A temp git repository holding `entries`, committed on `main`.
+fn committed(entries: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = files(entries);
+    let path = dir.path();
+    git(path, &["init", "-q", "--initial-branch=main", "."]);
+    git(path, &["config", "user.email", "t@e.st"]);
+    git(path, &["config", "user.name", "t"]);
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "base"]);
+    dir
+}
+
+/// A template is scoped by `--diff`/`--since` as a `.rb` file is: an
+/// untouched template is out of scope, and in a touched one only the sites on
+/// changed lines are.
+#[test]
+fn a_diff_scopes_templates_by_line() {
+    let dir = committed(&[
+        ("untouched.html.erb", "<p><%= foo(1) %></p>\n"),
+        ("touched.html.erb", "<p><%= foo(1) %></p>\n<p>hi</p>\n"),
+    ]);
+    std::fs::write(
+        dir.path().join("touched.html.erb"),
+        "<p><%= foo(1) %></p>\n<p>hi</p>\n<p><%= foo(2) %></p>\n",
+    )
+    .expect("write");
+    git(dir.path(), &["checkout", "-qb", "work"]);
+    git(dir.path(), &["commit", "-qam", "work"]);
+
+    for scope in [&["--diff", "--since", "main"][..], &["--since", "main"]] {
+        let mut args = vec!["check", "foo($A)", "-r", "bar($A)", "-j"];
+        args.extend_from_slice(scope);
+        args.push(dir.path().to_str().unwrap());
+        let out = rwr(&args);
+        assert_eq!(out.status.code(), Some(1), "{scope:?}: {}", stderr(&out));
+        let doc = json(&out);
+        let changed = doc["changed"].as_array().expect("changed");
+        assert_eq!(changed.len(), 1, "{scope:?}: {doc}");
+        assert!(
+            changed[0]["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("touched.html.erb")
+        );
+        assert_eq!(changed[0]["sites"], 1, "only the added site: {doc}");
+    }
+
+    let out = rwr(&[
+        "rewrite",
+        "foo($A)",
+        "-r",
+        "bar($A)",
+        "--since",
+        "main",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "untouched.html.erb"), "<p><%= foo(1) %></p>\n");
+    assert_eq!(
+        read(&dir, "touched.html.erb"),
+        "<p><%= foo(1) %></p>\n<p>hi</p>\n<p><%= bar(2) %></p>\n"
+    );
+}
+
+/// A template site written past the lines the diff named is disclosed, in the
+/// template's own lines.
+#[test]
+fn a_template_write_past_the_diff_is_disclosed() {
+    let dir = committed(&[("page.html.erb", "<p>hi</p>\n<%= foo(\n  1) %>\n")]);
+    std::fs::write(
+        dir.path().join("page.html.erb"),
+        "<p>hi</p>\n<%= foo(\n  2) %>\n",
+    )
+    .expect("write");
+    let out = rwr(&[
+        "check",
+        "foo($A)",
+        "-r",
+        "bar",
+        "--diff",
+        "-j",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let widened = doc["wrote_beyond_scope"].as_array().expect("disclosed");
+    assert_eq!(widened.len(), 1, "{doc}");
+    assert!(
+        widened[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("page.html.erb")
+    );
+    assert_eq!(widened[0]["line"], 2, "{doc}");
+    assert_eq!(widened[0]["last"], 3, "{doc}");
+}

@@ -82,6 +82,11 @@ and `tmp/` were skipped wherever they appeared in a path, so source like
 `log/` and `tmp/` are skipped now (the walk root, outside git). A run may find sites it used to
 miss.
 
+**`--diff` and `--since` scope ERB templates.** Templates were searched whole under a scope, so
+`rwr rewrite all --since main` rewrote and reported sites in `.erb` files the change never touched.
+A template is now scoped like a `.rb` file, by the template lines the change touched, and a write
+past them is listed in `wrote_beyond_scope`.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns

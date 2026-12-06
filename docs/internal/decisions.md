@@ -2986,6 +2986,13 @@ a 2,476-line discourse model with thirteen sites, a scoped run is not slower tha
 it is compared against -- the probe sits below the noise floor of process start and hierarchy
 build, and the sites it filters out skip the real plan entirely.
 
+**A template is scoped the same way.** `--diff`/`--since` narrowed the walk's `.rb` files and
+left its templates whole, so `rewrite all --since main` rewrote every `.erb` site in the tree. A
+template is now in scope when the change touched it, and a site in it when its edit, mapped back
+through the fragment map, lands on a changed template line; a write past those lines is in
+`wrote_beyond_scope` in template lines (D106). A span that does not map crosses two tags, which the
+splice refuses, so it is kept and the refusal heard.
+
 *Reverses if:* a rewrite is ever computed as a structural diff with no single byte range per site,
 in which case the unit becomes the set of ranges rather than their union.
 
