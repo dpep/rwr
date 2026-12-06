@@ -7285,3 +7285,19 @@ fn an_erb_splat_refusal_names_the_templates_line() {
     );
     assert_eq!(read(&dir, "show.html.erb"), src);
 }
+
+/// A splat site inside a wider edit writes nothing this pass: the outer site
+/// is written and the inner one deferred (exit 4), in both languages, rather
+/// than the whole file refused.
+#[test]
+fn a_nested_splat_site_is_deferred_not_refused() {
+    for (name, src, want) in [
+        ("t.rb", "f(f(k: 1))\n", "f(f(k: 1) + 1)\n"),
+        ("t.py", "f(f(*xs))\n", "f(f(*xs) + 1)\n"),
+    ] {
+        let dir = files(&[(name, src)]);
+        let out = rwr(&["rewrite", "f($A)", "-r", "f($A + 1)", &arg(&dir, name)]);
+        assert_eq!(out.status.code(), Some(4), "{name}: {}", stderr(&out));
+        assert_eq!(read(&dir, name), want, "{name}");
+    }
+}

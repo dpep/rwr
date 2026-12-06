@@ -4564,8 +4564,10 @@ stays one sentence rather than tracking where each splat came from.
 
 **The check is static on the template, dynamic on the binding.** Each engine lists the slot of every
 plain capture occurrence once per template; a site is refused when a capture bound to a splat has an
-occurrence whose slot does not admit it. A Ruby site the template leaves as it is writes nothing and
-is not refused. `*$A` runs are unchanged. A Python template cannot put a capture in an f-string
+occurrence whose slot does not admit it. Only a site that writes is checked: one the template
+leaves as it is writes nothing, and one inside a wider edit is deferred (D15, exit 4) and checked on
+the rerun that reaches it. Checking every match refused 41 discourse files over inner sites that
+would not have been written that pass. `*$A` runs are unchanged. A Python template cannot put a capture in an f-string
 field at all (D133). A tuple element is a tuple element even inside a subscript (`d[$A, 1]`), which
 writes `d[*xs, 1]`, valid only from Python 3.11; the same version question any template can raise.
 

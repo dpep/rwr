@@ -671,19 +671,6 @@ pub(crate) fn plan(
             }
             _ => None,
         };
-        // A site the template leaves as it is writes no splat anywhere.
-        if !matches!(&minimal, Some(found) if found.is_empty())
-            && let Some((capture, splat, node)) = slots::misplaced(&slots, &m.env)
-        {
-            let (start, end) = effective_range(node);
-            return Err(Refusal::Splat {
-                capture: capture.to_string(),
-                text: String::from_utf8_lossy(&source[start..end]).into_owned(),
-                splat,
-                at: start,
-            });
-        }
-
         match minimal {
             Some(found) if !found.is_empty() => {
                 edits.extend(found.into_iter().map(|e| (index, e)));
@@ -779,6 +766,21 @@ pub(crate) fn plan(
             }
             _ => kept.push((index, edit)),
         }
+    }
+
+    // Only a site that writes: one the template leaves alone, or one a wider
+    // edit swallowed, puts no splat anywhere (a rerun meets the latter).
+    if let Some((capture, splat, node)) = kept
+        .iter()
+        .find_map(|(i, _)| slots::misplaced(&slots, &matches[*i].env))
+    {
+        let (start, end) = effective_range(node);
+        return Err(Refusal::Splat {
+            capture: capture.to_string(),
+            text: String::from_utf8_lossy(&source[start..end]).into_owned(),
+            splat,
+            at: start,
+        });
     }
 
     // Tidy each seam, bounded by its neighbours so no edit reaches another (D128).
