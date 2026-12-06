@@ -7,8 +7,8 @@ parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders,
 a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments
 included. A pattern valid in only one language searches that one and
 reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
-built for Python yet: `check`, `rewrite` and residue. Python reports
-say so in `not_computed` rather than leaving them out. Statement patterns are refused. See
+built for Python yet: residue. Python reports
+say so in `not_computed` rather than leaving it out. Statement patterns are refused. See
 [Getting started](docs/getting-started.md#python-experimental).
 
 **`# rwr:ignore` reads the same in Python as in Ruby.** Same marker, rule ids and reasons; a
@@ -21,6 +21,26 @@ rule id. See [Suppressing findings](docs/suppressing.md#in-python).
 **JSON consumers: the report schema is 7.** Every `find` row carries `lang`, and the `find`
 document adds `languages`, `not_searched` and `not_computed`. A repo with no Python files gets the
 same results as before.
+
+**`check` and `rewrite` run Python rules (experimental).** A rule file says `lang: python` to run on
+Python files; without it a rule is Ruby, as every existing rule is, and never touches a `.py` file.
+Python rules take `match:`, `rewrite:`, `where:` with `name:`, `name_not:` and `value:` (entries are
+Python literals), `tests:`, `unsafe:` and ids. Keys that read Ruby semantics (`type:`, `type_not:`,
+`kind:`, `subclasses:`, `is:`, `length:`, `scope:`, `ruby:`, `method:`/`rename:`), plus `contains:`
+and `same_name_as:` for now, are refused at load, as is a file mixing both languages. An inline
+`rwr rewrite '<pattern>' -r '<template>'` runs on each language where both are valid, and names the
+files of a language where they are not. Python templates must be one expression; deletion is not
+supported. A rewrite keeps each capture's own text, adds parentheses only where the result would
+otherwise bind differently, keeps a multi-line template's strings intact when it indents it, and
+refuses rather than drop a comment or reorder keyword arguments. See
+[Writing rules](docs/writing-rules.md#python-rules-experimental).
+
+**An inline Ruby template that does not parse is now a pattern error (exit 3)**, reported once,
+rather than a refusal per file (exit 5).
+
+**JSON consumers: the report schema is 8.** `check` and `rewrite` documents gain `languages`,
+`not_searched` and `not_computed`, and `findings` rows carry `lang`. `rwr test` can report the
+failure kind `invalid_python`.
 
 ## 0.7.0 — 2026-11-22
 

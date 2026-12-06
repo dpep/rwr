@@ -405,8 +405,10 @@ const STUB_RB: &str =
 
 /// Python beside the Ruby, for the experimental Python examples -- and so
 /// every Ruby example also runs against a mixed repository.
-const WIDGETS_PY: &str =
-    "widget = Widget.objects.filter(name=name).first()\naccounts = Account.objects.all()\n";
+const WIDGETS_PY: &str = "widget = Widget.objects.filter(name=name).first()\naccounts = Account.objects.all()\nif d.has_key(k):\n    pass\n";
+
+/// The `lang: python` rule `writing-rules.md` shows, fixtures included.
+const PYTHON_RULE_YML: &str = "lang: python\nid: py/has-key\nmatch: $D.has_key($K)\nrewrite: $K in $D\ntests:\n  - input: \"if d.has_key(k):\\n    pass\\n\"\n    output: \"if k in d:\\n    pass\\n\"\n";
 
 fn build_fixture(root: &Path) {
     write(root.join(".ruby-version"), "3.3\n");
@@ -422,6 +424,7 @@ fn build_fixture(root: &Path) {
     write(root.join("rule.yml"), DETECT_YML);
     write(root.join("my-rules/detect.yml"), DETECT_YML);
     write(root.join("rename.yml"), RENAME_YML);
+    write(root.join("python-rule.yml"), PYTHON_RULE_YML);
 
     git(root, &["init", "-q", "--initial-branch=main", "."]);
     git(root, &["config", "user.email", "t@e.st"]);

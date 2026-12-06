@@ -358,6 +358,51 @@ currently produces. A fixture written after the behaviour records bugs as
 expectations — which has happened in this repo, and is why the testbed is written
 from the Ruby side instead.
 
+## Python rules (experimental)
+
+A rule runs on Python files when it says so, and only then:
+
+```yaml
+lang: python
+id: py/has-key
+match: $D.has_key($K)
+rewrite: $K in $D
+tests:
+  - input: "if d.has_key(k):\n    pass\n"
+    output: "if k in d:\n    pass\n"
+```
+
+```sh
+rwr check python-rule.yml
+rwr test python-rule.yml
+rwr rewrite '$D.has_key($K)' -r '$K in $D'
+```
+
+A rule without `lang:` is Ruby and never touches a `.py` file, even where its
+pattern happens to parse as Python. A file holds rules of one language. The
+inline form runs on each language where both pattern and template are valid,
+and names the files of the other in `not_searched`.
+
+- **Keys.** `match:`, `rewrite:`, `where:` with `name:`, `name_not:` and
+  `value:`, `tests:`, `unsafe:`, `id:`, `description:`. `value:` entries are
+  Python literals: `[200, '"200"', None]`. Keys that read Ruby semantics --
+  `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
+  `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`
+  and `same_name_as:`.
+- **Templates are one expression.** Deletion is not supported in Python.
+- **Each capture keeps its own text.** The rest of the match is written as the
+  template spells it, so `f( a )` rewritten to `g($X)` becomes `g(a)`.
+- **Parentheses.** A match never includes the parentheses around it, so they
+  stay. rwr adds one pair only where the result would otherwise bind
+  differently: `$A.add($B)` to `$A + $B` turns `a.add(b) * 2` into
+  `(a + b) * 2`.
+- **Multi-line templates** are indented to the line the match is on, except
+  lines inside a string, whose value would change.
+- **Refused, rather than guessed:** keyword arguments that matched in another
+  order than the source has them, a comment inside the match that no capture
+  writes back, and quotes, backslashes, `#` or newlines inside an f-string's
+  braces. A rewritten file must reparse, or none of its edits are written.
+
 ## There are no per-rule options
 
 A rule is four lines of YAML, so the rule *is* the option. Want the opposite

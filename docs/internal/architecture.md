@@ -66,9 +66,8 @@ flowchart TD
 5. **Walk** (`src/source/mod.rs`). Parallel, gitignore-aware, vendored paths
    excluded by whole path component. Produces Ruby files, template files and
    Python files in one pass; templates are carried forward rather than dropped.
-   Only `find` reads the Python files, through its own pipeline (`src/python`,
-   `cli::scan_python`, D133); `check` and `rewrite`
-   ignore them.
+   `find` reads the Python files through `cli::scan_python` (D133); `check`
+   and `rewrite` through `python::Engine` (below).
 6. **Read** (`source::open`). Each candidate mapped once, the bytes shared by
    every later phase. That sharing — not the mapping — is the biggest measured
    win in the project (see [scaling.md](scaling.md); I/O, not parsing, dominates
@@ -94,6 +93,24 @@ applied by `erb::splice`, which refuses any edit spanning two tags. Templates
 that fail to stitch fall to a text-only search, labelled as weaker evidence. It
 is a *different data flow*, not another `scan` caller — which is why
 `Engine::prepared()` and `Engine::criteria()` exist as seams.
+
+**Where Python diverges and rejoins (DNEXT).** `cmd_apply` splits the loaded rules
+by `lang:` (an inline pattern becomes one rule per language) and runs
+`python::Engine::scan` over the Python files on a pool with `python::STACK`.
+That engine is a deliberate copy of `Engine::scan`: ruff parse, generation loop
+over the rules, `--diff` scope then `# rwr:ignore` (`python::directives`, D134),
+findings, and `python::rewrite::plan` -- render each site whole, read the
+rendering back against its template, splice, reparse, and check that each edit
+stands as the expression it was rendered as. It returns the same
+`ScanOutcome`/`Scanned`, so refusals, deferred matches, rejections, widening and
+the suppression audit reach the report through the fields Ruby fills. Its
+outcomes stay out of `outcomes`, because `by_rule` indexes the engine that
+produced it and the Ruby rename accounting reads those indices as Ruby rules;
+the report aggregations chain the two. `rwr test` routes each fixture to its
+own language's engine and maps `by_rule` back to the file's rule order. What
+the two engines share and do not yet extract: the scope-then-directive
+filter, stale/unknown directive computation, the `Rewrite` line-site grouping,
+the `Quiet` test, and the write-and-count loop in `cmd_apply`.
 
 **What is skipped when.** `find` skips rule loading, gating, context and
 templates. `test` skips walking entirely — each fixture snippet is the whole

@@ -52,7 +52,8 @@ The document is one shape across the verbs:
   + {changed, findings}      on check and rewrite
 ```
 
-Current `schema` is `7`.
+Current `schema` is `8`: `check`/`rewrite` carry `languages`, `not_searched`
+and `not_computed` too, and `findings` rows carry `lang`.
 
 **`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
 extension; every match row carries `lang`. `not_searched` counts files of a
@@ -60,8 +61,18 @@ language the pattern is not valid in; `not_computed` lists what a Python run
 does not compute (residue) -- never read its empty `residue` as
 "nothing left over". `f(*_)` is any call in both languages; in Python, naming a
 keyword or adding `**$K` makes `*` positional only. `--lang ruby|python`
-restricts a run. Python `check`/`rewrite` do not
-exist yet. What each blind-spot field means:
+restricts a run.
+
+**Python `check`/`rewrite` (experimental).** An inline `rwr check '<pattern>' -r
+'<template>'` runs on each language where both parse; `not_searched` names the
+other's files. A rule file runs on Python only with `lang: python` -- a rule
+without it is Ruby and never touches `.py`. Python rules take `match:`,
+`rewrite:` (one expression; no deletion), `where:` `name:`/`name_not:`/`value:`
+(Python literals), `tests:`, `unsafe:`; Ruby-semantic keys (`type:`, `scope:`,
+`is:`, `method:` ...) exit 3. A refusal (exit 5) is the tool working: it
+refuses keyword arguments matched out of order, a comment the template would
+drop, and quotes or newlines inside an f-string. What each blind-spot field
+means:
 
 | Field | Means | What to do |
 |---|---|---|

@@ -4231,3 +4231,85 @@ Python `check`/`rewrite` call `python::directives::directives`.
 *Reverses if:* Python users routinely put directives between decorators, or on `elif`/`else` lines,
 and expect them to cover something. That would argue for a wider Python unit, but only together
 with the same change to Ruby's `elsif`/`else`, never for Python alone.
+
+## DNEXT - Python `check` and `rewrite`: `lang:` on rules, whole-site re-rendering, verified twice
+
+**Decided.** The second Python capability under D132, after `find` (D133).
+
+**Rule files say `lang: ruby | python`, default `ruby`.** Every existing rule and the shipped pack
+keep their meaning, and a Ruby rule never touches a `.py` file: many Ruby patterns also parse as
+Python with another meaning (`puts($X)`, `$D.has_key($K)`), so inferring a rule file's language
+from its pattern would rewrite code the author never meant. A file holds one language, because a
+file is one unit (D54) and its fixtures run the whole set (D69): a mixed set has no one language
+to read a snippet in.
+
+**An inline pattern is inferred per file, as `find` does.** `rwr check|rewrite '<pattern>' -r
+'<template>'` becomes one rule per language and runs wherever pattern and template are both valid;
+a language where they are not is counted under `not_searched`, only when it has files in scope.
+With no files at all Ruby stands in, so an empty scope errors as before. That needs the Ruby
+template checked up front for an inline run (the Ruby engine otherwise first meets it at
+`verify`), so an inline template that is not valid Ruby is a pattern error (exit 3) where it was a
+refusal per file (exit 5). A method designator stays Ruby, and its Python files are counted under
+`not_searched` by every verb.
+
+**Keys.** A Python rule keeps what is language-neutral: `match:`, `rewrite:`, `where:` with
+`name:` and `name_not:` (on identifier-shaped captures: an attribute's name or a bare name) and
+`value:` (Python literals compared with `ComparableExpr`, as `match:` compares; D131's load checks
+carried over), `tests:`, `unsafe:`, ids. Refused at load, naming the key: `type:`, `type_not:`,
+`kind:`, `subclasses:`, `is:`, `length:`, every `scope:` key, `ruby:`, and the `method:`/`rename:`
+shorthand -- each reads Ruby semantics, and Python renames wait for the resolver. `contains:` and
+`same_name_as:` are syntactic and refused until they are built. A key that loads and does nothing
+is the failure this avoids. `where:` predicates run inside the matcher's backtracking, as Q13
+requires of Ruby. Templates must be one expression; deletion is refused, since removing an
+expression is a statement-level edit and none exist yet.
+
+**Every site re-renders whole.** The edit replaces the matched expression's own range with the
+template, each capture spliced in as its own source text, so a capture keeps its bytes and its
+internal layout. What the template spells out is written the template's way. This is less minimal
+than Ruby's structural diff and was chosen because it is small enough to verify completely; a
+minimal Python diff can come later. A rendering AST-equal to the site, and any template equal to
+its pattern, writes nothing, so the identity rewrite is byte-identical (pinned in
+`python::rewrite::tests::identity_is_byte_identical`).
+
+**Parentheses: the splice never owns the enclosing ones.** ruff's expression range excludes them,
+so `(a.add(b))` keeps its pair whatever replaces `a.add(b)`, and nothing can unbalance or double
+them. rwr adds parentheses in exactly two places, each decided by a reparse rather than by a
+precedence table: around a capture when the rendering does not read back as its template with that
+capture (`$X * 2` with `a + b`), and around the whole edit when, spliced, it does not stand as one
+expression equal to its rendering (`a.add(b) * 2` -> `(a + b) * 2`). One pair, then the reparse
+decides again; otherwise the file is refused.
+
+**Verified twice.** First the rendering alone: it must match its own template with every capture
+AST-equal to what it captured -- which is how a capture landing at another precedence is caught.
+Then the file: it must reparse, and every edit must stand as one expression equal to its rendering.
+Anything else discards the file's whole transformation and refuses it, reported, exit 5 (Ruby's
+contract, DESIGN.md §7).
+
+**Indentation (D132's gate).** A multi-line template has each line after its first indented to the
+line the match starts on, except a line that begins strictly inside a string token. An f-string or
+t-string counts whole, from its start token to its end token, so the content-token boundary D132
+measured -- a line starting exactly at the closing quote -- is inside. Pinned by
+`python::rewrite::tests::reindentation_skips_lines_inside_strings`, which also shows the naive
+re-indenter producing a different, parsing tree. Lines inside brackets ignore indentation, so for
+an expression only the string case can change meaning.
+
+**Refused rather than guessed, per file:** keyword arguments that matched in another order than
+the source has them, or a positional argument written after a keyword (re-rendering would change
+evaluation order; D127); a `**$K` whose keywords another argument separates; a comment inside the
+match that no written-back capture contains; quotes, backslashes, `#` or newlines written inside an
+f-string's braces, which Python before 3.12 rejects. A match inside an edit already made is dropped
+and counted (D15, exit 4) without being rendered -- rendering every level of a deep nest would cost
+the square of its depth -- so it is counted whether or not it would have changed anything, which can
+only overstate what a rerun has left.
+
+**The account.** `python::Engine::scan` returns the Ruby engine's `ScanOutcome`/`Scanned`, so
+refusals, deferred matches, rejections under `-e`, `wrote_beyond_scope` and the `# rwr:ignore` audit
+(D134's directives, in Ruby's scope-then-directive order) reach the fields Ruby fills, in both output
+planes. Residue does not apply, because a Python rule moves no name (D7). Schema 8: `check` and
+`rewrite` gain `languages`, `not_searched` and `not_computed`, and `findings` rows carry `lang`.
+`rwr test` routes each fixture to its language's engine (`invalid_python` when the snippet does not
+parse) and maps attribution back to the file's rule order, so D130 holds.
+
+*Reverses if:* whole-site re-rendering turns out to rewrite layout people care about often enough
+to block adoption -- then a minimal, field-wise diff replaces it, keeping both verifications. Or a
+real rule needs `contains:`/`same_name_as:`, which only need porting.

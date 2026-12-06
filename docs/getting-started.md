@@ -53,8 +53,11 @@ rwr find --lang python 'Account.objects' .
   assignment) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.
 - `_` is a wildcard, so `_("text")` (gettext) matches every one-argument call.
-- Not built yet for Python: `check` and `rewrite`, and residue. A Python run
-  says so rather than reporting nothing. `# rwr:ignore` reads as in Ruby
+- `check` and `rewrite` run Python too: an inline pattern and template run on
+  each language they are valid in, and a rule file says `lang: python`
+  ([Writing rules](writing-rules.md#python-rules-experimental)).
+- Not built yet for Python: residue. A Python `find` says so rather than
+  reporting nothing. `# rwr:ignore` reads as in Ruby
   ([Suppressing findings](suppressing.md#in-python)); `find` honours none in
   either language, since a bare pattern has no rule id. `Account#name` is a
   Ruby method; `--lang python` refuses it.
