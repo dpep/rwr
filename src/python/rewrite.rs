@@ -476,6 +476,9 @@ impl<'a> SourceOrderVisitor<'a> for Literals {
 struct Proposed {
     edit: Edit,
     expected: Expr,
+    /// Where `expected` sits in the edit's text: inside the template's own
+    /// enclosing parentheses, when it has them.
+    inner: TextRange,
 }
 
 /// Turn a rule's matches in `src` into verified edits, or `None` when none
@@ -562,6 +565,7 @@ pub(crate) fn plan(
                 end: range.end().to_usize(),
                 text: rendered.text,
             },
+            inner: rendered.root.range(),
             expected: rendered.root,
         });
     }
@@ -596,12 +600,9 @@ fn apply(src: &str, proposed: &[&Proposed], wrap: &[bool]) -> (String, Vec<TextR
         if w {
             out.push('(');
         }
-        let start = out.len();
+        let start = TextSize::try_from(out.len()).unwrap_or_default();
         out.push_str(&p.edit.text);
-        landed.push(TextRange::new(
-            TextSize::try_from(start).unwrap_or_default(),
-            TextSize::try_from(out.len()).unwrap_or_default(),
-        ));
+        landed.push(p.inner + start);
         if w {
             out.push(')');
         }
@@ -611,16 +612,30 @@ fn apply(src: &str, proposed: &[&Proposed], wrap: &[bool]) -> (String, Vec<TextR
     (out, landed)
 }
 
+/// Whether an expression at `found` is the one landed at `want`: the same
+/// range, or that range in one pair of parentheses the expression's own range
+/// includes, as a tuple's or a generator's does.
+fn lands_at(text: &str, found: TextRange, want: TextRange) -> bool {
+    let one = TextSize::from(1);
+    found == want
+        || (found.start() + one == want.start()
+            && found.end() == want.end() + one
+            && text[found].starts_with('(')
+            && text[found].ends_with(')'))
+}
+
 /// Expressions at given ranges, for checking that each edit stands as one.
 struct At<'a, 'e> {
+    text: &'a str,
     want: &'a [TextRange],
     found: Vec<(TextRange, &'e Expr)>,
 }
 
 impl<'e> SourceOrderVisitor<'e> for At<'_, 'e> {
     fn visit_expr(&mut self, expr: &'e Expr) {
-        if self.want.contains(&expr.range()) {
-            self.found.push((expr.range(), expr));
+        let r = expr.range();
+        if let Some(w) = self.want.iter().find(|w| lands_at(self.text, r, **w)) {
+            self.found.push((*w, expr));
         }
         walk_expr(self, expr);
     }
@@ -631,6 +646,7 @@ impl<'e> SourceOrderVisitor<'e> for At<'_, 'e> {
 fn stands(text: &str, landed: &[TextRange], proposed: &[&Proposed]) -> Result<bool, String> {
     let parsed = ruff_python_parser::parse_module(text).map_err(|e| e.error.to_string())?;
     let mut finder = At {
+        text,
         want: landed,
         found: Vec::new(),
     };
@@ -778,6 +794,34 @@ mod tests {
                 "f\"\"\"{old(a,\n    b)}\"\"\"\n",
                 "f\"\"\"{new(a,\n    b)}\"\"\"\n",
             ),
+            // A template's own enclosing parentheses: kept, and the root
+            // inside them is what must stand.
+            ("old($X)", "($X + 1)", "y = old(a)\n", "y = (a + 1)\n"),
+            ("old($X)", "(b := $X)", "f(old(a))\n", "f((b := a))\n"),
+            (
+                "f($X)",
+                "(\n    $X\n    .strip()\n)",
+                "if x:\n    y = f(a)\n",
+                "if x:\n    y = (\n        a\n        .strip()\n    )\n",
+            ),
+            // A bare tuple gets the one pair a position needs.
+            ("old($X)", "$X, 1", "x = old(a)\n", "x = a, 1\n"),
+            ("old($X)", "$X, 1", "f(old(a))\n", "f((a, 1))\n"),
+            ("old($X)", "$X, 1", "[old(a), 2]\n", "[(a, 1), 2]\n"),
+            ("old($X)", "$X, 1", "{1: old(a)}\n", "{1: (a, 1)}\n"),
+            (
+                "old($X)",
+                "$X, 1",
+                "assert old(a), 'm'\n",
+                "assert (a, 1), 'm'\n",
+            ),
+            (
+                "old($X)",
+                "$X, 1",
+                "for i in old(a), 2:\n    pass\n",
+                "for i in (a, 1), 2:\n    pass\n",
+            ),
+            ("old($X)", "$X, 1", "y = (old(a))\n", "y = (a, 1)\n"),
             // A `=` field's format spec is not part of the printed text.
             (
                 "old($X)",
@@ -867,6 +911,9 @@ mod tests {
                 .to_string();
             assert!(e.contains(needle), "{pattern}: {e}");
         }
+        // `with (a, 1):` is two context managers, so one pair cannot make a
+        // bare tuple stand there.
+        assert!(rewrite("old($X)", "$X, 1", "with old(a):\n    pass\n").is_err());
         // A comment inside a capture the template writes back survives.
         assert_eq!(
             rewrite("f($X)", "g($X)", "f([\n    1,  # one\n])\n").as_deref(),

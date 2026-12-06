@@ -4279,7 +4279,11 @@ them. rwr adds parentheses in exactly two places, each decided by a reparse rath
 precedence table: around a capture when the rendering does not read back as its template with that
 capture (`$X * 2` with `a + b`), and around the whole edit when, spliced, it does not stand as one
 expression equal to its rendering (`a.add(b) * 2` -> `(a + b) * 2`). One pair, then the reparse
-decides again; otherwise the file is refused.
+decides again; otherwise the file is refused. A template's own enclosing parentheses (`($X + 1)`,
+`(b := $X)`, a chain broken across lines) are written as spelled, and what must stand is the
+expression inside them. A tuple's or generator's range includes its parentheses, so a bare-tuple
+template (`$X, 1`) stands inside the pair rwr adds (`f((a, 1))`). `with` is the exception, since
+`with (a, 1):` is two context managers: there one pair is not enough, and the file is refused.
 
 **Verified twice.** First the rendering alone: it must match its own template with every capture
 AST-equal to what it captured -- which is how a capture landing at another precedence is caught.
