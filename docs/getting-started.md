@@ -29,7 +29,9 @@ rwr '$R.select { |$X| $B }.first' app/services
 
 `$NAME` captures one node, `*$NAME` a run of them, `_` and `*_` match without
 capturing. All four are valid Ruby, so a pattern stays copy-pasteable from real
-code.
+code. `$NAME` takes a splat argument too (`*xs`, `**opts`, `key: 1`), and a
+rewrite may write it back only where it spreads, such as an argument list
+([A capture that holds a splat](writing-rules.md#a-capture-that-holds-a-splat)).
 
 ### Python (experimental)
 
@@ -48,9 +50,10 @@ rwr find --lang python 'Account.objects' .
   Ruby, `f(*_)` is any call to `f`, keyword arguments included. Once a
   pattern names a keyword (`f(*_, a=$A)`) or has `**$K`, `*` takes positional
   arguments only and `**$K` takes the keyword arguments the pattern does not
-  name. Keyword arguments match by name, in any order. A starred element
-  (`*xs`) is not a value, so only a run takes it: `f($A)` does not match
-  `f(*xs)`.
+  name. Keyword arguments match by name, in any order. `$A` takes a starred
+  element as it does in Ruby: `f($A)` matches `f(*xs)`, and a template may
+  write it back only where it spreads
+  ([A capture that holds a splat](writing-rules.md#a-capture-that-holds-a-splat)).
 - A pattern is a single expression. A statement (`def`, `class`, an
   assignment) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.

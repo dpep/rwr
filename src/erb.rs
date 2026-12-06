@@ -167,6 +167,17 @@ pub(crate) fn refusal(
         Refusal::Commented { at } => byte(at).map(|at| Refusal::Commented { at }),
         Refusal::HeredocBeside { at } => byte(at).map(|at| Refusal::HeredocBeside { at }),
         Refusal::Disturbed { at } => byte(at).map(|at| Refusal::Disturbed { at }),
+        Refusal::Splat {
+            capture,
+            text,
+            splat,
+            at,
+        } => byte(at).map(|at| Refusal::Splat {
+            capture,
+            text,
+            splat,
+            at,
+        }),
         Refusal::DiscontiguousCapture { at } => {
             byte(at).map(|at| Refusal::DiscontiguousCapture { at })
         }

@@ -11,6 +11,7 @@
 pub(crate) mod metavar;
 pub(crate) mod prefilter;
 pub(crate) mod prepare;
+pub(crate) mod slots;
 
 // The whole module is a drift guard: its table exists to be checked against
 // Prism's vendored schema by its own tests, not to be called.

@@ -19,6 +19,7 @@ use crate::pattern::generated;
 use crate::pattern::matcher::{self, Bound, Env, Match};
 use crate::pattern::metavar::{self, Arity};
 use crate::pattern::prepare::{self, Prepared};
+use crate::pattern::slots;
 use ruby_prism::Node;
 use std::cell::RefCell;
 
@@ -95,6 +96,14 @@ pub(crate) enum Refusal {
     /// Every site is what the template describes, but the rewritten file
     /// changed code outside them, starting at `at`.
     Disturbed { at: usize },
+    /// A capture holding a splat, which starts at `at`, is written where it
+    /// does not spread (`crate::splat`).
+    Splat {
+        capture: String,
+        text: String,
+        splat: crate::splat::Splat,
+        at: usize,
+    },
 }
 
 /// Where a refusal points, as the one-based line and column a reader looks up.
@@ -120,7 +129,8 @@ impl Refusal {
             Refusal::Reordered { at, .. }
             | Refusal::Commented { at }
             | Refusal::HeredocBeside { at }
-            | Refusal::Disturbed { at } => Some(pos(*at)),
+            | Refusal::Disturbed { at }
+            | Refusal::Splat { at, .. } => Some(pos(*at)),
             // No place, or only a byte offset: a guessed line is worse than none.
             Refusal::PartialDeletion { .. }
             | Refusal::Overlap { .. }
@@ -217,6 +227,12 @@ impl std::fmt::Display for Shown<'_> {
                  further down, and no single edit removes one without the other -- edit this \
                  site by hand"
             ),
+            Refusal::Splat {
+                capture,
+                text,
+                splat,
+                ..
+            } => write!(f, "{at}: {}", crate::splat::refusal(capture, text, *splat)),
             Refusal::AnonymousRendered => write!(
                 f,
                 "the template's `_` would have to be written out here, and `_` names nothing \
@@ -624,6 +640,10 @@ pub(crate) fn plan(
             .as_ref()
             .is_some_and(|p| p.comments().next().is_none())
     });
+    let slots = match (&t_node, &t_prepared) {
+        (Some(program), Some(tp)) => slots::slots(program, tp),
+        _ => Vec::new(),
+    };
 
     // Each edit remembers which match produced it: a shape-changing rewrite
     // emits several edits for one site, so edits cannot stand in for sites.
@@ -651,6 +671,18 @@ pub(crate) fn plan(
             }
             _ => None,
         };
+        // A site the template leaves as it is writes no splat anywhere.
+        if !matches!(&minimal, Some(found) if found.is_empty())
+            && let Some((capture, splat, node)) = slots::misplaced(&slots, &m.env)
+        {
+            let (start, end) = effective_range(node);
+            return Err(Refusal::Splat {
+                capture: capture.to_string(),
+                text: String::from_utf8_lossy(&source[start..end]).into_owned(),
+                splat,
+                at: start,
+            });
+        }
 
         match minimal {
             Some(found) if !found.is_empty() => {

@@ -33,7 +33,7 @@ where a misspelt method goes silent. See [the rule pack](rules/README.md#opt-in-
 **`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
 parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for
 a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments
-included. A starred element (`*xs`) is taken only by a run, never by a plain `$A`. A pattern valid in only one language searches that one and
+included. A pattern valid in only one language searches that one and
 reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
 built for Python yet: residue. Python reports
 say so in `not_computed` rather than leaving it out. Statement patterns are refused. See
@@ -89,6 +89,15 @@ tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) 
 template such as `-r 'g($X) if $X'` rewrote Ruby and exited 0. It still rewrites Ruby, and now lists each Python file holding a match under `refused`
 and exits 5. A pattern Python cannot match at all, such as a statement, is still only counted under
 `not_searched`.
+
+**A capture that holds a splat is written back only where it spreads.** `$A` takes `*xs` in both
+languages (and `**opts` or `key: 1` in Ruby), so `rwr rewrite 'f($A)' -r 'g($A)'` reaches every
+call. A positional splat may be written as a call argument or a list/array element, and Ruby's
+`**opts`/`key: 1` only as a call's last argument. In Ruby, some templates that put one elsewhere
+used to apply and change meaning: `x = $A` wrote `x = *xs` (an array), and `[$A]` wrote `[k: 1]` (a
+hash). Those files are now refused, exit 5, and every refusal of this kind names the capture and its
+line in `refused`. Write `$A` only in those places, or rewrite those sites by hand. See
+[Writing rules](docs/writing-rules.md#a-capture-that-holds-a-splat).
 
 **A multi-line match's `text` leaves its comments out.** Joined onto one line, a trailing comment
 swallowed the code after it: `log_warn("x"  # note)` read as a call with its closing paren

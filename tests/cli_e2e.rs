@@ -7177,3 +7177,76 @@ fn a_later_ruby_rule_reports_the_files_lines() {
     assert_eq!(doc["suppressed"][0]["line"], 3, "{doc}");
     assert_eq!(doc["stale_suppressions"][0]["line"], 1, "{doc}");
 }
+
+// ------------------------------------------------------ splat captures (DNEXT)
+
+/// Ruby's `$A` binds `*xs`, `**h` and a bare `k: 1`. The positional splat
+/// may land as an argument or array element; keyword arguments only as a
+/// call's last argument. Anywhere else the file is refused with its line.
+#[test]
+fn a_ruby_splat_capture_lands_only_where_it_spreads() {
+    // (source line, template, what is written, or `None` when refused)
+    let cases = [
+        ("f(*xs)", "g(h9($A))", Some("g(h9(*xs))")),
+        ("f(*xs)", "[$A, 1]", Some("[*xs, 1]")),
+        ("f(*xs)", "f($A + 1)", None),
+        ("f(*xs)", "{k: $A}", None),
+        ("f(**h)", "g(1, $A)", Some("g(1, **h)")),
+        ("f(k: 1)", "g(h9($A))", Some("g(h9(k: 1))")),
+        ("f(k: 1)", "g($A, 2)", None),
+        ("f(k: 1)", "[$A]", None),
+        ("f(**h)", "x = $A", None),
+    ];
+    for (line, template, want) in cases {
+        let src = format!("y = 1\n{line}\n");
+        let dir = files(&[("t.rb", &src)]);
+        let out = rwr(&["rewrite", "f($A)", "-r", template, &arg(&dir, "t.rb"), "-j"]);
+        match want {
+            Some(written) => {
+                assert_eq!(out.status.code(), Some(0), "{template}: {}", stderr(&out));
+                assert_eq!(
+                    read(&dir, "t.rb"),
+                    format!("y = 1\n{written}\n"),
+                    "{template}"
+                );
+            }
+            None => {
+                assert_eq!(out.status.code(), Some(5), "{template}: {}", stderr(&out));
+                let doc = json(&out);
+                assert_eq!(doc["refused"][0]["line"], 2, "{template}: {doc}");
+                assert!(
+                    doc["refused"][0]["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.contains("$A")),
+                    "{template}: {doc}"
+                );
+                assert_eq!(read(&dir, "t.rb"), src, "{template}");
+            }
+        }
+    }
+}
+
+/// In an ERB template the refusal names the template's own line.
+#[test]
+fn an_erb_splat_refusal_names_the_templates_line() {
+    let src = "<p>hi</p>\n<%= f(*xs) %>\n";
+    let dir = files(&[("show.html.erb", src)]);
+    let out = rwr(&[
+        "rewrite",
+        "f($A)",
+        "-r",
+        "f($A + 1)",
+        &arg(&dir, "show.html.erb"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"][0]["line"], 2, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("$A captured the splat")),
+        "{doc}"
+    );
+    assert_eq!(read(&dir, "show.html.erb"), src);
+}

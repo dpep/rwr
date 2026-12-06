@@ -4138,9 +4138,8 @@ spelling. Placeholders are substituted before parsing, as in D18. A spelling ins
 comment stays text, decided by ruff's own tokens, so `"_".join($X)` matches the literal `"_"`. A
 pattern containing the placeholder prefix `__rwr_` is refused. `_` collides with gettext's
 `_("...")` as Ruby's `_` collides with real `_` variables: the same trade D32 made, for the same
-reason. A starred element (`*xs`) is not a value, so only a run (`*$A`, `*_`) takes one: a plain
-`$A` that bound it could be rewritten into `h($A)`, which reads `h(*xs)` and parses with another
-meaning. Ruby's `$A` still binds a splat; that is its owner's call.
+reason. A plain `$A` binds a starred element (`*xs`) as Ruby's binds a splat; where a template may
+write it is DNEXT's rule.
 
 **A lone run means what it means in Ruby.** In Ruby, keyword arguments are a trailing hash, so
 `foo(*_)` matches `foo(a: 1)`, `foo(1, b: 2)` and `foo(1)`. Python keeps them apart, and reading
@@ -4531,3 +4530,52 @@ and a directive deleted along with its code was never reported stale.
 *Reverses if:* the outside check refuses correct work a real rule needs -- a site whose edit
 reaches outside its matched span by design. Then that edit's span joins the holes; the check is
 not loosened to a per-site lookup.
+
+## DNEXT - A capture bound to a splat is written only where it spreads, in both languages
+
+**Decided.** Amends D32's `$NAME` and D133's Python spelling. A plain `$A` binds a splat as one
+node: Python's `*xs`, Ruby's `*xs`, `**h` and bare `k: 1` (Prism's `SplatNode`, `KeywordHashNode`,
+and `AssocSplatNode` where a bare `$X` meets one). A rename written `f($A)` then reaches every call,
+which is the recall a user expects. Python's `**kw` is a keyword argument in ruff's tree, and a
+positional `$A` takes no keyword argument (`k=1` neither); `**$K` takes it.
+
+**Where it may be written is the template's slot, decided per occurrence.** A splat is not a value,
+so written where it does not spread it reads with another meaning (`x = *xs` is an array, `[k: 1]` a
+hash) or not at all. One rule, `crate::splat`, for both languages:
+
+| capture holds | may be written as |
+|---|---|
+| `*xs` | a call argument, or a list element (Ruby array; Python list, tuple, set) |
+| Ruby `**h` / `k: 1` | a call's last argument only |
+
+Anywhere else -- an operand, a receiver, an assignment's value, a hash value, a keyword argument's
+value, a subscript (Python), a conditional, a string interpolation, the template's root -- refuses
+the file, naming the capture, the splat's text and its line (D136's `refused`). `g(h($A))` is
+allowed: the splat spreads into `h`, the owner's call. A call argument in Ruby is an argument of a
+call that takes an argument list: a named method, `[]`, anything parenthesized, `super`, `yield`.
+Prism spells an operator (`a + b`) and an attribute write (`a.b = v`) as calls too; neither takes a
+splat there, and the value of `x[k] = v` is not an argument. `return`/`break`/`next` take
+arguments, but they are not calls, so they refuse.
+
+**Keyword splats land only where keyword arguments go.** As an array element Ruby reads them as a
+hash, and before another argument they do not parse. A keyword hash that came from an array
+(`[k: 1]`) is held to the same rule, so `[$A]` back into an array refuses too: rare, and the rule
+stays one sentence rather than tracking where each splat came from.
+
+**The check is static on the template, dynamic on the binding.** Each engine lists the slot of every
+plain capture occurrence once per template; a site is refused when a capture bound to a splat has an
+occurrence whose slot does not admit it. A Ruby site the template leaves as it is writes nothing and
+is not refused. `*$A` runs are unchanged. A Python template cannot put a capture in an f-string
+field at all (D133). A tuple element is a tuple element even inside a subscript (`d[$A, 1]`), which
+writes `d[*xs, 1]`, valid only from Python 3.11; the same version question any template can raise.
+
+**What this reverses.** Lane A's 20640f2 kept Python's `$A` off starred elements, which made
+`f($A)` miss `f(*xs)` while Ruby's `$A` matched the Ruby twin -- one spelling, two meanings. The
+hazard it closed (`g(h($A))` writing `g(h(*xs))`) is the case the owner chose to allow; every other
+misplacement is now refused by the slot rule instead of by not matching. In Ruby, 0.7.0 applied
+some misplacements that parse: `x = $A` wrote `x = *xs`, `[$A]` wrote `[k: 1]` or `[**h]`. Those
+files are refused now; the rest were already refused, without a line, by template verification.
+
+*Reverses if:* real rules routinely write a splat capture in a slot this refuses where the meaning
+provably holds (an assignment that was itself `x = *xs`, say). Then the slot of origin joins the
+rule -- "where it came from, or a call argument" -- never a per-case exception.

@@ -150,6 +150,28 @@ tests:
 
 Alone, `def fetch(*) = _` is any parameter list.
 
+## A capture that holds a splat
+
+`$A` takes one argument, whatever it is, a splat included. `f($A)` matches
+`f(*xs)` in Ruby and Python, and in Ruby `f(**opts)` and `f(key: 1)` too. In
+Python `**kw` is a keyword argument, which only `**$K` takes. So a rename
+reaches every call.
+
+A splat is not a value, so a template may write it only where it spreads, the
+same in both languages:
+
+- `*xs` as a call argument or a list element (Ruby array; Python list, tuple
+  or set). `f($A)` to `g(h($A))` writes `g(h(*xs))`, which spreads into `h`. In
+  Ruby, `x[...]`, `super(...)` and `yield(...)` take arguments too.
+- Ruby's `**opts` or `key: 1` only as a call's last argument. Written as an
+  array element it would be a hash.
+
+Anywhere else (`$A + 1`, `x = $A`, `$A.foo`, a hash value, a keyword
+argument's value, a subscript, a conditional, a string interpolation) the file
+is refused. The refusal names the capture and the line, in `refused` under `-j`. Write
+`$A` only in those places, or rewrite the splat sites by hand. A run (`*$A`)
+is unaffected.
+
 ## `where:` predicates
 
 | Key | Constrains |
