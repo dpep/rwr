@@ -6429,3 +6429,70 @@ fn an_inline_python_refusal_names_the_construct() {
     assert!(err.contains("single expression"), "{err}");
     assert!(!err.contains("not a rule"), "{err}");
 }
+
+/// Each message names the thing that is wrong: a bad template is not a bad
+/// pattern, and a pattern with no template is not an unknown rule name.
+#[test]
+fn messages_name_what_is_wrong() {
+    let dir = fixture("x.blank?\n");
+    let path = dir.path().to_str().unwrap();
+
+    let out = rwr(&["check", "$X.blank?", "-r", "def", path]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("template is not valid Ruby"), "{err}");
+    assert!(!err.contains("pattern is not valid"), "{err}");
+
+    for verb in ["check", "rewrite"] {
+        let out = rwr(&[verb, "log_warn($M)", path]);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        let err = stderr(&out);
+        assert!(err.contains("-r"), "{verb}: {err}");
+        assert!(!err.contains("no such file"), "{verb}: {err}");
+    }
+    // A name that could be a rule still gets the list of built-ins.
+    let out = rwr(&["check", "style/no-such-rule", path]);
+    assert!(stderr(&out).contains("try one of"), "{}", stderr(&out));
+
+    let out = rwr(&["--help"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Python"),
+        "the summary names both languages"
+    );
+}
+
+/// An unknown key in a `lang: python` rule lists the keys Python takes,
+/// not the Ruby-only ones it would refuse.
+#[test]
+fn an_unknown_key_in_a_python_rule_lists_pythons_keys() {
+    let dir = files(&[("typo.yml", "lang: python\nmach: f($X)\n")]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "typo.yml"),
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("mach"), "{err}");
+    assert!(
+        err.contains("match") && !err.contains("scope") && !err.contains("ruby"),
+        "{err}"
+    );
+}
+
+/// `rwr test -j` answers in JSON even when it stops before any case runs.
+#[test]
+fn rwr_test_json_reports_a_load_error_as_json() {
+    let dir = files(&[(
+        "bad.yml",
+        "lang: python\nmatch: f($X)\nrewrite: ''\ntests:\n  - input: f(1)\n    output: ''\n",
+    )]);
+    let out = rwr(&["test", &arg(&dir, "bad.yml"), "-j"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let doc = json(&out);
+    assert!(
+        doc["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{doc}"
+    );
+    assert_eq!(doc["passed"], 0, "{doc}");
+}

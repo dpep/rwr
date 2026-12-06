@@ -2,7 +2,7 @@
 name = "rwr"
 version = "0.7.0"
 edition = "2024"
-description = "Ruby structural search and rewrites"
+description = "Structural search and rewrite for Ruby, and experimentally Python"
 license = "MIT"
 repository = "https://github.com/dpep/rwr"
 build = "build.rs"

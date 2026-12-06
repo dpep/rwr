@@ -2039,6 +2039,12 @@ struct RuleHits {
 /// `check` and `rewrite` differ only in whether they write and in how their
 /// exit codes read -- the verb carries the mode (D29) and the polarity (D22).
 #[allow(clippy::too_many_lines)]
+/// Whether an argument that named no rule reads as a pattern: punctuation no
+/// rule name or path carries.
+fn looks_like_pattern(arg: &str) -> bool {
+    arg.contains(['$', '(', ')', '[', ']', '{', '}', ' '])
+}
+
 /// Which verb is driving the shared pipeline.
 ///
 /// The three verbs run the *same* engine over the same rules; what differs is
@@ -2147,6 +2153,17 @@ fn cmd_apply(
 
     let rules = match rule::load_all(rule_arg, replace) {
         Ok(r) => r,
+        // A pattern given without its template is not a misspelt rule name, and
+        // listing the built-ins answers a question nobody asked.
+        Err(rule::RuleError::NoSuchRule { .. })
+            if mode != Mode::Find && looks_like_pattern(rule_arg) =>
+        {
+            let verb = if write { "rewrite" } else { "check" };
+            eprintln!("rwr: `{rule_arg}` is a pattern, and `{verb}` needs a template for it");
+            eprintln!("  rwr {verb} '{rule_arg}' -r '<template>'");
+            eprintln!("  to see its sites:  rwr find '{rule_arg}'");
+            return Exit::PatternError.into();
+        }
         Err(e) => {
             eprintln!("rwr: {e}");
             return Exit::PatternError.into();
@@ -2287,11 +2304,14 @@ fn cmd_apply(
     let ruby_template_error = replace
         .filter(|t| inline && !t.trim().is_empty())
         .and_then(|t| match prepare::prepare(t) {
+            Err(prepare::PrepareError::Unparseable { message }) => {
+                Some(format!("the template is not valid Ruby: {message}"))
+            }
             Err(e) => Some(e.to_string()),
             Ok(p) => ruby_prism::parse(p.source.as_bytes())
                 .errors()
                 .next()
-                .map(|e| format!("the template does not parse: {}", e.message())),
+                .map(|e| format!("the template is not valid Ruby: {}", e.message())),
         });
     let ruby_engine = match ruby_template_error {
         Some(e) => Some(Err(e)),
@@ -3356,6 +3376,30 @@ struct TestReport<'a> {
     untested: &'a [String],
     passed: usize,
     failed: usize,
+    /// Why the run stopped before any case ran. Absent when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+/// A `rwr test` run that stopped before any case ran: said on stderr, and
+/// under `-j`/`-J` in a document too, since a consumer reads stdout.
+fn test_stopped(out: Output, message: &str, exit: Exit) -> ExitCode {
+    eprintln!("rwr: {message}");
+    if out != Output::Text {
+        let report = TestReport {
+            schema: 1,
+            rwr_version: env!("CARGO_PKG_VERSION"),
+            cases: &[],
+            untested: &[],
+            passed: 0,
+            failed: 0,
+            error: Some(message),
+        };
+        if let Some(code) = emit_document(out, &report) {
+            return code;
+        }
+    }
+    exit.into()
 }
 
 /// Run a rule set's fixtures.
@@ -3370,10 +3414,7 @@ struct TestReport<'a> {
 fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
     let rules = match rule::load_all(rule_arg, None) {
         Ok(r) => r,
-        Err(e) => {
-            eprintln!("rwr: {e}");
-            return Exit::PatternError.into();
-        }
+        Err(e) => return test_stopped(out, &e.to_string(), Exit::PatternError),
     };
     // By id, not by rule: a case runs the whole document's set (D69) and an id
     // is the file's path within the pack, so a list file whose fixtures sit on
@@ -3393,16 +3434,16 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
     untested.dedup();
     let cases = match rule::cases(&rules) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("rwr: {rule_arg}: {e}");
-            return Exit::PatternError.into();
-        }
+        Err(e) => return test_stopped(out, &format!("{rule_arg}: {e}"), Exit::PatternError),
     };
     if cases.is_empty() {
         // A green nothing is the failure this command exists to prevent, so it
         // must not be how a fixture-less pack reports.
-        eprintln!("rwr: {rule_arg} declares no fixtures -- add `tests:` to a rule");
-        return Exit::Error.into();
+        return test_stopped(
+            out,
+            &format!("{rule_arg} declares no fixtures -- add `tests:` to a rule"),
+            Exit::Error,
+        );
     }
 
     // The names before the set moves into the engine.
@@ -3431,17 +3472,11 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
     let (ruby_at, python_at) = (positions(Lang::Ruby), positions(Lang::Python));
     let engine = match crate::engine::Engine::new(rules) {
         Ok(e) => e,
-        Err(e) => {
-            eprintln!("rwr: {e}");
-            return Exit::PatternError.into();
-        }
+        Err(e) => return test_stopped(out, &e, Exit::PatternError),
     };
     let python_engine = match python::Engine::new(python_rules) {
         Ok(e) => e,
-        Err(e) => {
-            eprintln!("rwr: {e}");
-            return Exit::PatternError.into();
-        }
+        Err(e) => return test_stopped(out, &e, Exit::PatternError),
     };
     let python_residue = cases
         .iter()
@@ -3449,11 +3484,14 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
         .any(|(c, (owner, _))| c.residue.is_some() && langs[*owner] == Lang::Python);
 
     if python_residue || (wants_residue && !engine.claims_completeness()) {
-        eprintln!(
-            "rwr: {rule_arg}: `residue:` needs a rule that moves a name; this set moves none, \
-             so it has no leftovers to count"
+        return test_stopped(
+            out,
+            &format!(
+                "{rule_arg}: `residue:` needs a rule that moves a name; this set moves none, so \
+                 it has no leftovers to count"
+            ),
+            Exit::PatternError,
         );
-        return Exit::PatternError.into();
     }
 
     let mut results: Vec<CaseResult> = Vec::new();
@@ -3471,10 +3509,7 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
                     .map(|h| h.join())
             }) {
                 Ok(Ok(outcome)) => outcome,
-                _ => {
-                    eprintln!("rwr: cannot run a Python fixture");
-                    return Exit::Error.into();
-                }
+                _ => return test_stopped(out, "cannot run a Python fixture", Exit::Error),
             }
         } else {
             let sources = [source::Source::Owned(bytes.to_vec())];
@@ -3659,6 +3694,7 @@ fn cmd_test(rule_arg: &str, out: Output) -> ExitCode {
                 untested: &untested,
                 passed,
                 failed,
+                error: None,
             };
             if let Some(code) = emit_document(out, &report) {
                 return code;

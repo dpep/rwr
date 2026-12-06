@@ -55,6 +55,9 @@ is the reason to prefer them in any script.
   say) while its pattern matches lists each Python file holding a matched site there too, since
   those sites stay unchanged; a pattern Python cannot match at all is `not_searched`, as on `find`.
 
+`rwr test` stopping before any case runs (a rule that does not load, no fixtures) still answers
+`-j`/`-J` with its document, `error` set and no cases.
+
 Error messages name the fix, per rq:
 
 ```
