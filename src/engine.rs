@@ -699,7 +699,10 @@ impl Engine {
                         .chain(r.constraints.values().flat_map(Constraint::hierarchy_roots))
                 })
                 .collect();
-            let (h, parsed) = crate::hierarchy::Hierarchy::reachable_from(sources, &roots);
+            // Names whose instance variable a rename carries, whose ancestors
+            // the walk must also see (D144).
+            let attrs: Vec<String> = self.ivars.iter().map(|(_, b)| b.name.clone()).collect();
+            let (h, parsed) = crate::hierarchy::Hierarchy::reachable_from(sources, &roots, &attrs);
             let total = sources.len();
             profile::mark("hierarchy", started, || {
                 format!("{parsed} parsed, {} skipped", total.saturating_sub(parsed))

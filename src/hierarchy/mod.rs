@@ -519,6 +519,7 @@ impl Hierarchy {
     pub(crate) fn reachable_from(
         sources: &[crate::source::Source],
         roots: &[String],
+        attrs: &[String],
     ) -> (Self, usize) {
         // No structural pre-filter. There used to be one -- a file was a
         // candidate only if it held `class` and `<`, or a mixin keyword -- and
@@ -616,6 +617,83 @@ impl Hierarchy {
             }
             if !grew {
                 break;
+            }
+        }
+
+        // Upward too, when asked: an ancestor's methods, and those of a module
+        // it includes, run on every instance below it, so they share its
+        // instance variables (D144). Its file need not name anything above, so
+        // the walk down never parses it. Only facts about the ancestors are
+        // kept, so a sibling parsed on the way changes nothing else. Only for a
+        // name some `attr_*` declares, which `backs` needs anyway.
+        let ancestors = all.macro_attrs.iter().any(|(_, name)| attrs.contains(name));
+        // The roots' own chain, by last segment as the walk down is.
+        let mut chain: HashSet<String> =
+            roots.iter().map(|r| last_segment(r).to_string()).collect();
+        loop {
+            if !ancestors {
+                break;
+            }
+            let parents: HashSet<String> = all
+                .superclass
+                .iter()
+                .filter(|(child, _)| chain.contains(last_segment(child)))
+                .map(|(_, parent)| last_segment(&parent.written).to_string())
+                .filter(|p| !chain.contains(p))
+                .collect();
+            if parents.is_empty() {
+                break;
+            }
+            chain.extend(parents.iter().cloned());
+            let declared: HashSet<&str> = all.declared.iter().map(|d| last_segment(d)).collect();
+            let wanted: HashSet<String> = parents
+                .into_iter()
+                .filter(|p| !declared.contains(p.as_str()))
+                .collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            let finders: Vec<memchr::memmem::Finder<'static>> = wanted
+                .iter()
+                .map(|n| memchr::memmem::Finder::new(n.as_bytes()).into_owned())
+                .collect();
+            let round: Vec<Collected> = candidates
+                .par_iter()
+                .enumerate()
+                .filter(|(i, src)| !done[*i] && finders.iter().any(|f| f.find(src).is_some()))
+                .filter_map(|(_, src)| {
+                    let parsed = ruby_prism::parse(src);
+                    (parsed.errors().count() == 0).then(|| links(&parsed.node()))
+                })
+                .collect();
+            parsed_total += round.len();
+            let wanted_here = |written: &str| wanted.contains(last_segment(written));
+            for found in round {
+                let kept = Collected {
+                    declared: found
+                        .declared
+                        .into_iter()
+                        .filter(|d| wanted_here(d))
+                        .collect(),
+                    superclass: found
+                        .superclass
+                        .into_iter()
+                        .filter(|(child, _)| wanted_here(child))
+                        .collect(),
+                    mixins: found
+                        .mixins
+                        .into_iter()
+                        .filter(|(host, _)| wanted_here(&host.written))
+                        .collect(),
+                    included: found
+                        .included
+                        .into_iter()
+                        .filter(|(host, _)| wanted_here(&host.written))
+                        .collect(),
+                    ..Collected::default()
+                };
+                constants.extend(kept.constants().map(str::to_string));
+                all.absorb(kept);
             }
         }
 
@@ -1024,7 +1102,7 @@ mod tests {
                 "the fixture must not smuggle in the inheritance shape: {patch}"
             );
             let sources = vec![crate::source::Source::Owned(patch.as_bytes().to_vec())];
-            let (h, parsed) = Hierarchy::reachable_from(&sources, &["Account".to_string()]);
+            let (h, parsed) = Hierarchy::reachable_from(&sources, &["Account".to_string()], &[]);
             assert_eq!(parsed, 1, "the file must be parsed: {patch}");
             let module = if patch.contains("Refined") {
                 "Refined"
@@ -1045,7 +1123,7 @@ mod tests {
         let sources = vec![crate::source::Source::Owned(
             b"module Billing\n  class Account; end\n  class Premium < Account; end\nend\n".to_vec(),
         )];
-        let (h, _) = Hierarchy::reachable_from(&sources, &["Billing::Account".to_string()]);
+        let (h, _) = Hierarchy::reachable_from(&sources, &["Billing::Account".to_string()], &[]);
         assert!(h.descends_from("Billing::Premium", "Billing::Account"));
     }
 
@@ -1102,7 +1180,7 @@ mod tests {
             // through the module.
             crate::source::Source::Owned(b"class Invoice\n  include Naming\nend\n".to_vec()),
         ];
-        let (h, _) = Hierarchy::reachable_from(&sources, &["Account".to_string()]);
+        let (h, _) = Hierarchy::reachable_from(&sources, &["Account".to_string()], &[]);
         assert!(
             !h.may_rename_into("Naming", "Account"),
             "the distant includer has to be found, or the rename silently widens"

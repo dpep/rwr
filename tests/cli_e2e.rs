@@ -5590,6 +5590,22 @@ fn an_instance_variable_an_ancestor_uses_refuses() {
     assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
     assert_eq!(read(&dir, "widget.rb"), widget, "nothing is written");
     assert!(stderr(&out).contains("base.rb"), "{}", stderr(&out));
+
+    // Two levels up, and through a module the grandparent includes: neither
+    // file names Widget, so only an upward walk finds them.
+    let root = "class Root\n  include Sizing\nend\n";
+    let sizing = "module Sizing\n  def reset\n    @size = 0\n  end\nend\n";
+    let middle = "class Middle < Root\nend\n";
+    let widget = "class Widget < Middle\n  attr_reader :size\nend\n";
+    let dir = files(&[
+        ("root.rb", root),
+        ("sizing.rb", sizing),
+        ("middle.rb", middle),
+        ("widget.rb", widget),
+    ]);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(stderr(&out).contains("sizing.rb"), "{}", stderr(&out));
 }
 
 /// A multiple assignment's target cannot be rewritten as a variable read, so
