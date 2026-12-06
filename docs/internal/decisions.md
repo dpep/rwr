@@ -4298,7 +4298,9 @@ t-string counts whole, from its start token to its end token, so the content-tok
 measured -- a line starting exactly at the closing quote -- is inside. Pinned by
 `python::rewrite::tests::reindentation_skips_lines_inside_strings`, which also shows the naive
 re-indenter producing a different, parsing tree. Lines inside brackets ignore indentation, so for
-an expression only the string case can change meaning.
+an expression only the string case can change meaning. A template's newlines are written in the
+line ending of the line it lands on. In a CRLF file the rendering is checked against the template
+spelled with CRLF, because ruff keeps `\r\n` in a string's value where CPython reads `\n`.
 
 **Refused rather than guessed, per file:** keyword arguments that matched in another order than
 the source has them, or a positional argument written after a keyword (re-rendering would change

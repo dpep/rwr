@@ -40,6 +40,10 @@ use ruff_text_size::{Ranged, TextRange, TextSize};
 #[derive(Debug)]
 pub(crate) struct Template {
     pattern: Pattern,
+    /// The template spelled with CRLF line endings, for a CRLF file: ruff
+    /// keeps a string's `\r\n` in its value where CPython reads `\n`, so
+    /// the rendering is checked against the same spelling it was written in.
+    crlf: Option<Pattern>,
     /// The template is the pattern itself, so every site is already what it
     /// would become. Spelled-out text would re-render to the template's
     /// layout; an identity rule must leave every byte alone.
@@ -144,6 +148,14 @@ fn at(src: &str, offset: usize) -> String {
 }
 
 impl Template {
+    /// The template as written into a file whose lines end in `eol`.
+    fn spelled(&self, eol: &str) -> &Pattern {
+        match &self.crlf {
+            Some(crlf) if eol == "\r\n" => crlf,
+            _ => &self.pattern,
+        }
+    }
+
     /// Refuses, before any file is read, what could only render wrongly.
     pub(crate) fn prepare(text: &str, matched: &Pattern) -> Result<Template, String> {
         // Surrounding whitespace means nothing in an expression, and YAML's
@@ -203,8 +215,14 @@ impl Template {
         }
         written.push_str(&source[cursor..]);
         let unsafe_in_fstring = written.contains(['\'', '"', '\\', '#', '\n']);
+        let crlf = text
+            .contains('\n')
+            .then(|| Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
+            .transpose()
+            .map_err(|e| format!("`rewrite:` {e}"))?;
         Ok(Template {
             pattern,
+            crlf,
             identity,
             unsafe_in_fstring,
         })
@@ -290,6 +308,18 @@ fn indentable_line_starts(src: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The line ending of the line holding `offset`, or else of the file's first.
+fn line_ending(src: &str, offset: usize) -> &'static str {
+    let newline = src[offset..]
+        .find('\n')
+        .map(|n| offset + n)
+        .or_else(|| src.find('\n'));
+    match newline {
+        Some(n) if src[..n].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
 /// The leading whitespace of the line holding `offset`.
 fn indentation(src: &str, offset: usize) -> &str {
     let start = src[..offset].rfind('\n').map_or(0, |n| n + 1);
@@ -316,6 +346,8 @@ struct Rendered {
 
 struct Site<'a, 't> {
     src: &'a str,
+    /// The line ending the template's own newlines are written in.
+    eol: &'static str,
     tokens: &'a Tokens,
     hit: &'a Hit<'t>,
     matched: &'a Pattern,
@@ -332,9 +364,10 @@ impl Site<'_, '_> {
     /// The template's text with every capture written back, re-indented to
     /// `indent`. `wrap` parenthesizes each capture that might need it.
     fn render(&self, indent: &str, wrap: bool) -> Result<String, Refusal> {
-        let t = self.template.pattern.source();
+        let template = self.template.spelled(self.eol);
+        let t = template.source();
         let mut replacements: Vec<(usize, usize, String)> = Vec::new();
-        for var in self.template.pattern.vars() {
+        for var in template.vars() {
             let name = var.name.as_deref().unwrap_or_default();
             let sigil = match var.arity {
                 Arity::One => 0,
@@ -413,8 +446,9 @@ impl Site<'_, '_> {
     fn reads_back(&self, text: &str) -> Option<Expr> {
         let root = *parse_expression(text).ok()?.into_syntax().body;
         let ok = {
-            let b = matcher::match_at(&self.template.pattern, &root)?;
-            self.template.pattern.vars().iter().all(|v| {
+            let template = self.template.spelled(self.eol);
+            let b = matcher::match_at(template, &root)?;
+            template.vars().iter().all(|v| {
                 let name = v.name.as_deref().unwrap_or_default();
                 let got = v.slot.and_then(|s| b.get(s));
                 match (self.bound(name), got) {
@@ -543,6 +577,7 @@ pub(crate) fn plan(
         }
         let site = Site {
             src,
+            eol: line_ending(src, start),
             tokens: parsed.tokens(),
             hit,
             matched,
@@ -857,6 +892,19 @@ mod tests {
                 "g(*$A)",
                 "f(x for x in y)\n",
                 "g(x for x in y)\n",
+            ),
+            // A multi-line template takes the file's line ending.
+            (
+                "old($X)",
+                "new(\n  $X,\n  1,\n)",
+                "if x:\r\n    old(a)\r\n",
+                "if x:\r\n    new(\r\n      a,\r\n      1,\r\n    )\r\n",
+            ),
+            (
+                "old($X)",
+                "new(\n  \"\"\"a\nb\"\"\",\n  $X,\n)",
+                "old(a)\r\n",
+                "new(\r\n  \"\"\"a\r\nb\"\"\",\r\n  a,\r\n)\r\n",
             ),
             // A `=` field's format spec is not part of the printed text.
             (
