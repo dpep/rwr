@@ -4623,6 +4623,7 @@ which no edit touches (an edit across tags is refused by the splice).
 discards the line structure node scoping depends on. So a template finding cannot be accepted where
 it stands; the exception goes on the Ruby the view calls, as `docs/suppressing.md` already says. A
 `check` gate meeting a finding it must accept in a view has that one road, which costs a refactor.
+*Amended by D147:* an ERB directive is now honoured, scoped to a template line.
 
 **What was not read is counted for every rule.** `templates_skipped` counted only under a rename,
 because only a rename text-searched them. A template no rule could read is a blind spot for every

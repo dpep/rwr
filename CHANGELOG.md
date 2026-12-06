@@ -18,8 +18,8 @@ Haml, Slim and HTML comments still honour nothing and are reported under `templa
 `review:` rule and a method designator under `find`, now finds its sites in templates, at the
 template's own line and bytes, scoped by `--diff` like any other site. Such rules used to skip
 every template while counting it as read, so a `check` gate passed over views it never searched:
-expect new findings in views on your next run. `# rwr:ignore` still has no effect in a template,
-so put the exception on the Ruby the view calls. A bare `find` pattern now searches parsed
+expect new findings in views on your next run; to accept one, see the `# rwr:ignore` entry above.
+A bare `find` pattern now searches parsed
 templates structurally too; it used to call every template unparsed and text-search it. A rewrite
 in a template is checked the way a `.rb` rewrite is: one that changed the code beside its site,
 such as `rewrite: $A + 3` turning `foo(1) * 2` into `1 + 3 * 2`, was written at exit 0 and is now
