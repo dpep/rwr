@@ -421,6 +421,8 @@ fn may_need_parens(bound: &Bound<'_>) -> bool {
 /// call's sole argument borrowed the call's parentheses.
 fn wants_parens(bound: &Bound<'_>, text: &str) -> bool {
     match bound {
+        // A starred element is not an expression: `(*xs)` does not parse.
+        Bound::Node(Expr::Starred(_)) => false,
         // A node whose lines were joined by brackets it sat in needs brackets
         // of its own wherever it lands.
         Bound::Node(_) => text.contains('\n') || may_need_parens(bound),
@@ -1232,6 +1234,14 @@ mod tests {
             ("f($A)", "($A, 1)", "y = f(*xs)\n", "y = (*xs, 1)\n"),
             ("f($A)", "{$A}", "y = f(*xs)\n", "y = {*xs}\n"),
             ("[$A, $B]", "[$B, $A]", "y = [*a, b]\n", "y = [b, *a]\n"),
+            // A starred element is never parenthesized, even multi-line when
+            // another capture needs a pair.
+            (
+                "$F($A)",
+                "$F(h9($A))",
+                "y = (a * b)(\n    *[\n        x\n    ]\n)\n",
+                "y = (a * b)(h9(*[\n        x\n    ]))\n",
+            ),
             // Not a splat: every slot is open to it, as before.
             ("f($A)", "$A + 1", "f(x)\n", "x + 1\n"),
         ];
