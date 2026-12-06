@@ -504,6 +504,11 @@ pub(crate) enum RuleError {
         path: String,
         message: String,
     },
+    /// An inline rule that cannot run. It has no id, and its argument is the
+    /// whole rule, so the reason stands alone.
+    Inline {
+        message: String,
+    },
     /// A bare pattern was given with no replacement, for a command that needs one.
     NoTemplate,
     /// A directory was given as a rule pack but holds no rule files.
@@ -543,6 +548,7 @@ impl std::fmt::Display for RuleError {
                 }
                 Ok(())
             }
+            RuleError::Inline { message } => f.write_str(message),
             RuleError::EmptyPack { path } => {
                 write!(f, "no .yml or .yaml rule files under {path}")
             }
@@ -1175,9 +1181,12 @@ impl Rule {
             .values()
             .filter_map(|b| b.name.as_deref())
             .collect();
-        let complain = |what: String| RuleError::Malformed {
-            path: self.id.clone().unwrap_or_else(|| "rule".to_string()),
-            message: what,
+        let complain = |what: String| match &self.id {
+            Some(id) => RuleError::Malformed {
+                path: id.clone(),
+                message: what,
+            },
+            None => RuleError::Inline { message: what },
         };
         let known = |name: &str| bound.iter().any(|b| *b == name.trim_start_matches('$'));
 

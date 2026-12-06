@@ -6737,3 +6737,21 @@ fn a_ruby_only_template_refuses_the_python_sites_it_matches() {
     );
     assert_eq!(doc["not_searched"].as_array().map(Vec::len), Some(0));
 }
+
+/// An inline Ruby rule has no name, so its refusal is the reason alone, as
+/// Python's is -- not "rule is not a rule".
+#[test]
+fn an_inline_ruby_template_error_names_no_rule() {
+    let dir = files(&[("a.rb", "f(1)\n"), ("b.py", "f(1)\n")]);
+    let out = rwr(&[
+        "check",
+        "f($X)",
+        "-r",
+        "g($Y)",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert_eq!(err.matches("$Y").count(), 1, "said once: {err}");
+    assert!(!err.contains("not a rule"), "{err}");
+}

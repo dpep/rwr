@@ -2405,9 +2405,14 @@ fn cmd_apply(
         // Runnable nowhere it applies: the argument is what needs fixing, as
         // for a rule file refused at load.
         if !run_ruby && !run_python {
+            let mut said: Vec<&str> = Vec::new();
             for (_, present, error) in &failed {
-                if let (true, Some(e)) = (present, error) {
+                // Both languages often refuse the same argument the same way.
+                if let (true, Some(e)) = (present, error)
+                    && !said.contains(&e.as_str())
+                {
                     eprintln!("rwr: {e}");
+                    said.push(e);
                 }
             }
             return Exit::PatternError.into();
