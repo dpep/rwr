@@ -4373,6 +4373,11 @@ keeps its verb's clean code. No files at all is not this case: it searches nothi
 nothing, which is how `--diff` with no changes must read. `find --lang ruby` puts Python files out
 of scope, so a designator there no longer counts them.
 
+**A match's one-line `text` drops its comments.** Joining a multi-line match put the code after a
+trailing comment inside it (`log_warn("x"  # note)`), in Ruby as in Python. Each language passes
+its parser's comment ranges and they are left out; without them the text stops at the first line
+that may hold one and is marked cut, so it is shorter but never wrong.
+
 **`vendor/` is skipped for Python too.** It holds vendored code in any language, and a Ruby app's
 `vendor/bundle` can ship `.py` files. `tmp` and `log` stay Ruby-only, since they are ordinary
 Python package names.
