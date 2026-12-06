@@ -1020,21 +1020,7 @@ impl Engine {
         // gone is itself a finding. Only asserted for rules this run actually
         // evaluated; a directive naming a rule from another pack is left alone.
         let mine: Vec<&str> = self.rules.iter().filter_map(|r| r.id.as_deref()).collect();
-        let stale: Vec<crate::suppress::Stale> = directives
-            .iter()
-            .flat_map(|d| {
-                d.rules
-                    .iter()
-                    .filter(|r| mine.contains(&r.as_str()))
-                    .filter(|r| !used.contains(&(d.index, (*r).clone())))
-                    .map(|r| crate::suppress::Stale {
-                        file: label.to_string(),
-                        line: d.line,
-                        rule: r.clone(),
-                        source: "directive",
-                    })
-            })
-            .collect();
+        let stale = crate::suppress::stale(&directives, &mine, &used, label);
         // Left alone above because an unknown id might belong to another pack.
         // It might equally be a typo, and being unable to tell the two apart is
         // a reason to report the directive, not to say nothing about it.

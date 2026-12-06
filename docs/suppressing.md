@@ -70,19 +70,6 @@ The marker has to **open the comment**: `# rwr:ignore style/no-sleep` is a direc
 the marker suppresses nothing, so writing about the convention never silences the code you were
 writing about. A space after the `#` is optional.
 
-**Directives do not work in templates** — `.erb`, `.haml`, `.slim`. rwr reads an
-ERB template by stitching its tag bodies into one Ruby program, which discards
-the HTML between them, so "the statement below this comment" no longer means
-what you wrote; Haml and Slim are not parsed at all. A directive there is
-reported rather than silently ignored:
-
-```
-rwr: 1 rwr:ignore directive(s) in template file(s) -- rwr does not honour directives in templates, so they suppressed nothing:
-  app/views/accounts/show.erb:4
-```
-
-If you need the exception, put it on the Ruby the template calls.
-
 There is deliberately **no `disable`/`enable` block form**. A forgotten
 terminator silently suppresses the rest of a file, which is the invisible blind
 spot rwr exists to refuse. If you need a wider exception than a statement, the
@@ -90,6 +77,39 @@ rule is probably mis-scoped — narrow it instead.
 
 `rewrite` honours directives exactly as `check` does, because `check` is its
 preview.
+
+### In ERB templates
+
+**In an ERB template a directive covers a line, not a statement:** findings that
+start on its own line when the line holds anything else, and otherwise on the
+next line of code. Write it in a comment tag, or as a Ruby comment inside a tag
+(`security/html-safe` stands for a rule of your own):
+
+```erb
+<%= widget.label.html_safe %> <%# rwr:ignore security/html-safe %>
+
+<%# rwr:ignore security/html-safe -- labels are escaped upstream %>
+<%= widget.label.html_safe %>
+
+<%
+  # rwr:ignore security/html-safe
+  label = widget.label.html_safe
+%>
+```
+
+Lines holding only comments are skipped and a blank line stops the search, as in
+Ruby. A directive above `<% widgets.each do |w| %>` covers that line only, not
+the block -- put it on the line rwr reports. Stale, unknown and malformed
+directives are reported exactly as in Ruby.
+
+Haml and Slim are not parsed, so rwr raises no findings in them. A directive
+there -- or in an HTML comment, or in ERB rwr could not parse -- suppresses
+nothing and is reported:
+
+```
+rwr: 1 rwr:ignore directive(s) in template file(s) -- rwr honours one only in an ERB comment in a template it parses, so they suppressed nothing:
+  app/views/widgets/show.html.haml:4
+```
 
 ### In Python
 

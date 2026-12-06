@@ -7,6 +7,13 @@ about a thousand levels deep aborted the whole run with a stack overflow. Ruby n
 same large stacks as Python, up to Prism's own nesting limit. One expression of more than about
 200,000 terms can still overflow; see [Limits](docs/getting-started.md#limits).
 
+**`# rwr:ignore` works in ERB templates, scoped to a line.** Write it as `<%# rwr:ignore <rule-id> %>`
+or as a Ruby comment inside a tag: it accepts findings starting on its own line when the line holds
+anything else, and otherwise on the next line of code. Stale, unknown and malformed template
+directives are reported as in Ruby, and one accepting part of a rename refuses the run (exit 5).
+Haml, Slim and HTML comments still honour nothing and are reported under `template_directives`. See
+[In ERB templates](docs/suppressing.md#in-erb-templates).
+
 **Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
 `review:` rule and a method designator under `find`, now finds its sites in templates, at the
 template's own line and bytes, scoped by `--diff` like any other site. Such rules used to skip

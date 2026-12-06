@@ -1777,6 +1777,9 @@ has nothing left to mean. Haml and Slim are never parsed at all, so there is no 
 Honouring it in the one dialect where the machinery happens to reach would be a rule nobody could
 state, and the two dialects would disagree silently.
 
+*Amended by D147:* in ERB a directive is honoured, scoped to a template line rather than a
+stitched statement -- a rule that can be stated. Haml and Slim stay report-only.
+
 They are read as text rather than through each dialect's comment syntax -- three re-derivations
 is the cheap check that drifts from the expensive one -- so a bare mention of the marker in
 rendered prose is reported too. That costs a line of stderr; the other direction costs the silence.
@@ -4772,3 +4775,48 @@ report, not a workaround here.
 
 *Reverses if:* a user's real file overflows at 256 MiB. Then the walks that recurse go iterative,
 starting with the one that overflowed; a bigger stack only moves the line.
+
+## D147 - In ERB, a directive covers a template line
+
+**Decided.** Amends D72 (a directive in a template is reported, never honoured) and D142
+(directives stay reported). Since D142 a template carries findings, and a legitimate one had no
+way to be accepted where it stands.
+
+**The rule, in template terms:** a directive in an ERB comment covers findings of the rules it
+names that start on its own line when the line holds anything else, and otherwise on the next line
+of code. The carrier is a `<%# %>` comment tag or a Ruby comment inside a tag. "Anything else" is
+HTML or Ruby; tag delimiters and comments are nothing, so `<% # rwr:ignore x` above the Ruby it
+introduces leads, and `<div><%# rwr:ignore x %>` keeps to the `<div>` line. Lines holding only
+comments are skipped and a blank line ends the search, which is D72's attachment, read off the
+template rather than the stitched program. A comment tag running over several lines is read on its
+marker's line, so prose after it is not a list of rule ids.
+
+**Lines, not statements.** D72's objection stands for nodes: stitching puts tags six lines of HTML
+apart on adjacent lines, and the widest statement on a stitched line is not something the author
+can see. A template line is exactly what the author sees, and what rwr reports a finding on. The
+cost is that a directive above `<% widgets.each do |w| %>` covers that line and not the block; the
+finding inside is still reported and the directive reported stale, so the miss is loud.
+
+**The trailing/leading split is not optional.** "Its own line or the next" unconditionally would let
+`<%= a.html_safe %> <%# rwr:ignore x %>` also accept a finding on the line below, which its author
+never pointed at -- the silent over-reach a suppression may not have.
+
+**Everything else is D72's.** Rule ids are mandatory (a bare one is malformed), unused directives
+are stale, an id the run lacks is unknown, a `--diff` scope bounds the audit, `rewrite` honours
+exactly what `check` does, and nothing touches residue. A template directive accepting part of a
+rename refuses the run as a `.rb` one does (D110); the template pass now runs before that decision
+and before any write, so the refusal sees it. Directives are read once from the template as
+written, and a later rule's offsets map back through the earlier rules' template edits.
+
+**Haml, Slim, an ERB template that does not stitch, and a marker outside an ERB comment** (an HTML
+comment, rendered text) stay report-only under `template_directives`: rwr raises no findings in a
+template it does not parse, so there is nothing for a directive there to accept, and an HTML
+comment is rendered to the page rather than addressed to rwr.
+
+**Measured on discourse** (124 ERB templates, none with a directive): `check all` and `check` of a
+`$R.html_safe` finding rule report the same findings, suppressions and template directives before
+and after.
+
+*Reverses if:* authors routinely want a directive to reach a whole block in a view -- the evidence
+would be stale reports on directives above `<% ... do %>` lines. Then the unit would be the tag
+pair, stated in template terms, not D72's stitched statement.

@@ -683,14 +683,11 @@ fn report_suppressions(
         eprintln!("rwr: {}:{}: rwr:ignore {}", d.file, d.line, d.why);
     }
     if !in_templates.is_empty() {
-        // The template pass never read these at all: they did not suppress,
-        // and nothing said so. rwr cannot honour one -- ERB's tag bodies are
-        // stitched into one program, which collapses the line structure a
-        // directive's scoping depends on, and Haml and Slim are never parsed
-        // -- so saying plainly that it did nothing is the whole of the answer.
+        // Outside an ERB comment, or in a template rwr does not parse, a
+        // marker accepts nothing -- and saying so is the whole of the answer.
         eprintln!(
-            "rwr: {} rwr:ignore directive(s) in template file(s) -- rwr does not honour \
-             directives in templates, so they suppressed nothing:",
+            "rwr: {} rwr:ignore directive(s) in template file(s) -- rwr honours one only in \
+             an ERB comment in a template it parses, so they suppressed nothing:",
             in_templates.len()
         );
         for d in in_templates.iter().take(RESIDUE_DETAIL_CAP) {
@@ -2147,7 +2144,8 @@ struct Audit<'a> {
     unknown_suppressions: &'a [crate::suppress::Unknown],
     /// Directives naming no rule.
     malformed_directives: &'a [crate::suppress::Malformed],
-    /// Directives written in a template, which rwr does not honour. Additive
+    /// Markers in a template that honour nothing: outside an ERB comment, or
+    /// in a template rwr does not parse. Additive
     /// and absent when there are none, so `REPORT_SCHEMA` stays where it is and
     /// a consumer that has never seen it reads the document it always did.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -2167,6 +2165,13 @@ struct TemplateOutcome {
     residue: Vec<Residue>,
     flagged: Vec<Finding>,
     widened: Vec<crate::engine::Widened>,
+    suppressed: Vec<crate::suppress::Suppressed>,
+    stale: Vec<crate::suppress::Stale>,
+    unknown: Vec<crate::suppress::Unknown>,
+    malformed: Vec<crate::suppress::Malformed>,
+    /// Where the markers it read as directives sit, so they are not also
+    /// reported as unhonoured.
+    markers: Vec<usize>,
 }
 
 /// One rule's share of a file's edits.
@@ -2769,6 +2774,13 @@ fn cmd_apply(
             let mut refusal: Option<crate::engine::Refusal> = None;
             let mut widened: Vec<crate::engine::Widened> = Vec::new();
             let absolute = scope.map(|_| path.canonicalize().unwrap_or_else(|_| path.clone()));
+            // Read once, from the template as written; `origin` maps a later
+            // rule's view of rewritten text back to it.
+            let directives = crate::suppress::in_erb(source.bytes())?;
+            let mut origin = rewrite::Origin::default();
+            let mut used: std::collections::HashSet<(usize, String)> =
+                std::collections::HashSet::new();
+            let mut suppressed: Vec<crate::suppress::Suppressed> = Vec::new();
 
             // Naive by design: re-translate per rule. There are a few hundred
             // templates and they are small, so the simple version costs nothing
@@ -2793,12 +2805,29 @@ fn cmd_apply(
                 };
                 let criteria = engine.criteria(index, &context);
                 let mut hits = matcher::search(&p_root, &ruby.node(), prepared, &criteria);
-                // Scoped as a `.rb` site is (D105, D106), on the template lines
-                // its edit lands on.
-                if let (Some(changed), Some(absolute)) = (scope, absolute.as_deref()) {
-                    let constants = rule.constant_captures();
-                    hits.retain(|hit| {
-                        let lines = crate::engine::accountable_span(
+                // The scope, then the directives, as in `.rb`: a site the run
+                // was never going to report is not accepted, and its directive
+                // is not stale either.
+                let id = rule.id.as_deref();
+                let constants = rule.constant_captures();
+                hits.retain(|hit| {
+                    // Accepted where it starts, in the template as written.
+                    let at = crate::erb::template_offset(
+                        &translated,
+                        rewrite::effective_range(&hit.node).0,
+                    )
+                    .map(|at| origin.map(at, false));
+                    let covering =
+                        at.and_then(|at| crate::suppress::covering(&directives.directives, id, at));
+                    if let Some(d) = covering {
+                        used.insert((d.index, id.unwrap_or_default().to_string()));
+                    }
+                    // Scoped as a `.rb` site is (D105, D106), on the template
+                    // lines its edit lands on. A span that does not map ends
+                    // past every tag: kept, so whatever the run does with it is
+                    // heard.
+                    let lines = scope.and(absolute.as_deref()).and_then(|_| {
+                        crate::engine::accountable_span(
                             hit,
                             &p_root,
                             prepared,
@@ -2812,25 +2841,36 @@ fn cmd_apply(
                                 source::line_col(&current, s).0,
                                 source::line_col(&current, e).0,
                             )
-                        });
-                        // A span that does not map ends past every tag: kept,
-                        // so whatever the run does with it is heard.
-                        let Some((first, last)) = lines else {
-                            return true;
-                        };
-                        if !changed.touches(absolute, first, last) {
-                            return false;
-                        }
-                        if rule.rewrite.is_some() && !changed.holds(absolute, first, last) {
-                            widened.push(crate::engine::Widened {
-                                file: path.display().to_string(),
-                                line: first,
-                                last,
-                            });
-                        }
-                        true
+                        })
                     });
-                }
+                    if let (Some(changed), Some(absolute), Some((first, last))) =
+                        (scope, absolute.as_deref(), lines)
+                        && !changed.touches(absolute, first, last)
+                    {
+                        return false;
+                    }
+                    if let (Some(_), Some(at)) = (covering, at) {
+                        suppressed.push(crate::suppress::Suppressed {
+                            file: path.display().to_string(),
+                            line: source::line_col(source.bytes(), at).0,
+                            rule: rule.id.clone(),
+                            source: "directive",
+                        });
+                        return false;
+                    }
+                    if let (Some(changed), Some(absolute), Some((first, last))) =
+                        (scope, absolute.as_deref(), lines)
+                        && rule.rewrite.is_some()
+                        && !changed.holds(absolute, first, last)
+                    {
+                        widened.push(crate::engine::Widened {
+                            file: path.display().to_string(),
+                            line: first,
+                            last,
+                        });
+                    }
+                    true
+                });
 
                 // Residue first: it reads the *current* text either way.
                 if engine.claims_completeness() {
@@ -2934,6 +2974,21 @@ fn cmd_apply(
                     Some(next) => {
                         sites += planned.sites;
                         current = next;
+                        // `splice` placed every edit, so each maps.
+                        let mut placed: Vec<rewrite::Edit> = planned
+                            .edits
+                            .iter()
+                            .filter_map(|e| {
+                                let (start, end) = translated.to_template(e.start, e.end)?;
+                                Some(rewrite::Edit {
+                                    start,
+                                    end,
+                                    text: e.text.clone(),
+                                })
+                            })
+                            .collect();
+                        placed.sort_by_key(|e| e.start);
+                        origin.push(placed);
                     }
                     None => {
                         refusal = Some(crate::engine::Refusal::whole(
@@ -2956,6 +3011,20 @@ fn cmd_apply(
             }
             let residue: Vec<Residue> = residue.into_iter().map(|(_, r)| r).collect();
 
+            let file = path.display().to_string();
+            let mine: Vec<&str> = rules.iter().filter_map(|r| r.id.as_deref()).collect();
+            let stale = crate::suppress::stale(&directives.directives, &mine, &used, &file);
+            let unknown = crate::suppress::unrecognised(&directives.directives, &mine, &file);
+            let malformed: Vec<crate::suppress::Malformed> = directives
+                .malformed
+                .iter()
+                .map(|&(line, why)| crate::suppress::Malformed {
+                    file: file.clone(),
+                    line,
+                    why,
+                })
+                .collect();
+
             // Produced whenever the template *parsed*, findings or not: this is
             // also the record of which templates need no text fallback, and a
             // clean template is exactly one with nothing to report.
@@ -2972,6 +3041,13 @@ fn cmd_apply(
                 flagged: if refusal_free { flagged } else { Vec::new() },
                 // A refused template writes nothing, so nothing widened.
                 widened: if refusal_free { widened } else { Vec::new() },
+                // A refused template is audited as a refused `.rb` file is:
+                // not at all.
+                suppressed: if refusal_free { suppressed } else { Vec::new() },
+                stale: if refusal_free { stale } else { Vec::new() },
+                unknown: if refusal_free { unknown } else { Vec::new() },
+                malformed: if refusal_free { malformed } else { Vec::new() },
+                markers: directives.markers,
             })
         })
         .collect();
@@ -3007,6 +3083,7 @@ fn cmd_apply(
         let accepted: Vec<&crate::suppress::Suppressed> = outcomes
             .iter()
             .flat_map(|o| o.scanned.suppressed.iter())
+            .chain(template_outcomes.iter().flat_map(|o| o.suppressed.iter()))
             .collect();
         if !declined.is_empty() {
             eprintln!(
@@ -3276,19 +3353,31 @@ fn cmd_apply(
 
     let suppressed: Vec<crate::suppress::Suppressed> = every()
         .flat_map(|o| o.scanned.suppressed.iter().cloned())
+        .chain(template_outcomes.iter().flat_map(|o| o.suppressed.clone()))
         .collect();
     let stale: Vec<crate::suppress::Stale> = every()
         .flat_map(|o| o.scanned.stale.iter().cloned())
+        .chain(template_outcomes.iter().flat_map(|o| o.stale.clone()))
         .collect();
     let unknown: Vec<crate::suppress::Unknown> = every()
         .flat_map(|o| o.scanned.unknown.iter().cloned())
+        .chain(template_outcomes.iter().flat_map(|o| o.unknown.clone()))
         .collect();
     let malformed: Vec<crate::suppress::Malformed> = every()
         .flat_map(|o| o.scanned.malformed.iter().cloned())
+        .chain(template_outcomes.iter().flat_map(|o| o.malformed.clone()))
         .collect();
     // Over every template the walk found, not only the ones that parsed: a
-    // directive is as inert in a template rwr could not read as in one it could.
-    let in_templates = template_directives(&templates);
+    // marker outside an ERB comment is as inert in a template rwr read as in
+    // one it could not.
+    let read: std::collections::HashSet<(&str, usize)> = template_outcomes
+        .iter()
+        .flat_map(|o| o.markers.iter().map(|at| (o.file.as_str(), *at)))
+        .collect();
+    let in_templates: Vec<crate::suppress::InTemplate> = template_directives(&templates)
+        .into_iter()
+        .filter(|d| !read.contains(&(d.file.as_str(), d.at)))
+        .collect();
 
     let mut widened: Vec<crate::engine::Widened> = every()
         .flat_map(|o| o.scanned.widened.iter().cloned())

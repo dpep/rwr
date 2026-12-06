@@ -230,6 +230,52 @@ pub(crate) fn refusal(
     }
 }
 
+/// One tag's extent in the template: `<%` at `open`, its body from `body` to
+/// `end` (sigils and a trimming `-` outside it), and `close` just past `%>`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tag {
+    pub open: usize,
+    pub body: usize,
+    pub end: usize,
+    pub close: usize,
+    /// A `<%#` tag, which holds prose rather than Ruby.
+    pub comment: bool,
+}
+
+/// Every tag in a template, read by the rules [`translate`] reads them by.
+/// Stops at a tag left open, where `translate` reads nothing at all.
+pub(crate) fn tags(template: &[u8]) -> Vec<Tag> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(open) = find(template, at, b"<%") {
+        let after = open + 2;
+        if template.get(after) == Some(&b'%') {
+            at = after + 1;
+            continue;
+        }
+        let Some(close) = find(template, after, b"%>") else {
+            break;
+        };
+        let mut body = after;
+        while matches!(template.get(body), Some(b'=' | b'-' | b'#')) {
+            body += 1;
+        }
+        let mut end = close;
+        if end > body && template[end - 1] == b'-' {
+            end -= 1;
+        }
+        out.push(Tag {
+            open,
+            body,
+            end: end.max(body),
+            close: close + 2,
+            comment: template.get(after) == Some(&b'#'),
+        });
+        at = close + 2;
+    }
+    out
+}
+
 fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(haystack.get(from..)?, needle).map(|i| i + from)
 }

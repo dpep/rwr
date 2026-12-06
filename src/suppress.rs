@@ -110,6 +110,33 @@ pub(crate) fn unrecognised(directives: &[Directive], known: &[&str], file: &str)
         .collect()
 }
 
+/// The rule ids, among those this run evaluated (`known`), that a directive
+/// names and accepted nothing for: `used` holds `(directive index, rule id)`.
+///
+/// A directive naming a rule from another pack is left to [`unrecognised`].
+pub(crate) fn stale(
+    directives: &[Directive],
+    known: &[&str],
+    used: &std::collections::HashSet<(usize, String)>,
+    file: &str,
+) -> Vec<Stale> {
+    directives
+        .iter()
+        .flat_map(|d| {
+            d.rules
+                .iter()
+                .filter(|r| known.contains(&r.as_str()))
+                .filter(|r| !used.contains(&(d.index, (*r).clone())))
+                .map(|r| Stale {
+                    file: file.to_string(),
+                    line: d.line,
+                    rule: r.clone(),
+                    source: "directive",
+                })
+        })
+        .collect()
+}
+
 /// The part of an id a near-match compares: the bare stem, case-folded, with
 /// `-` and `_` alike.
 ///
@@ -190,25 +217,25 @@ pub(crate) fn is_directive(comment: &str) -> bool {
     body(comment).is_some()
 }
 
-/// A directive written in a template, which rwr does not honour.
+/// A marker in a template that rwr does not honour.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct InTemplate {
     pub(crate) file: String,
     pub(crate) line: usize,
     /// The ids named, empty when the directive named none.
     pub(crate) rules: Vec<String>,
+    /// The marker's byte offset, to tell it from one [`in_erb`] read.
+    #[serde(skip)]
+    pub(crate) at: usize,
 }
 
-/// Directives written in a template.
+/// Every marker written in a template, as text.
 ///
-/// **Reported, never honoured** -- and reporting is the whole of the fix, since
-/// both halves missing is the one outcome D72 forbids. rwr cannot honour one
-/// faithfully: ERB is matched by stitching its tag bodies into one Ruby program,
-/// which collapses the template's line structure, so two tags six lines of HTML
-/// apart become adjacent lines and D72's node scoping would attach a directive
-/// to a subject the author cannot see it next to. Haml and Slim are never parsed
-/// at all, so there is no node to scope to. Honouring it in the one dialect
-/// where the machinery happens to reach would be a rule nobody could state.
+/// The ones [`in_erb`] reads as directives are dropped by the caller; the rest
+/// -- Haml, Slim, an ERB template that does not stitch, an HTML comment -- are
+/// **reported, never honoured**, since both halves missing is the one outcome
+/// D72 forbids. Haml and Slim are never parsed, so they raise no findings and
+/// there is nothing for a directive there to accept.
 ///
 /// Read as text, because the alternative is re-deriving three template
 /// languages' comment syntax -- exactly the cheap check that drifts from the
@@ -232,9 +259,120 @@ pub(crate) fn in_template(source: &[u8], file: &str) -> Vec<InTemplate> {
                 file: file.to_string(),
                 line: crate::source::line_col(source, at).0,
                 rules: names(rest),
+                at,
             }
         })
         .collect()
+}
+
+/// The directives in an ERB template, scoped to its lines.
+#[derive(Debug, Default)]
+pub(crate) struct ErbDirectives {
+    pub(crate) directives: Vec<Directive>,
+    pub(crate) malformed: Vec<(usize, &'static str)>,
+    /// Each directive's marker offset, good or malformed, so the caller does
+    /// not also report it as unhonoured.
+    pub(crate) markers: Vec<usize>,
+}
+
+/// Read the directives in an ERB template: in a `<%#` comment tag, or a Ruby
+/// comment inside a tag. `None` when the template does not stitch, so rwr
+/// raises no findings in it and every marker there stays unhonoured.
+pub(crate) fn in_erb(template: &[u8]) -> Option<ErbDirectives> {
+    let translated = crate::erb::translate(template)?;
+    let parsed = ruby_prism::parse(&translated.ruby);
+    if parsed.errors().count() > 0 {
+        return None;
+    }
+    let ruby: Vec<(usize, usize)> = crate::source::comment_ranges(&parsed)
+        .into_iter()
+        .filter_map(|r| translated.to_template(r.start, r.end))
+        .collect();
+    let mut comments = ruby.clone();
+    let mut quiet = ruby;
+    for tag in crate::erb::tags(template) {
+        if tag.comment {
+            // From the `#` of `<%#`, so the body reads as a Ruby comment does.
+            comments.push((tag.open + 2, tag.end));
+            quiet.push((tag.open, tag.close));
+        } else {
+            quiet.push((tag.open, tag.body));
+            quiet.push((tag.end, tag.close));
+        }
+    }
+    comments.sort_unstable();
+    Some(by_line(template, &comments, &quiet))
+}
+
+/// Read the directives among an ERB template's `comments` -- byte ranges, each
+/// starting at its `#` -- each scoped to one template line.
+///
+/// Template lines, never the stitched program's statements, which put tags far
+/// apart in the template on adjacent lines. A directive covers findings that
+/// start on its own line when the line holds anything else, and otherwise on
+/// the next line that does: lines holding only comments are skipped and a blank
+/// line ends the search, as D72 attaches in Ruby. `quiet` is what a line can
+/// hold and still hold nothing: comments and tag delimiters.
+fn by_line(
+    template: &[u8],
+    comments: &[(usize, usize)],
+    quiet: &[(usize, usize)],
+) -> ErbDirectives {
+    let mut starts = vec![0];
+    starts.extend(memchr::memchr_iter(b'\n', template).map(|i| i + 1));
+    // Line `n` (1-based) as a byte range, its newline included.
+    let span = |n: usize| -> Option<(usize, usize)> {
+        let start = *starts.get(n - 1)?;
+        (start < template.len() || n == 1)
+            .then(|| (start, starts.get(n).copied().unwrap_or(template.len())))
+    };
+    let holds = |(start, end): (usize, usize), quiet_too: bool| {
+        (start..end).any(|i| {
+            !template[i].is_ascii_whitespace()
+                && (quiet_too || !quiet.iter().any(|(s, e)| (*s..*e).contains(&i)))
+        })
+    };
+
+    let mut out = ErbDirectives::default();
+    for &(start, end) in comments {
+        let text = String::from_utf8_lossy(&template[start..end]).into_owned();
+        let Some(rest) = body(&text) else { continue };
+        // The marker opens the comment, so its first occurrence is the one.
+        let Some(marker) =
+            memchr::memmem::find(&template[start..end], MARKER.as_bytes()).map(|i| start + i)
+        else {
+            continue;
+        };
+        // A comment tag can run on; the directive is its marker's line.
+        let rest = rest.split('\n').next().unwrap_or(rest);
+        let line = crate::source::line_col(template, marker).0;
+        out.markers.push(marker);
+        let rules = names(rest);
+        if rules.is_empty() {
+            out.malformed
+                .push((line, "names no rule; `<%# rwr:ignore <rule-id> %>`"));
+            continue;
+        }
+        let mut covered = line;
+        if !span(line).is_some_and(|s| holds(s, false)) {
+            covered = (line + 1..)
+                .map_while(|n| span(n).map(|s| (n, s)))
+                .take_while(|(_, s)| holds(*s, true))
+                .find(|(_, s)| holds(*s, false))
+                .map_or(0, |(n, _)| n);
+        }
+        out.directives.push(Directive {
+            // Nothing to cover leaves the directive to be reported stale.
+            covers: (covered > 0)
+                .then(|| span(covered))
+                .flatten()
+                .unwrap_or((0, 0)),
+            line,
+            rules,
+            index: out.directives.len(),
+        });
+    }
+    out
 }
 
 /// Read every directive in a source.
@@ -724,6 +862,53 @@ mod tests {
     #[test]
     fn a_longer_word_is_not_the_marker_in_a_template_either() {
         assert!(in_template(b"<%# rwr:ignored by policy %>\n", "v").is_empty());
+    }
+
+    /// The template line an ERB directive covers, 0 for none.
+    fn erb_covers(src: &str) -> usize {
+        let read = in_erb(src.as_bytes()).expect("stitches");
+        assert_eq!(read.directives.len(), 1, "{src}");
+        let (start, end) = read.directives[0].covers;
+        if end == 0 {
+            return 0;
+        }
+        assert!(end > start);
+        crate::source::line_col(src.as_bytes(), start).0
+    }
+
+    /// Anything else on the line keeps a directive to it -- HTML, Ruby, or a
+    /// tag after it -- and tag delimiters and comments are not anything.
+    #[test]
+    fn an_erb_directive_covers_its_line_or_the_next() {
+        for (src, line) in [
+            ("<%# rwr:ignore a/b %><%= foo %>\n<%= foo %>\n", 1),
+            ("<div><%# rwr:ignore a/b %>\n<%= foo %>\n", 1),
+            ("<% foo # rwr:ignore a/b %>\n<%= foo %>\n", 1),
+            ("<% # rwr:ignore a/b\n  foo %>\n", 2),
+            ("<%#\n  rwr:ignore a/b\n%>\n<%# why %>\n<%= foo %>\n", 5),
+            ("<%# rwr:ignore a/b -%>\n\n<%= foo %>\n", 0),
+            ("<%= foo %>\n<%# rwr:ignore a/b %>\n", 0),
+        ] {
+            assert_eq!(erb_covers(src), line, "{src:?}");
+        }
+    }
+
+    /// A comment tag running on is read on its marker's line only, so prose on
+    /// the lines after it is not a list of rule names.
+    #[test]
+    fn an_erb_comment_tag_names_rules_on_its_marker_line_only() {
+        let read = in_erb(b"<%#\n  rwr:ignore a/b\n  because widgets are trusted\n%>\n").unwrap();
+        assert_eq!(read.directives[0].rules, vec!["a/b"]);
+        assert_eq!(read.directives[0].line, 2);
+    }
+
+    /// A marker that does not open an ERB comment is not read, and a template
+    /// that does not stitch is not read at all.
+    #[test]
+    fn only_an_erb_comment_carries_a_directive() {
+        let read = in_erb(b"<!-- rwr:ignore a/b -->\n<%= \"rwr:ignore a/b\" %>\n").unwrap();
+        assert!(read.directives.is_empty() && read.markers.is_empty());
+        assert!(in_erb(b"<% if x %>\n<%# rwr:ignore a/b %>\n").is_none());
     }
 
     #[test]

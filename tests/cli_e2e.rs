@@ -2621,79 +2621,6 @@ fn find_still_honours_a_directive_on_a_rename_designator() {
     assert_eq!(doc["suppressed"].as_array().map(Vec::len), Some(1), "{doc}");
 }
 
-/// A directive in a template is not honoured -- and is reported, so it is not
-/// silently inert.
-///
-/// The template pass runs its own matcher loop and never read directives at
-/// all: one in an ERB or Haml file did not suppress, and was reported neither
-/// stale, unknown nor malformed, while `rewrite` edited the site anyway. Both
-/// halves missing is the one outcome D72 forbids.
-#[test]
-fn a_directive_in_a_template_is_reported_rather_than_silently_inert() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path();
-    std::fs::write(
-        path.join("account.rb"),
-        "class Account\n  def display_name\n    \"x\"\n  end\nend\n",
-    )
-    .expect("write");
-    std::fs::write(
-        path.join("page.erb"),
-        "<div>\n  <%# rwr:ignore Account#display_name %>\n  \
-         <%= Account.new.display_name %>\n</div>\n",
-    )
-    .expect("write");
-    // Even a bare one, which in Ruby is reported as malformed.
-    std::fs::write(
-        path.join("bare.haml"),
-        "%div\n  -# rwr:ignore\n  = Account.new.display_name\n",
-    )
-    .expect("write");
-
-    let out = Command::new(env!("CARGO_BIN_EXE_rwr"))
-        .args([
-            "check",
-            "Account#display_name",
-            "-r",
-            "full_name",
-            ".",
-            "-j",
-        ])
-        .current_dir(path)
-        .output()
-        .expect("binary runs");
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
-    let found = doc["template_directives"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(found.len(), 2, "both templates are named: {doc}");
-    let files: Vec<&str> = found.iter().filter_map(|d| d["file"].as_str()).collect();
-    assert!(files.iter().any(|f| f.ends_with("page.erb")), "{doc}");
-    assert!(files.iter().any(|f| f.ends_with("bare.haml")), "{doc}");
-
-    // Said in the text report too, unconditionally -- a suppression that
-    // silences itself is the one thing this mechanism may never do.
-    let text = Command::new(env!("CARGO_BIN_EXE_rwr"))
-        .args(["check", "Account#display_name", "-r", "full_name", "."])
-        .current_dir(path)
-        .output()
-        .expect("binary runs");
-    let err = stderr(&text);
-    assert!(
-        err.contains("2 rwr:ignore directive(s) in template file(s)"),
-        "{err}"
-    );
-
-    // It did not suppress: the site is still counted, which is the honest half.
-    assert!(
-        doc["changed"].as_array().is_some_and(|c| c
-            .iter()
-            .any(|f| f["file"].as_str().is_some_and(|n| n.ends_with("page.erb")))),
-        "the template site is still reported: {doc}"
-    );
-}
-
 /// edit" is the second first principle, and the failure DESIGN.md names ast-grep
 /// and Synvert for.
 #[test]
@@ -7365,25 +7292,233 @@ fn a_review_finding_in_a_template_is_a_question() {
     );
 }
 
-/// A directive in a template is reported, never honoured, so it does not
-/// accept the finding beside it.
+// ---------------------------------------------- template directives
+
+const NO_FOO: &str = "id: no-foo\nmatch: foo($A)\ndescription: no foo\n";
+
+/// `check` with `NO_FOO` over every template in a temp repo.
+fn check_templates(dir: &tempfile::TempDir, json: bool) -> Output {
+    let rule = arg(dir, "r.yml");
+    let mut args = vec!["check", rule.as_str(), dir.path().to_str().unwrap()];
+    if json {
+        args.push("-j");
+    }
+    rwr(&args)
+}
+
+/// An ERB directive covers the finding beside it in the template: on its own
+/// line when it shares one, on the next line when it stands alone -- as a
+/// comment tag or as a Ruby comment in a multi-line tag.
 #[test]
-fn a_directive_in_a_template_does_not_accept_its_finding() {
+fn a_template_directive_accepts_the_finding_beside_it() {
     let dir = files(&[
-        ("page.html.erb", "<%# rwr:ignore no-foo %>\n<%= foo(1) %>\n"),
-        ("r.yml", "id: no-foo\nmatch: foo($A)\ndescription: no foo\n"),
+        (
+            "leading.html.erb",
+            "<p>\n<%# rwr:ignore no-foo %>\n<%= foo(1) %>\n</p>\n",
+        ),
+        (
+            "trailing.html.erb",
+            "<p><%= foo(1) %></p> <%# rwr:ignore no-foo -- trusted %>\n",
+        ),
+        (
+            "block.html.erb",
+            "<%\n  # rwr:ignore no-foo\n  # a note about why\n  x = foo(1)\n%>\n",
+        ),
+        ("r.yml", NO_FOO),
     ]);
-    let out = rwr(&[
-        "check",
-        &arg(&dir, "r.yml"),
-        dir.path().to_str().unwrap(),
-        "-j",
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["suppressed"].as_array().map(Vec::len), Some(3), "{doc}");
+    assert_eq!(doc["stale_suppressions"], serde_json::json!([]), "{doc}");
+    assert!(
+        doc["template_directives"].is_null(),
+        "none unhonoured: {doc}"
+    );
+}
+
+/// One line too far is not covered: a directive alone on its line reaches only
+/// the next line, a blank line stops it, and one sharing a line keeps to it.
+#[test]
+fn a_template_directive_does_not_reach_past_its_line() {
+    let dir = files(&[
+        (
+            "html.html.erb",
+            "<%# rwr:ignore no-foo %>\n<p>\n<%= foo(1) %>\n",
+        ),
+        (
+            "blank.html.erb",
+            "<%# rwr:ignore no-foo %>\n\n<%= foo(1) %>\n",
+        ),
+        (
+            "trailing.html.erb",
+            "<p></p> <%# rwr:ignore no-foo %>\n<%= foo(1) %>\n",
+        ),
+        ("r.yml", NO_FOO),
     ]);
+    let out = check_templates(&dir, true);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     let doc = json(&out);
-    assert_eq!(doc["findings"][0]["line"], 2, "{doc}");
+    assert_eq!(doc["findings"].as_array().map(Vec::len), Some(3), "{doc}");
     assert_eq!(doc["suppressed"], serde_json::json!([]), "{doc}");
-    assert_eq!(doc["template_directives"][0]["line"], 1, "{doc}");
+    // Each directive accepted nothing, so each is stale rather than silent.
+    assert_eq!(
+        doc["stale_suppressions"].as_array().map(Vec::len),
+        Some(3),
+        "{doc}"
+    );
+}
+
+/// A directive whose finding is gone is reported stale, at the directive's own
+/// template line.
+#[test]
+fn a_stale_template_directive_is_reported() {
+    let dir = files(&[
+        (
+            "page.html.erb",
+            "<h1>Widgets</h1>\n<%# rwr:ignore no-foo %>\n<%= bar(1) %>\n",
+        ),
+        ("r.yml", NO_FOO),
+    ]);
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let stale = doc["stale_suppressions"].as_array().expect("stale");
+    assert_eq!(stale.len(), 1, "{doc}");
+    assert!(
+        stale[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("page.html.erb")
+    );
+    assert_eq!(stale[0]["line"], 2, "{doc}");
+    assert_eq!(stale[0]["rule"], "no-foo", "{doc}");
+}
+
+/// A directive naming a rule the run lacks is reported unknown, and the
+/// finding it meant to accept is still reported. A bare one is malformed.
+#[test]
+fn an_unknown_or_bare_template_directive_is_reported() {
+    let dir = files(&[
+        (
+            "typo.html.erb",
+            "<%# rwr:ignore style/no-foo %>\n<%= foo(1) %>\n",
+        ),
+        ("bare.html.erb", "<%# rwr:ignore %>\n<%= foo(2) %>\n"),
+        ("r.yml", NO_FOO),
+    ]);
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"].as_array().map(Vec::len), Some(2), "{doc}");
+    let unknown = doc["unknown_suppressions"].as_array().expect("unknown");
+    assert_eq!(unknown.len(), 1, "{doc}");
+    assert_eq!(unknown[0]["rule"], "style/no-foo", "{doc}");
+    assert_eq!(unknown[0]["did_you_mean"], "no-foo", "{doc}");
+    let malformed = doc["malformed_directives"].as_array().expect("malformed");
+    assert_eq!(malformed.len(), 1, "{doc}");
+    assert!(
+        malformed[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("bare.html.erb")
+    );
+    assert!(
+        doc["template_directives"].is_null(),
+        "none unhonoured: {doc}"
+    );
+}
+
+/// `rewrite` leaves an accepted template site alone and writes the rest.
+#[test]
+fn rewrite_skips_an_accepted_template_site() {
+    let dir = files(&[
+        (
+            "page.html.erb",
+            "<%# rwr:ignore t/foo %>\n<%= foo(1) %>\n<%= foo(2) %>\n",
+        ),
+        ("r.yml", "id: t/foo\nmatch: foo($A)\nrewrite: bar($A)\n"),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "r.yml"), dir.path().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "page.html.erb"),
+        "<%# rwr:ignore t/foo %>\n<%= foo(1) %>\n<%= bar(2) %>\n"
+    );
+}
+
+/// Text and `-j` give the same account of a template's directives.
+#[test]
+fn template_directives_read_the_same_in_both_planes() {
+    let dir = files(&[
+        (
+            "page.html.erb",
+            "<%= foo(1) %> <%# rwr:ignore no-foo %>\n<%# rwr:ignore no-foo %>\n<p></p>\n\
+             <%# rwr:ignore style/no-foo %>\n<%= foo(2) %>\n",
+        ),
+        ("r.yml", NO_FOO),
+    ]);
+    let doc = json(&check_templates(&dir, true));
+    let err = stderr(&check_templates(&dir, false));
+    let count = |key: &str| doc[key].as_array().map_or(0, Vec::len);
+    assert_eq!(count("findings"), 1, "{doc}");
+    assert_eq!(count("suppressed"), 1, "{doc}");
+    assert_eq!(count("stale_suppressions"), 1, "{doc}");
+    assert_eq!(count("unknown_suppressions"), 1, "{doc}");
+    assert!(err.contains("1 finding(s) accepted"), "{err}");
+    assert!(err.contains("1 stale rwr:ignore"), "{err}");
+    assert!(err.contains("page.html.erb:2: no-foo"), "{err}");
+    assert!(err.contains("1 rwr:ignore rule id(s) name a rule"), "{err}");
+    assert!(err.contains("page.html.erb:4: style/no-foo"), "{err}");
+}
+
+/// Outside an ERB comment -- in Haml, or in an HTML comment -- a directive is
+/// reported as honouring nothing, and its finding stands.
+#[test]
+fn a_directive_outside_an_erb_comment_is_reported_not_honoured() {
+    let dir = files(&[
+        (
+            "page.html.erb",
+            "<!-- rwr:ignore no-foo -->\n<%= foo(1) %>\n",
+        ),
+        ("page.html.haml", "-# rwr:ignore no-foo\n= foo(1)\n"),
+        ("r.yml", NO_FOO),
+    ]);
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"].as_array().map(Vec::len), Some(1), "{doc}");
+    assert_eq!(doc["suppressed"], serde_json::json!([]), "{doc}");
+    assert_eq!(
+        doc["template_directives"].as_array().map(Vec::len),
+        Some(2),
+        "{doc}"
+    );
+}
+
+/// A template directive accepting part of a rename refuses the run, as a `.rb`
+/// one does (D110): the view would keep calling a method that no longer exists.
+#[test]
+fn a_template_directive_accepting_part_of_a_rename_refuses() {
+    let account = "class Account\n  def display_name\n    @n\n  end\nend\n";
+    let page = "<%# rwr:ignore Account#display_name %>\n<%= Account.new.display_name %>\n";
+    let dir = files(&[("account.rb", account), ("show.html.erb", page)]);
+    let out = rwr(&[
+        "rewrite",
+        "Account#display_name",
+        "-r",
+        "full_name",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("accept part of a rename"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read(&dir, "account.rb"), account);
+    assert_eq!(read(&dir, "show.html.erb"), page);
 }
 
 /// `--diff` scopes a template's findings by line, as it scopes its rewrites.

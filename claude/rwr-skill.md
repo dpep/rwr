@@ -89,7 +89,7 @@ means:
 | `templates_skipped`, `template_residue` | a template rwr cannot parse (Haml, Slim, ERB that does not stitch): no rule searched it; a rename text-searches it | check by hand — grep-grade evidence |
 | `stale_suppressions` | rwr ran that rule and it fired nowhere | delete the comment |
 | `unknown_suppressions` | rwr never ran that rule — the id is wrong | the finding is probably still live; fix the id, which `did_you_mean` often names |
-| `template_directives` | a `rwr:ignore` in a template, which rwr does not honour | the site was not suppressed; move the exception onto the Ruby |
+| `template_directives` | a `rwr:ignore` in a template outside an ERB comment, or in one rwr does not parse | it suppressed nothing; write it as `<%# rwr:ignore <rule-id> %>` in a parsed ERB template |
 
 `unparsed` and `unreadable` are the same blind spot with opposite fixes. Neither
 changes the exit code: eighty matches plus one unreadable vendored file is a
@@ -477,11 +477,13 @@ name, name the class it belongs to instead. Rules that move no definition —
 `style/return-nil` and the like — and `find`, which writes nothing, are
 unaffected.
 
-**Directives do not work in templates** (`.erb`, `.haml`, `.slim`). ERB is read
-by stitching its tag bodies into one Ruby program, which discards the HTML
-between them, so a directive's scope no longer means what was written; Haml and
-Slim are not parsed at all. One written there is reported rather than silently
-ignored, under `template_directives`. Put the exception on the Ruby instead.
+**In ERB, a directive covers a line, not a statement.** Written in a comment tag
+(`<%# rwr:ignore <rule-id> %>`) or a Ruby comment inside a tag, it covers
+findings starting on its own line when the line holds anything else, and
+otherwise on the next line of code (comment-only lines skipped, a blank line
+stops it). Haml and Slim are not parsed, so they raise no findings; a directive
+there, in an HTML comment, or in ERB that does not stitch is reported under
+`template_directives` and suppresses nothing.
 
 **A scope bounds the audit.** Under `--diff`, `--since` or `file:line`, a
 directive outside the scope is neither counted as accepted nor reported stale,
