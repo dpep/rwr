@@ -1,2 +1,5 @@
-match: $R.legacy_name
-rewrite: $R.modern_name
+# `.` and `&.` are different operators, so a rename writes both.
+- match: $R.legacy_name
+  rewrite: $R.modern_name
+- match: $R&.legacy_name
+  rewrite: $R&.modern_name

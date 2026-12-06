@@ -40,18 +40,23 @@
 # 4/91 to 39/133. `find_each` is what someone reaches for *because* they are
 # batching a large relation, so it correlates with having eager-loaded already.
 # It goes back in when the receiver can be excluded, not before.
+#
+# `o.customer&.name` is the same load per element, so each block shape has a
+# twin whose `contains:` writes `&.` after the association. Not before it, and
+# not on the iterator: measured on three corpora, `xs&.map { ... }` was split
+# strings and params every time, never a relation.
 - id: performance/possible-n-plus-one
-  description: >-
+  description: &what >-
     A block reaching through its own element to a further association -- the N+1
     shape. rwr cannot see whether the relation was eager-loaded, so this is a
     candidate to check, not a defect.
-  unsafe: >-
+  unsafe: &why >-
     Flags the shape only. A preloaded association is indistinguishable from a
     lazy one without knowing what the caller did, and a coercion of a plain
     attribute (`a.id.to_s`) has the same two-hop shape as a real association.
   match: $R.$ITER { |$X| $B }
   where:
-    $ITER:
+    $ITER: &iterators
       name:
         - each
         - map
@@ -86,6 +91,16 @@
     # The hop may be conditional or nested; it is still a hop per element.
     - input: |
         orders.each { |o| puts o.customer.name if o.active? }
+      finds: 1
+    # `&.` after the association is the same load per element, written because
+    # the association may be missing.
+    - input: |
+        orders.each { |o| puts o.customer&.name }
+        orders.each_with_index { |o, i| puts o.customer&.name }
+      finds: 2
+    # Both spellings in one block are still one block.
+    - input: |
+        orders.each { |o| puts o.customer.name, o.shipper&.name }
       finds: 1
     # `detect` stops early, which bounds the damage but does not remove it, and
     # a reduction reaches through every element the same way `each` does.
@@ -126,16 +141,26 @@
       finds: 1
 
 - id: performance/possible-n-plus-one
-  description: >-
-    A block reaching through its own element to a further association -- the N+1
-    shape. rwr cannot see whether the relation was eager-loaded, so this is a
-    candidate to check, not a defect.
-  unsafe: >-
-    Flags the shape only. A preloaded association is indistinguishable from a
-    lazy one without knowing what the caller did, and a coercion of a plain
-    attribute (`a.id.to_s`) has the same two-hop shape as a real association.
+  description: *what
+  unsafe: *why
+  match: $R.$ITER { |$X| $B }
+  where:
+    $ITER: *iterators
+    $B: { contains: $X.$ASSOC&.$FIELD }
+
+- id: performance/possible-n-plus-one
+  description: *what
+  unsafe: *why
   match: $R.$ITER { |$X, $Y| $B }
   where:
-    $ITER:
+    $ITER: &pairs
       name: [each, each_with_index]
     $B: { contains: $X.$ASSOC.$FIELD }
+
+- id: performance/possible-n-plus-one
+  description: *what
+  unsafe: *why
+  match: $R.$ITER { |$X, $Y| $B }
+  where:
+    $ITER: *pairs
+    $B: { contains: $X.$ASSOC&.$FIELD }

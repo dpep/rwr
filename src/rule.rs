@@ -203,7 +203,7 @@ pub(crate) fn cases(rules: &[Rule]) -> Result<Vec<Case>, String> {
 }
 
 /// What a capture must satisfy beyond matching structurally.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Constraint {
     /// The capture must be one of these identifiers.
@@ -486,7 +486,7 @@ impl Constraint {
 }
 
 /// Constraints on the match as a whole rather than on one capture.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scope {
     /// The match must sit lexically inside this class or module.
@@ -1002,6 +1002,22 @@ impl MethodRename {
             constraints: dispatchers(),
             ..Default::default()
         });
+
+        // A pattern's `.` matches only `.` (D143), so every explicit-receiver
+        // rule gets a `&.` twin that writes `&.` back.
+        let safe_navigated = |text: &str| text.replacen("$R.", "$R&.", 1);
+        let twins: Vec<Rule> = rules
+            .iter()
+            .filter(|r| r.pattern.starts_with("$R."))
+            .map(|r| Rule {
+                pattern: safe_navigated(&r.pattern),
+                rewrite: r.rewrite.as_deref().map(safe_navigated),
+                constraints: r.constraints.clone(),
+                scope: r.scope.clone(),
+                ..Default::default()
+            })
+            .collect();
+        rules.extend(twins);
 
         // Macros that hand a *symbol* to the enclosing class, which is the
         // largest family of sites a rename used to leave behind.

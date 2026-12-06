@@ -3383,6 +3383,8 @@ it took mastodon from 91 findings to 133 and 35 of the 42 new ones carried a vis
 
 ## D115 - A pattern's `.` matches `&.` only at the pattern root
 
+**Reversed (D143).** The root exemption is gone; `.` and `&.` never match each other.
+
 `style/inverse-any` rewrote `!xs&.any? { |i| i.ok? }` to `xs&.none? { |i| i.ok? }`. Verified on
 Ruby 3.4.9: `!nil&.any? { |i| i.ok? }` is `true` and `nil&.none? { |i| i.ok? }` is `nil`. **A guard
 flips, the output parses, and the `&.` sits exactly where the author said the receiver may be nil.**
@@ -4638,3 +4640,40 @@ templates among them, and the whole-file check refuses nothing.
 *Reverses if:* a real codebase needs to accept findings in views often enough that moving the
 exception onto Ruby is the wrong cost. Then directives in templates need a scoping rule that can be
 stated in template lines, not a reuse of D72's.
+
+## D143 - A pattern's `.` matches only `.`, and `&.` only `&.`, at every depth
+
+**Decided.** Reverses D115's root exemption. `.` and `&.` are two operators wherever they appear,
+the pattern root and a `contains:` sub-pattern's root included. A rule that means both is two
+rules sharing an id, one per operator -- the mechanism `slop/swallowed-rescue` already uses for its
+four spellings of a rescue. No new syntax.
+
+**Why reverse D115.** Its root exemption was argued for rewrites ("the guard's scope is
+unchanged"), and it held there. It did not hold for findings: a lint's description and `review:`
+reason speak about the call, and `h&.fetch(k, nil)` is the readable spelling of `h&.[](k)`, not the
+required-key mistake `h.fetch(k, nil)` can be. 21 of `fetch-nil-default`'s 37 findings were that,
+and the rule could not leave them out because no predicate can ask "was that an ordinary dot"
+(D115's own observation). The exemption also made `$H&.fetch` match `.fetch`: a pattern that spelled
+`&.` was not honoured at the root.
+
+**Renames keep their reach.** D115's measured objection was renames: a blanket narrowing dropped 14
+of 15 `&.` call sites of one rails method. The designator expansion now gives every
+explicit-receiver rule (`$R.name(*$A)`, `$R.name = $V`, `$R.$SEND(:name, ...)`) a `&.` twin whose
+template writes `&.` back, so the expansion says what it reaches instead of relying on a matcher
+exemption. A hand-written rename rule writes both, as `corpus/009-modern-syntax` now does.
+
+**Two rules sharing an id can match one site.** `possible-n-plus-one`'s twins do, on a block that
+reaches through both `o.a.b` and `o.c&.d`. A finding with the same rule id and the same byte range as
+one already reported is one finding, not two; the engine skips the repeat.
+
+**Corpus movement, `check all --unsafe` over discourse, mastodon and rails:**
+
+| rule | lost | assessment |
+|---|---|---|
+| `performance/pluck` | 23 (16, 7, 0) | `x&.map(&:col)`. At least 19 are split strings, params and id arrays; at most 4 could be relations (`topic.tags&.map(&:name)`). `&.` says the receiver may be nil, and a relation never is. Not twinned. |
+| `performance/possible-n-plus-one` | 37 before twins, 3 after (2, 1, 0) | The twin (`$X.$ASSOC&.$FIELD` in `contains:`) restores the per-element association loads (`draft.topic&.category_id`). The three still lost are `xs&.split(...)&.map { \|s\| s.strip.downcase }`, string coercions the rule's header already names as false. The iterator itself is not twinned. |
+| `performance/string-replacement` | 0 | Twinned anyway: `s&.gsub("-", "_")` to `s&.tr("-", "_")` is the same safe rewrite, and its fixture pinned it. |
+| every other shipped rule | 0 | |
+
+*Reverses if:* rules routinely need both operators and the twin count grows past a handful. Then
+"either" earns a spelling of its own, which today would be a new concept serving three rules.

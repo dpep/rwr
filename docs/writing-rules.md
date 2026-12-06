@@ -102,6 +102,20 @@ has no place to edit through, so on such a site rwr refuses the file rather than
 pick an order. Against a source already in the pattern's order, the template's
 order applies as written.
 
+## `.` and `&.`
+
+A pattern's `.` matches only `.`, and `&.` only `&.`: they differ on nil, so a
+rule that means both is two rules in one file, one per operator.
+
+```yaml
+- match:   $R.legacy_name
+  rewrite: $R.modern_name
+- match:   $R&.legacy_name
+  rewrite: $R&.modern_name
+```
+
+A method designator (`Account#legacy_name`) already writes both.
+
 ## Bare `*`, `**` and `&`
 
 A bare `*`, `**` or `&` is Ruby's anonymous forwarding, and in a pattern it is a

@@ -39,10 +39,11 @@ tests:
   - input: |
       a = Model.all.map(&:name)
     finds: 1
-  # Safe navigation is part of the receiver, so the site still reads.
+  # `&.` says the receiver may be nil, and a relation never is. On real code
+  # these are split strings and params, not relations, so `.` alone is the rule.
   - input: |
       a = relation&.map(&:name)
-    finds: 1
+    finds: 0
   # Only `map`. `flat_map` flattens and `each` returns the receiver; neither is
   # what `pluck` does.
   - input: |

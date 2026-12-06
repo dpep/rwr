@@ -3252,8 +3252,8 @@ mod tests {
                 "X::Foo()\n",
             ),
             (
-                "$S.$M(status: 200, **)",
-                "$S.$M(**)",
+                "$S&.$M(status: 200, **)",
+                "$S&.$M(**)",
                 "x&.foo(status: 200)\n",
                 "x&.foo\n",
             ),

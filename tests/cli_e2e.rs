@@ -7533,3 +7533,56 @@ fn a_template_rewrite_that_disturbs_its_neighbour_is_refused() {
     assert_eq!(refused["line"], 2, "{doc}");
     assert_eq!(read(&dir, "page.html.erb"), page);
 }
+
+// ---- Rule language: `.` versus `&.`, negative scope ------------------------
+
+/// A rename reaches every spelling of a call on a resolved receiver, `&.`
+/// included, and keeps the `&.` it found: the designator writes both
+/// operators, because a pattern's `.` no longer matches `&.`.
+#[test]
+fn a_rename_reaches_and_keeps_safe_navigation() {
+    let source = [
+        "class Account",
+        "  def label = 1",
+        "end",
+        "",
+        "a = Account.new",
+        "a.label",
+        "a&.label(1)",
+        "a&.send(:label)",
+        "",
+    ]
+    .join("\n");
+    let dir = fixture(&source);
+    let out = rwr(&[
+        "rewrite",
+        "Account#label",
+        "-r",
+        "caption",
+        dir.path().to_str().expect("utf8"),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = std::fs::read_to_string(dir.path().join("fixture.rb")).expect("read");
+    for want in [
+        "def caption",
+        "a.caption\n",
+        "a&.caption(1)",
+        "a&.send(:caption)",
+    ] {
+        assert!(after.contains(want), "missing {want}: {after}");
+    }
+}
+
+/// A pattern means the operator it spells: `.` finds only `.`, `&.` only `&.`.
+#[test]
+fn a_patterns_dot_and_safe_navigation_find_only_themselves() {
+    let dir = files(&[("t.rb", "h.fetch(k, nil)\nh&.fetch(k, nil)\n")]);
+    for (pattern, line) in [("$H.fetch($K, nil)", 1), ("$H&.fetch($K, nil)", 2)] {
+        let out = rwr(&["find", pattern, &arg(&dir, "t.rb"), "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let doc = json(&out);
+        let matches = doc["matches"].as_array().expect("matches");
+        assert_eq!(matches.len(), 1, "{pattern}: {doc}");
+        assert_eq!(matches[0]["line"], line, "{pattern}: {doc}");
+    }
+}

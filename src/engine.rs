@@ -888,16 +888,29 @@ impl Engine {
                                 // parse still describes it.
                                 if rule.rewrite.is_none() {
                                     let comments = source::comment_ranges(&parsed);
+                                    let id = rule.id.clone().unwrap_or_default();
                                     for hit in &hits {
                                         let (start, end) = rewrite::effective_range(&hit.node);
+                                        let (byte_start, byte_end) =
+                                            (origin.map(start, false), origin.map(end, true));
+                                        // Rules sharing an id are one rule in
+                                        // several spellings, and two of them can
+                                        // match the same site.
+                                        if flagged.iter().any(|f| {
+                                            f.rule == id
+                                                && (f.byte_start, f.byte_end)
+                                                    == (byte_start, byte_end)
+                                        }) {
+                                            continue;
+                                        }
                                         let (line, col) = at(&origin, start, false);
                                         flagged.push(Finding {
                                             file: label.to_string(),
                                             line,
                                             col,
-                                            byte_start: origin.map(start, false),
-                                            byte_end: origin.map(end, true),
-                                            rule: rule.id.clone().unwrap_or_default(),
+                                            byte_start,
+                                            byte_end,
+                                            rule: id.clone(),
                                             note: rule.description.clone().unwrap_or_default(),
                                             text: source::span_text_without(
                                                 &current,

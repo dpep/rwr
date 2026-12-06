@@ -15,6 +15,15 @@ refused (exit 5), with the template left as it was. `templates_skipped` now coun
 rule and not only a rename, each template no rule could read (Haml, Slim, ERB whose tags do not
 stitch into Ruby).
 
+**A pattern's `.` matches only `.`, and `&.` only `&.`.** In 0.7.0 a top-level call matched
+either operator, so `$H.fetch($K, nil)` also reported `h&.fetch(k, nil)`, and a rewrite could
+speak about a call that never runs on nil. A rule or inline pattern that means both now writes
+both: two rules in one file, one per operator. See
+[`.` and `&.`](docs/writing-rules.md#-and-). Method designators (`Account#name`) already write
+both, so renames reach `&.` call sites as before. In the shipped pack, `performance/string-replacement`
+and `performance/possible-n-plus-one` cover both spellings; `performance/pluck` no longer reports
+`x&.map(&:col)`, where the receiver is never a relation.
+
 **A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
 comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
 `resp = old_fetch(url).json` into `resp = http.get(url)  # TODO: check.json` and exited 0, and

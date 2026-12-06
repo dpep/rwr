@@ -372,6 +372,14 @@ pub(crate) fn match_node<'pr>(
         return false;
     }
 
+    // `.` and `&.` are two operators, at every depth. `&.` decides whether the
+    // rest of the expression runs at all, so a match across the difference lets
+    // a rewrite or a review reason speak about a call that never happens on nil
+    // (D143). A rule that wants both spellings writes both.
+    if safe_navigation(pattern) != safe_navigation(target) {
+        return false;
+    }
+
     if !match_atoms(pattern, target, prepared, env, forbidden) {
         return false;
     }
@@ -797,30 +805,6 @@ fn match_children<'pr>(
     // Placeholders are wildcards and must stay ones: `$X` is spelled as a bare
     // call, so every check below that reads a call has to let it past first.
     let head_is_placeholder = placeholder(head, &prepared.bindings).is_some();
-
-    // Below the root, `.` and `&.` are two operators rather than two spellings
-    // of one. `&.` decides whether the rest of the expression runs at all, so a
-    // pattern that matched across the difference let a rewrite reinterpret a
-    // short-circuit it could not see: `!xs&.any? { |i| i.ok? }` is true on nil
-    // and `xs&.none? { |i| i.ok? }` is nil, so `style/inverse-any` flipped a
-    // guard. At the *root* the match is the guarded call itself and a rewrite
-    // swaps one call for another inside the same guard, which is why a rename
-    // still reaches `&.` and preserves it (B8). Nested, the pattern has matched
-    // an expression that *consumes* the guarded value, and what the template
-    // does with it is not visible from here -- so refuse rather than guess
-    // (D115).
-    //
-    // Both sides must be calls. A bare identifier is a call on one side and a
-    // `LocalVariableReadNode` on the other, which is the whole reason
-    // `same_identifier` exists -- reading "not a call" as "not safe-navigated"
-    // made this refuse every cross-kind pair in the codebase.
-    if !head_is_placeholder
-        && let (Some(pattern_nav), Some(target_nav)) =
-            (safe_navigation(head), safe_navigation(t_head))
-        && pattern_nav != target_nav
-    {
-        return false;
-    }
 
     let mut trial = env.clone();
     // Child position is what restricts `same_identifier` to below the pattern
@@ -2745,12 +2729,14 @@ mod tests {
         assert_eq!(matches("{$K: $V, **$R}", "x = {a: 1, b: 2, c: 3}"), 3);
     }
 
-    /// D115. At the root the match *is* the guarded call, so a rename reaches
-    /// `&.` and the splice preserves it -- B8's case, and the common one.
+    /// `.` and `&.` are two operators at every depth, the root included: a
+    /// rule that wants both writes both (D143).
     #[test]
-    fn safe_navigation_matches_a_plain_dot_at_the_pattern_root() {
-        assert_eq!(matches("$R.foo(*$A)", "a&.foo"), 1);
+    fn safe_navigation_and_a_plain_dot_do_not_match_at_the_pattern_root() {
+        assert_eq!(matches("$R.foo(*$A)", "a&.foo"), 0);
         assert_eq!(matches("$R.foo(*$A)", "a.foo"), 1);
+        assert_eq!(matches("$R&.foo(*$A)", "a.foo"), 0);
+        assert_eq!(matches("$R&.foo(*$A)", "a&.foo"), 1);
     }
 
     /// Below the root the pattern has matched an expression that *consumes* the

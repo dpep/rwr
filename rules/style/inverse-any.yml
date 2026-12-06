@@ -24,11 +24,9 @@
     - input: |
         a = !xs.any?
       unchanged: true
-    # RED, and left red on purpose: the engine matches `.` against `&.`, so this
-    # rewrites today. `&.` is there because the receiver may be nil, and on nil
-    # the two sides disagree -- `!nil&.any? {}` is true, `nil&.none? {}` is nil.
-    # A guard flips, silently, and the output parses. No `where:` predicate can
-    # say "an ordinary dot", so the fix is in the matcher, not here.
+    # A pattern's `.` does not match `&.`, and must not here: `&.` is there
+    # because the receiver may be nil, and on nil the two sides disagree --
+    # `!nil&.any? {}` is true, `nil&.none? {}` is nil.
     - input: |
         a = !xs&.any? { |i| i.ok? }
       unchanged: true
