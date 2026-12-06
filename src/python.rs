@@ -39,6 +39,20 @@ pub(crate) fn find(pattern: &Pattern, src: &[u8]) -> Result<Vec<Range<usize>>, U
         .collect())
 }
 
+/// A Python parse's comments, as byte ranges in source order: ruff's own
+/// tokens, so a `#` inside a string is never one.
+pub(crate) fn comment_ranges(
+    parsed: &ruff_python_parser::Parsed<ruff_python_ast::ModModule>,
+) -> Vec<Range<usize>> {
+    use ruff_text_size::Ranged;
+    parsed
+        .tokens()
+        .iter()
+        .filter(|t| t.kind() == ruff_python_ast::token::TokenKind::Comment)
+        .map(|t| t.start().to_usize()..t.end().to_usize())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

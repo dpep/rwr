@@ -1824,19 +1824,13 @@ fn scan_ruby(
 /// A Python source's comments, as byte ranges in order. Empty for a file that
 /// does not parse, which `find` has already parsed and so never passes here.
 fn python_comments(src: &[u8]) -> Vec<std::ops::Range<usize>> {
-    use ruff_text_size::Ranged;
     let Ok(text) = std::str::from_utf8(src) else {
         return Vec::new();
     };
     let Ok(parsed) = ruff_python_parser::parse_module(text) else {
         return Vec::new();
     };
-    parsed
-        .tokens()
-        .iter()
-        .filter(|t| t.kind() == ruff_python_ast::token::TokenKind::Comment)
-        .map(|t| t.start().to_usize()..t.end().to_usize())
-        .collect()
+    crate::python::comment_ranges(&parsed)
 }
 
 /// What the Python half of a `find` run produced.

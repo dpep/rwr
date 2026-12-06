@@ -371,6 +371,7 @@ impl Engine {
 
                 match &c.template {
                     None => {
+                        let comments = super::comment_ranges(&parsed);
                         for hit in &kept {
                             let (start, end) =
                                 (hit.node.start().to_usize(), hit.node.end().to_usize());
@@ -384,7 +385,12 @@ impl Engine {
                                 byte_end: origin.map(end, true),
                                 rule: rule.id.clone().unwrap_or_default(),
                                 note: rule.description.clone().unwrap_or_default(),
-                                text: source::span_text(src.as_bytes(), start, end),
+                                text: source::span_text_without(
+                                    src.as_bytes(),
+                                    start,
+                                    end,
+                                    Some(&comments),
+                                ),
                                 via: None,
                                 lang: "python",
                             });

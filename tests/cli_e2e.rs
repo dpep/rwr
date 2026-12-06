@@ -6599,3 +6599,23 @@ fn a_python_refusal_after_an_earlier_rewrite_names_the_files_line() {
         "{doc}"
     );
 }
+
+/// A Python finding that spans lines reads as its code, with an inner comment
+/// left out, as a Python `find` match does.
+#[test]
+fn a_python_finding_text_drops_its_comments() {
+    let dir = files(&[
+        ("report.py", "log_warn(\n    \"no rows\"  # nothing\n)\n"),
+        (
+            "lint.yml",
+            "lang: python\nid: r/warn\nmatch: log_warn($M)\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "lint.yml"),
+        &arg(&dir, "report.py"),
+        "-j",
+    ]);
+    assert_eq!(json(&out)["findings"][0]["text"], "log_warn(\"no rows\")");
+}

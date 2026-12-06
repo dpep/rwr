@@ -393,7 +393,16 @@ pub(crate) fn line_at(source: &[u8], offset: usize) -> String {
 /// is, exactly as it always was.
 const SPAN_CHARS: usize = 120;
 
-/// The source a site occupies, rendered as one line.
+/// A Ruby parse's comments, as byte ranges in source order.
+pub(crate) fn comment_ranges(parsed: &ruby_prism::ParseResult<'_>) -> Vec<std::ops::Range<usize>> {
+    parsed
+        .comments()
+        .map(|c| c.location().start_offset()..c.location().end_offset())
+        .collect()
+}
+
+/// The source a site occupies, rendered as one line, leaving out its comments
+/// (byte ranges, in order).
 ///
 /// A site that starts on its own line reduces to its first line's worth of
 /// text, which for a leading-dot chain is the bare receiver -- `dns`, where
@@ -405,19 +414,6 @@ const SPAN_CHARS: usize = 120;
 /// breaks, with the indentation that follows one dropped, and cut at
 /// [`SPAN_CHARS`]. A site on a single line takes the whole line, unchanged and
 /// uncut -- the common case is byte-identical to reading the line directly.
-pub(crate) fn span_text(source: &[u8], start: usize, end: usize) -> String {
-    span_text_without(source, start, end, None)
-}
-
-/// A Ruby parse's comments, as byte ranges in source order.
-pub(crate) fn comment_ranges(parsed: &ruby_prism::ParseResult<'_>) -> Vec<std::ops::Range<usize>> {
-    parsed
-        .comments()
-        .map(|c| c.location().start_offset()..c.location().end_offset())
-        .collect()
-}
-
-/// `span_text`, leaving out the source's comments (byte ranges, in order).
 ///
 /// Joined into one line, a comment swallows the code after it: `f(a  # note)`
 /// reads as a call whose closing paren is commented out. With the ranges, a
@@ -489,6 +485,10 @@ pub(crate) fn span_text_without(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn span_text(source: &[u8], start: usize, end: usize) -> String {
+        span_text_without(source, start, end, None)
+    }
 
     /// Roots that exist on disk, since the resolved paths are what is compared
     /// and a test over names that do not exist only ever exercises the
