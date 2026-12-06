@@ -3079,7 +3079,16 @@ fn cmd_apply(
         // paragraph above rejects, and the collision guard was still returning
         // it -- so a rename onto a name already bound in the definition's file
         // declined that file and wrote every call site anyway (D120).
-        let declined: Vec<&Outcome> = outcomes.iter().filter(|o| o.refusal.is_some()).collect();
+        // A refused template is the same half: its call sites keep the old name.
+        let declined: Vec<(&str, &crate::engine::Refusal)> = outcomes
+            .iter()
+            .filter_map(|o| Some((o.file.as_str(), o.refusal.as_ref()?)))
+            .chain(
+                template_outcomes
+                    .iter()
+                    .filter_map(|o| Some((o.file.as_str(), o.refusal.as_ref()?))),
+            )
+            .collect();
         let accepted: Vec<&crate::suppress::Suppressed> = outcomes
             .iter()
             .flat_map(|o| o.scanned.suppressed.iter())
@@ -3093,10 +3102,8 @@ fn cmd_apply(
                  written.",
                 declined.len()
             );
-            for o in declined.iter().take(RESIDUE_DETAIL_CAP) {
-                if let Some(reason) = &o.refusal {
-                    eprintln!("  {}: {reason}", o.file);
-                }
+            for (file, reason) in declined.iter().take(RESIDUE_DETAIL_CAP) {
+                eprintln!("  {file}: {reason}");
             }
             if declined.len() > RESIDUE_DETAIL_CAP {
                 eprintln!("  ... and {} more", declined.len() - RESIDUE_DETAIL_CAP);
@@ -3104,7 +3111,7 @@ fn cmd_apply(
             refusals.extend(
                 declined
                     .iter()
-                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_ref()?))),
+                    .map(|(file, reason)| Refused::new(file, reason)),
             );
             blocked = true;
         } else if !accepted.is_empty() {
@@ -3209,14 +3216,15 @@ fn cmd_apply(
     let text_searched = engine.claims_completeness();
 
     for outcome in &template_outcomes {
+        // A blocked run has already named every template it refused.
+        if blocked {
+            continue;
+        }
         // Same treatment as a `.rb` refusal: named on stderr, and it sets the
         // exit code. A refusal nobody hears is a silently dropped edit.
         if let Some(reason) = &outcome.refusal {
             eprintln!("rwr: refused {}: {reason}", outcome.file);
             refusals.push(Refused::new(&outcome.file, reason));
-            continue;
-        }
-        if blocked {
             continue;
         }
         if write

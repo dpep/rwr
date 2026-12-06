@@ -7521,6 +7521,42 @@ fn a_template_directive_accepting_part_of_a_rename_refuses() {
     assert_eq!(read(&dir, "show.html.erb"), page);
 }
 
+/// A template refused in a run that renames refuses the whole run (D110,
+/// D120): writing the definition while the refused view keeps the old call
+/// is a half-applied rename.
+#[test]
+fn a_refused_template_refuses_the_rename_it_holds() {
+    let account = "class Account\n  def display_name\n    @n\n  end\nend\n";
+    let page = "<%= Account.new.display_name %>\n<%= foo(b: 1, a: 2) %>\n";
+    let dir = files(&[
+        ("account.rb", account),
+        ("show.html.erb", page),
+        (
+            "rules/rename.yml",
+            "method: Account#display_name\nrename: full_name\n",
+        ),
+        // Refuses in the template: the reorder moves arguments.
+        (
+            "rules/reorder.yml",
+            "id: reorder\nmatch: \"foo(a: $A, b: $B)\"\nrewrite: \"foo(b: $B, a: $A)\"\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "rewrite",
+        &arg(&dir, "rules"),
+        &arg(&dir, "account.rb"),
+        &arg(&dir, "show.html.erb"),
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot take this rename"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read(&dir, "account.rb"), account);
+    assert_eq!(read(&dir, "show.html.erb"), page);
+}
+
 /// `--diff` scopes a template's findings by line, as it scopes its rewrites.
 #[test]
 fn a_diff_scopes_template_findings_by_line() {

@@ -4806,7 +4806,8 @@ never pointed at -- the silent over-reach a suppression may not have.
 are stale, an id the run lacks is unknown, a `--diff` scope bounds the audit, `rewrite` honours
 exactly what `check` does, and nothing touches residue. A template directive accepting part of a
 rename refuses the run as a `.rb` one does (D110); the template pass now runs before that decision
-and before any write, so the refusal sees it. Directives are read once from the template as
+and before any write, so the refusal sees it. A template refused for any other reason joins D120's declined
+list the same way, which it never did: the `.rb` side was renamed and the view kept the old call. Directives are read once from the template as
 written, and a later rule's offsets map back through the earlier rules' template edits.
 
 **Haml, Slim, an ERB template that does not stitch, and a marker outside an ERB comment** (an HTML
