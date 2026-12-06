@@ -1,21 +1,21 @@
 ---
 name: rwr
-description: Find or change Ruby by structure with the `rwr` CLI. Use for "find every place that calls X", "where is this shape of code used", "rename this method everywhere", "apply hash shorthand / return nil / performance fixes", linting or modernizing a codebase in bulk, or any Ruby refactor where a regex would hit comments and strings. Scales to a whole codebase without giving up precision — it matches the parse tree, never the text, and refuses rather than guessing. Prefer over sed/rg for reading or editing Ruby by shape.
+description: Find or change Ruby (and, experimentally, Python) by structure with the `rwr` CLI. Use for "find every place that calls X", "where is this shape of code used", "rename this method everywhere", "apply hash shorthand / return nil / performance fixes", linting or modernizing a codebase in bulk, or any Ruby or Python refactor where a regex would hit comments and strings. Scales to a whole codebase without giving up precision — it matches the parse tree, never the text, and refuses rather than guessing. Prefer over sed/rg for reading or editing Ruby or Python by shape.
 ---
 
-# rwr — structural search and rewrite for Ruby
+# rwr — structural search and rewrite for Ruby and Python
 
 `rwr` is a power tool for refactoring Ruby codebases — a scalpel at scale. It's
-`rg`/`sed` for Ruby *programs* rather than Ruby *text*: it parses with Prism, so
+`rg`/`sed` for *programs* rather than *text*: it parses the source, so
 a comment, a string literal, or a heredoc body that happens to contain your
 pattern is not a match. Reach for it whenever the goal is **"change this shape of
 Ruby everywhere"** — the bigger the codebase, the more it beats doing it by hand
-or by regex.
+or by regex. Python works too (experimental); see below for what it lacks.
 
 Its contract, which is what makes it usable unattended:
 
-- **It refuses rather than guesses.** Ambiguity produces a diagnostic and zero
-  edits. A refusal costs a round trip; a wrong rewrite costs trust.
+- **It refuses rather than guesses.** Ambiguity produces a diagnostic and leaves
+  that file untouched. A refusal costs a round trip; a wrong rewrite costs trust.
 - **It never silently drops an edit.** If something didn't apply, it says so and
   the exit code reflects it.
 - **It reports what it could not see**, unconditionally — the `attr_reader
@@ -65,7 +65,9 @@ extension; every match row carries `lang`. `not_searched` counts files of a
 language the pattern is not valid in; `not_computed` lists what a Python run
 does not compute (residue) -- never read its empty `residue` as
 "nothing left over". `f(*_)` is any call in both languages; in Python, naming a
-keyword or adding `**$K` makes `*` positional only. `--lang ruby|python`
+keyword or adding `**$K` makes `*` positional only. A Python pattern is one
+expression: a statement (`def`, an assignment) searches Ruby only, and exits 3
+under `--lang python`. `--lang ruby|python`
 restricts a run.
 
 **Python `check`/`rewrite` (experimental).** An inline `rwr check '<pattern>' -r
@@ -73,13 +75,16 @@ restricts a run.
 other's files. A rule file runs on Python only with `lang: python` -- a rule
 without it is Ruby and never touches `.py`. Python rules take `match:`,
 `rewrite:` (one expression; no deletion), `where:` `name:`/`name_not:`/`value:`
-(Python literals), `tests:`, `unsafe:`; Ruby-semantic keys (`type:`, `scope:`,
+(Python literals), `tests:`, `unsafe:`, `review:`; Ruby-semantic keys (`type:`, `scope:`,
 `is:`, `method:` ...) exit 3. A refusal (exit 5) is the tool working: it
 refuses keyword arguments matched out of order, a comment the template would
-drop, and quotes or newlines inside an f-string. In either language a template
-that ends in a comment exits 3: it would comment out the rest of each site's
-line. What each blind-spot field
-means:
+drop, and quotes or newlines inside an f-string. In a mixed tree, an inline
+template Python cannot write (a deletion, a Ruby-only form) refuses each Python
+file holding a match (exit 5, `refused`) while the Ruby half is still written.
+`# rwr:ignore` reads the same in Python. In either language a template that ends
+in a comment exits 3: it would comment out the rest of each site's line.
+
+What each blind-spot field means:
 
 | Field | Means | What to do |
 |---|---|---|
@@ -136,6 +141,17 @@ hash pattern with two rests, and a source hash holding `**opts` or a repeated
 key (a single-rest pattern does not match there at all). A rewrite never moves
 an entry: kept entries are edited where they stand and dropped ones deleted, and
 a template that adds or reorders entries on an out-of-order site is refused.
+
+**`.` matches only `.`, and `&.` only `&.`.** They differ on nil, so a rule that
+means both is two rules in one file, one per operator (`$R.foo` and `$R&.foo`).
+A method designator (`Account#foo`) already reaches both.
+
+**`$A` takes a splat** (`*xs`, and in Ruby `**opts` or `key: 1`), so `f($A)`
+reaches every call. A template may write it back only where it spreads: a call
+argument or an array/list element, and Ruby's `**opts`/`key: 1` only as a call's
+last argument. Anywhere else (`x = $A`, `$A + 1`, a hash value) the file is
+refused at exit 5, naming the capture in `refused`. `yield` is valid in a pattern
+and a template.
 
 ## Finding a *method*, not a shape
 
@@ -527,10 +543,10 @@ and `Company#display_name` are different methods. The rule renamed both. Add a
 prints why for each; `--unsafe` runs them anyway. Read the reasons before
 passing it.
 
-**`N occurrence(s) ... found by text search rather than parsed`.** ERB is parsed
-like Ruby, so a rename reaches inside a view and every rule's findings include
-its templates. Haml is not: those files are
-text-searched and reported as their own, weaker class. Treat anything in that
+**`N occurrence(s) in N template file(s) that could not be parsed, found by text
+search instead`.** ERB is parsed like Ruby, so a rename reaches inside a view and
+every rule's findings include its templates. Haml and Slim are not: a rename
+text-searches them and reports them as their own, weaker class. Treat anything in that
 block as a lead to check by hand, not a fact.
 
 **`rwr: N rule(s) declare a Ruby version and none was detected; pass --ruby X.Y
@@ -541,7 +557,7 @@ quietly doing less than you asked. Pass `--ruby 3.3` (or whatever the project
 targets) and rerun; `{foo:}` is a syntax error before 3.1 and nothing downstream
 would catch it.
 
-**`rwr: N rwr:ignore directive(s) name a rule this run does not have`.** The
+**`rwr: N rwr:ignore rule id(s) name a rule this run does not have`.** The
 comment suppressed nothing and the finding it meant to accept is still live —
 different from a *stale* directive, where the rule ran and fired nowhere. The
 message names the id you probably meant when it differs only by namespace, case
@@ -618,7 +634,7 @@ vulnerability, and Code Scanning files it as one. See `docs/github-actions.md`.
 | 2 | usage error |
 | 3 | the pattern or rule is wrong — including an unknown field, a constraint on a capture the pattern never binds, or a template metavariable that was never captured. Also a run that searched nothing in scope (a Ruby rule pack or `Account#name` over Python files only; under `--diff`/`--since`, a change that only missed the pack's language exits clean); `not_searched` says which files and why |
 | 4 | retryable — an edit sat inside a wider one; **run again** |
-| 5 | refused — the request cannot be answered honestly, and zero edits were made. All three verbs |
+| 5 | refused — rwr declined to guess. All three verbs. Per file: a refused file keeps its bytes and is listed in `refused`, and every other file is still written. A rename refused anywhere writes nothing |
 
 `check` inverts polarity deliberately so a clean tree does not block a commit,
 which is what makes it usable in a pre-commit hook or CI.
@@ -654,6 +670,9 @@ converge if it did.
   array. A `type:` miss distinguishes "resolved to the wrong class" from
   "receiver did not resolve at all" — the second may not be fixable by changing
   the rule, since narrowing is conservative by design.
+- One generated Ruby expression of more than about 200,000 terms (`a + b + c + …`)
+  can overflow the stack and abort the run with no report. If a run dies that
+  way, leave such files out of the paths you pass.
 - rwr does **not** format. Indentation, alignment and trailing commas are
   presentation; it only repairs layout it disturbed itself.
 
