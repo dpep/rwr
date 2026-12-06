@@ -2,173 +2,108 @@
 
 ## Unreleased
 
-**Deeply nested Ruby no longer crashes `find` or `rewrite`.** In 0.7.0 a generated file nested
-about a thousand levels deep aborted the whole run with a stack overflow. Ruby now runs on the
-same large stacks as Python, up to Prism's own nesting limit. One expression of more than about
-200,000 terms can still overflow; see [Limits](docs/getting-started.md#limits).
+rwr reads Python now (experimental), searches ERB templates the way it searches `.rb` files, and
+checks every Ruby rewrite against the whole file before writing it.
 
-**`# rwr:ignore` works in ERB templates, scoped to a line.** Write it as `<%# rwr:ignore <rule-id> %>`
-or as a Ruby comment inside a tag: it accepts findings starting on its own line when the line holds
-anything else, and otherwise on the next line of code. Stale, unknown and malformed template
-directives are reported as in Ruby, and one accepting part of a rename refuses the run (exit 5).
-Haml, Slim and HTML comments still honour nothing and are reported under `template_directives`. See
-[In ERB templates](docs/suppressing.md#in-erb-templates). A template refused in a run that renames a method now
-refuses the whole run (exit 5), as a refused `.rb` file does; the definition and other call sites
-were renamed while the refused view kept calling the old name.
+### What to do when you upgrade
 
-**Every rule runs over ERB templates as over `.rb` files.** A rule that only reports, including a
-`review:` rule and a method designator under `find`, now finds its sites in templates, at the
-template's own line and bytes, scoped by `--diff` like any other site. Such rules used to skip
-every template while counting it as read, so a `check` gate passed over views it never searched:
-expect new findings in views on your next run; to accept one, see the `# rwr:ignore` entry above.
-A bare `find` pattern now searches parsed
-templates structurally too; it used to call every template unparsed and text-search it. A rewrite
-in a template is checked the way a `.rb` rewrite is: one that changed the code beside its site,
-such as `rewrite: $A + 3` turning `foo(1) * 2` into `1 + 3 * 2`, was written at exit 0 and is now
-refused (exit 5), with the template left as it was. `templates_skipped` now counts, under every
-rule and not only a rename, each template no rule could read (Haml, Slim, ERB whose tags do not
-stitch into Ruby).
+- **JSON consumers: the report schema is 9** (0.7.0 was 6). Every verb's document carries
+  `refused`: `{file, line?, reason}` for each file rwr declined. Read it whenever the exit is 5.
+  Documents also carry `languages`, `not_searched` and `not_computed`, and `find` and `findings`
+  rows carry `lang`. A finding from a `review:` rule carries `review`. `rwr test` can report the
+  failure kind `invalid_python`. A repository with no Python files gets the results it got before.
+- **Exit 5 means some files were refused, not that nothing was written.** A refused file keeps
+  its bytes and is listed under `refused`; every other file is still written. A rename is the exception: one refused file or
+  directive refuses the whole rename, and nothing is written.
+- **Some runs exit differently.** A run that searches nothing in scope exits 3 under every
+  verb: a Ruby rule pack over Python files only, or `Account#name` over Python files only. Under
+  `--diff`/`--since`, a change that touches only the other language still exits clean. An inline
+  Ruby template that does not parse is exit 3, reported once. A rule whose Ruby template ends in a
+  comment is refused at load, exit 3: spliced mid-line, the comment swallows the rest of the line.
+  A Ruby or ERB rewrite that would change the code beside its site is refused, exit 5.
+- **`$X.foo` no longer matches `a&.foo`.** A pattern's `.` matches only `.`, and `&.` only `&.`
+  (D143). A rule that means both is two rules in one file, one per operator; see
+  [`.` and `&.`](docs/writing-rules.md#-and-). Method designators write both, so renames reach `&.`
+  call sites as before. In the shipped pack, `performance/pluck` no longer reports `x&.map(&:col)`.
+- **Opt-in families do not run under `all`.** `rwr check all` names them and leaves them out; run
+  one by name. `slop` is the first.
+- **`performance/possible-n-plus-one` no longer fails `check`.** It is a `review:` rule: it runs
+  without `--unsafe` and its findings print as worth a look. A CI gate that relied on it needs
+  another signal, such as the `review` field in `-j`.
+- **Expect new sites in views.** Every rule now runs over parsed ERB templates, layouts and partials
+  that `yield` now parse, and a Ruby directory named `log` or `tmp` below the repository root is
+  searched.
 
-**Layouts and partials that `yield` are read.** A template's Ruby is now parsed as the method body
-ActionView compiles it into, so `<%= yield %>` and `<%= yield :title %>` no longer make a template
-unparseable. Those templates were skipped, counted under `templates_skipped` and left to the text
-search; expect matches, findings and rewrites in them on your next run.
+### Python (experimental)
 
-**Patterns and templates can hold `yield`.** `rwr find 'yield(*$A)'` and `-r 'yield($A)'` were
-refused as "not valid Ruby". A rewrite that writes a `yield` is still verified against the file it
-lands in, so one outside any method is refused.
+- **`find` searches `.py` and `.pyi` files** alongside Ruby, parsed by extension, with the same
+  placeholders plus `**$NAME` for a call's remaining keyword arguments. A pattern valid in only one
+  language searches that one and counts the other's files under `not_searched`. `--lang ruby|python`
+  restricts a run. Statement patterns are refused. See
+  [Getting started](docs/getting-started.md#python-experimental).
+- **`check` and `rewrite` run Python rules.** A rule file says `lang: python`; without it a rule is
+  Ruby and never touches a `.py` file. An inline `-r` runs on each language where pattern and
+  template are both valid. Where a template cannot be written in Python (a deletion, a Ruby-only
+  form), each Python file holding a match is refused, exit 5, and the Ruby half is still written.
+  Templates are one expression. Keys that read Ruby semantics are refused at load. A rewrite keeps
+  each capture's own text, adds parentheses only where the result would bind differently, and
+  refuses rather than drop a comment, reorder keyword arguments or change an f-string's `{expr=}`.
+  See [Python rules](docs/writing-rules.md#python-rules-experimental).
+- **`# rwr:ignore` reads as in Ruby.** Above a decorated `def` or `class` it covers the whole
+  definition; trailing an `if x:` header it covers the block. See
+  [In Python](docs/suppressing.md#in-python).
+- **Not built for Python yet: residue.** A `find` over Python says so in `not_computed`.
 
-**A pattern's `.` matches only `.`, and `&.` only `&.`.** In 0.7.0 a top-level call matched
-either operator, so `$H.fetch($K, nil)` also reported `h&.fetch(k, nil)`, and a rewrite could
-speak about a call that never runs on nil. A rule or inline pattern that means both now writes
-both: two rules in one file, one per operator. See
-[`.` and `&.`](docs/writing-rules.md#-and-). Method designators (`Account#name`) already write
-both, so renames reach `&.` call sites as before. In the shipped pack, `performance/string-replacement`
-and `performance/possible-n-plus-one` cover both spellings; `performance/pluck` no longer reports
-`x&.map(&:col)`, where the receiver is never a relation.
+### ERB templates
 
-**`performance/possible-n-plus-one` is a review rule rather than an unsafe one.** It runs under
-`rwr check all` without `--unsafe`, prints its findings in the "worth a look" block with what makes
-one real, and no longer makes `check` exit 1. A CI gate that relied on it failing `check` needs
-another signal, such as the `review` field on its `-j` findings.
+- **Every rule runs over parsed templates**, a `review:` rule and a method designator under `find`
+  included, at the template's own line and bytes. A bare `find` pattern searches them structurally.
+- **A template rewrite is verified like a `.rb` rewrite.** One that would change the code beside its
+  site is refused, exit 5, and the template keeps its bytes. A template refused during a rename
+  refuses the whole rename.
+- **`--diff` and `--since` scope templates by line**, as they scope `.rb` files; a write past the
+  scope is listed in `wrote_beyond_scope`.
+- **Layouts and partials that `yield` are read.** A template parses as the method body ActionView
+  compiles it into.
+- **`# rwr:ignore` works in ERB, scoped to a line.** Write `<%# rwr:ignore <rule-id> %>` or a Ruby
+  comment inside a tag. Haml, Slim and HTML comments honour none and are reported under
+  `template_directives`. See [In ERB templates](docs/suppressing.md#in-erb-templates).
+- **`templates_skipped` counts every template no rule could read** (Haml, Slim, ERB whose tags do
+  not stitch into Ruby), under every rule.
 
-**A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
-comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
-`resp = old_fetch(url).json` into `resp = http.get(url)  # TODO: check.json` and exited 0, and
-for some templates the comment was dropped silently instead. A comment with more template after
-it, such as after an argument in a multi-line call, is now always written. Behind that, every Ruby
-rewrite must reparse to the original file with only its matched sites changed, or the file is
-refused (exit 5). See [Comments in a template](docs/writing-rules.md#comments-in-a-template).
+### Rules and patterns
 
-**A Ruby rule after one that rewrote a file scopes and reports by the file's own lines.** Once an
-earlier rule had deleted or reflowed lines, a later rule's `--diff` scope, findings, refusals and
-`# rwr:ignore` matching used the rewritten text's lines: a site on a changed line could be skipped
-silently, and reports named the wrong line. A directive the earlier rule deleted along with its
-code is now still reported when stale.
+- **`review:` marks a lint worth a look, not necessarily wrong.** Its value says what makes a
+  finding real; such findings print in their own block and do not make `check` exit 1. A rule
+  cannot have both `review:` and `rewrite:`. See
+  [Rules that only report](docs/writing-rules.md#rules-that-only-report).
+- **`slop`, an opt-in family.** Its one rule, `slop/swallowed-rescue`, flags a broad rescue
+  returning nil around a single no-argument call, where a misspelt method goes silent. See
+  [the rule pack](rules/README.md#opt-in-families-slop).
+- **A capture that holds a splat is written only where it spreads.** `$A` takes `*xs` (and in Ruby
+  `**opts` or `key: 1`), so `f($A)` reaches every call. A template that writes it elsewhere, such as
+  `x = $A`, refuses the file and names the capture. See
+  [A capture that holds a splat](docs/writing-rules.md#a-capture-that-holds-a-splat).
+- **Patterns and templates can hold `yield`.** A rewrite that writes one outside any method is
+  refused.
+- **Every Ruby rewrite must reparse to the original file with only its sites changed**, or the file
+  is refused. A comment inside a template, with more template after it, is always written. See
+  [Comments in a template](docs/writing-rules.md#comments-in-a-template).
 
-**A pattern spelling `begin`, `end`, `do` or `then` no longer skips files that leave them
-unwritten.** The prefilter required every keyword in the pattern to appear in the file, so
-`begin; $B; rescue; nil; end` never saw a def or block body with a `rescue` (an implicit
-`begin`) unless the file happened to spell `begin` elsewhere. Those files are searched now.
+### Fixes
 
-**`review:` marks a lint whose findings are worth a look, not necessarily wrong, and `slop` is
-the first family to use it.** The value says what makes a finding real; it prints above the rule's
-findings, rides on each in `-j` as `review`, and such findings do not make `check` exit 1. A rule
-cannot have both `review:` and `rewrite:`. See
-[Writing rules](docs/writing-rules.md#rules-that-only-report). `slop` is opt-in: run it by name,
-`rwr check slop app/`; `rwr check all` leaves it out and says so. Its one rule,
-`slop/swallowed-rescue`, flags a broad rescue returning nil around a single no-argument call,
-where a misspelt method goes silent. See [the rule pack](rules/README.md#opt-in-families-slop).
-
-**`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
-parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for
-a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments
-included. A pattern valid in only one language searches that one and
-reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
-built for Python yet: residue. Python reports
-say so in `not_computed` rather than leaving it out. Statement patterns are refused. See
-[Getting started](docs/getting-started.md#python-experimental).
-
-**`# rwr:ignore` reads the same in Python as in Ruby.** Same marker, rule ids and reasons; a
-directive covers the widest statement starting on its line. Above a decorated `def` or `class`, or
-on its header line, it covers the whole definition, decorators included. Trailing an `if x:` header
-it covers the block; an `else:`/`elif` line starts no statement and covers nothing. A marker inside
-a string is never a directive. `find` honours none in either language, since a bare pattern has no
-rule id. See [Suppressing findings](docs/suppressing.md#in-python).
-
-**JSON consumers: the report schema is 7.** Every `find` row carries `lang`, and the `find`
-document adds `languages`, `not_searched` and `not_computed`. A repo with no Python files gets the
-same results as before.
-
-**`check` and `rewrite` run Python rules (experimental).** A rule file says `lang: python` to run on
-Python files; without it a rule is Ruby, as every existing rule is, and never touches a `.py` file.
-Python rules take `match:`, `rewrite:`, `where:` with `name:`, `name_not:` and `value:` (entries are
-Python literals), `tests:`, `unsafe:` and ids. Keys that read Ruby semantics (`type:`, `type_not:`,
-`kind:`, `subclasses:`, `is:`, `length:`, `scope:`, `ruby:`, `method:`/`rename:`), plus `contains:`
-and `same_name_as:` for now, are refused at load, as is a file mixing both languages. An inline
-`rwr rewrite '<pattern>' -r '<template>'` runs on each language where both are valid, and names the
-files of a language where they are not. Python templates must be one expression; deletion is not
-supported. A rewrite keeps each capture's own text, adds parentheses only where the result would
-otherwise bind differently, keeps a multi-line template's strings intact when it indents it and
-writes it in the file's line ending, and refuses rather than drop a comment, reorder keyword
-arguments or change what an f-string's `{expr=}` field prints. Every rule in a run scopes and
-reports in the file's own lines, whatever earlier rules rewrote. See
-[Writing rules](docs/writing-rules.md#python-rules-experimental).
-
-**An inline Ruby template that does not parse is now a pattern error (exit 3)**, reported once,
-rather than a refusal per file (exit 5).
-
-**JSON consumers: the report schema is 8.** `check` and `rewrite` documents gain `languages`,
-`not_searched` and `not_computed`, and `findings` rows carry `lang`. `rwr test` can report the
-failure kind `invalid_python`.
-
-**JSON consumers: the report schema is 9, and every refusal is in it.** Each verb's document carries
-`refused`: `{file, line, reason}` for every file rwr declined, in Ruby as in Python, with `line`
-where the reason names one. Before, a refused file was named only on stderr, and `-j` showed an
-empty `changed` with exit 5. A rename refused whole now also prints its document under `-j`.
-
-**A run that searched nothing in scope exits 3.** A Ruby rule pack over Python files only, or a
-method designator like `Account#name` over Python files only, used to print nothing and exit 0 (1
-under `find`). It now names the files it did not search, in text and in `not_searched`, and exits 3
-under every verb. A rule set run over a mixed tree names the files of the language it has no rule
-for. A scope with no files at all is unchanged, and so is a `--diff`/`--since` run whose change
-touched only the other language: a Ruby pack on a Python-only change exits 0.
-
-**An inline rewrite that cannot be written in Python refuses the Python sites it matches.** In a
-tree with both languages, `rwr rewrite 'sleep($X)' -d` (Python has no deletion) or a Ruby-only
-template such as `-r 'g($X) if $X'` rewrote Ruby and exited 0. It still rewrites Ruby, and now lists each Python file holding a match under `refused`
-and exits 5. A pattern Python cannot match at all, such as a statement, is still only counted under
-`not_searched`.
-
-**A capture that holds a splat is written back only where it spreads.** `$A` takes `*xs` in both
-languages (and `**opts` or `key: 1` in Ruby), so `rwr rewrite 'f($A)' -r 'g($A)'` reaches every
-call. A positional splat may be written as a call argument or a list/array element, and Ruby's
-`**opts`/`key: 1` only as a call's last argument. In Ruby, some templates that put one elsewhere
-used to apply and change meaning: `x = $A` wrote `x = *xs` (an array), and `[$A]` wrote `[k: 1]` (a
-hash). Those files are now refused, exit 5, and every refusal of this kind names the capture and its
-line in `refused`. Write `$A` only in those places, or rewrite those sites by hand. See
-[Writing rules](docs/writing-rules.md#a-capture-that-holds-a-splat).
-
-**A multi-line match's `text` leaves its comments out.** Joined onto one line, a trailing comment
-swallowed the code after it: `log_warn("x"  # note)` read as a call with its closing paren
-commented out. `find` and finding rows, in both languages, now give `log_warn("x")`.
-
-**`rwr test -j` answers in JSON when it stops early.** A rule that fails to load, or a pack with no
-fixtures, printed only a plain-text error under `-j`; the document now carries it as `error`, with
-the same exit code. `rwr check '<pattern>'` without `-r` now says it needs a template rather than
-calling the pattern an unknown rule.
-
-**A Ruby directory named `log` or `tmp` below the repository root is searched.** Rails' `log/`
-and `tmp/` were skipped wherever they appeared in a path, so source like
-`lib/workflows/nodes/log/write.rb` was silently left out of every run. Only the repository root's
-`log/` and `tmp/` are skipped now (the walk root, outside git). A run may find sites it used to
-miss.
-
-**`--diff` and `--since` scope ERB templates.** Templates were searched whole under a scope, so
-`rwr rewrite all --since main` rewrote and reported sites in `.erb` files the change never touched.
-A template is now scoped like a `.rb` file, by the template lines the change touched, and a write
-past them is listed in `wrote_beyond_scope`. A template refusal reads as a sentence naming the
-template's own line, which `refused[].line` now carries.
+- **Deeply nested Ruby no longer crashes `find` or `rewrite`.** Nesting is searched up to Prism's
+  own limit. One expression of more than about 200,000 terms can still overflow; see
+  [Limits](docs/getting-started.md#limits).
+- **A rule after one that rewrote a file scopes and reports by the file's own lines.** A site on a
+  changed line could be skipped silently, and reports named the wrong line. A directive deleted
+  along with its code is reported when stale.
+- **A pattern spelling `begin`, `end`, `do` or `then` searches files that leave them unwritten**,
+  such as a `def` body with a `rescue`.
+- **A multi-line match's `text` leaves its comments out**, so a trailing comment no longer swallows
+  the code after it.
+- **`rwr test -j` answers in JSON when it stops early**, with the error under `error`.
+- **`rwr check '<pattern>'` without `-r`** says it needs a template.
 
 ## 0.7.0 — 2026-11-22
 
