@@ -70,7 +70,9 @@ pub(crate) enum Refusal {
     /// A capture's parts are not adjacent, so no one range is its text.
     Scattered { capture: String, at: usize },
     /// A comment inside the match is in no capture the template writes back.
-    Commented { at: usize },
+    /// `trailing` when it follows every capture, as one after a call's last
+    /// argument does.
+    Commented { at: usize, trailing: bool },
     /// A template would write a quote, backslash, `#` or newline of its own
     /// into an f-string's replacement field, which Python before 3.12 rejects.
     InsideFString { at: usize },
@@ -115,7 +117,7 @@ impl Refusal {
         match self {
             Refusal::Reordered { at }
             | Refusal::Scattered { at, .. }
-            | Refusal::Commented { at }
+            | Refusal::Commented { at, .. }
             | Refusal::InsideFString { at }
             | Refusal::DebugField { at }
             | Refusal::TemplateMismatch { at, .. }
@@ -158,10 +160,17 @@ impl std::fmt::Display for Reason<'_> {
                 "what {capture} captured is split by another argument, so it has no one span to \
                  write back"
             ),
-            Refusal::Commented { .. } => write!(
+            Refusal::Commented {
+                trailing: false, ..
+            } => write!(
                 f,
                 "a comment inside the match is in no capture the template writes back, so the \
                  rewrite would delete it"
+            ),
+            Refusal::Commented { trailing: true, .. } => write!(
+                f,
+                "a comment after the last capture is in none of them, so the rewrite would \
+                 delete it -- move the comment out of the match or rewrite this site by hand"
             ),
             Refusal::InsideFString { .. } => write!(
                 f,
@@ -766,6 +775,7 @@ pub(crate) fn plan(
         {
             return Err(Refusal::Commented {
                 at: c.start().to_usize(),
+                trailing: !written.is_empty() && written.iter().all(|k| k.end() <= c.start()),
             });
         }
         if literals.debug.iter().any(|d| d.contains_range(range)) {

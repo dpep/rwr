@@ -5553,6 +5553,26 @@ fn an_unparseable_python_file_is_reported() {
     );
 }
 
+/// A comment after a call's last argument is outside what `*$A` captured, so
+/// the rewrite refuses rather than delete it, and the reason says where it is.
+#[test]
+fn a_python_comment_after_the_last_argument_refuses_and_says_why() {
+    let src = "x = f(a, b  # note\n)\n";
+    let dir = files(&[("m.py", src)]);
+    let out = rwr(&[
+        "rewrite",
+        "f(*$A)",
+        "-r",
+        "g(*$A)",
+        &arg(&dir, "m.py"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let reason = json(&out)["refused"][0]["reason"].to_string();
+    assert!(reason.contains("after the last"), "{reason}");
+    assert_eq!(read(&dir, "m.py"), src);
+}
+
 /// Patterns Python find cannot honour are refused up front, exit 3.
 #[test]
 fn python_patterns_it_cannot_match_are_refused() {
