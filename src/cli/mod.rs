@@ -2169,6 +2169,7 @@ struct TemplateOutcome {
     stale: Vec<crate::suppress::Stale>,
     unknown: Vec<crate::suppress::Unknown>,
     malformed: Vec<crate::suppress::Malformed>,
+    rejections: Vec<crate::engine::Rejection>,
     /// Where the markers it read as directives sit, so they are not also
     /// reported as unhonoured.
     markers: Vec<usize>,
@@ -2781,6 +2782,7 @@ fn cmd_apply(
             let mut used: std::collections::HashSet<(usize, String)> =
                 std::collections::HashSet::new();
             let mut suppressed: Vec<crate::suppress::Suppressed> = Vec::new();
+            let mut rejections: Vec<crate::engine::Rejection> = Vec::new();
 
             // Naive by design: re-translate per rule. There are a few hundred
             // templates and they are small, so the simple version costs nothing
@@ -2803,8 +2805,29 @@ fn cmd_apply(
                 let Some(p_root) = matcher::pattern_root(&p_node) else {
                     continue;
                 };
-                let criteria = engine.criteria(index, &context);
-                let mut hits = matcher::search(&p_root, &ruby.node(), prepared, &criteria);
+                let criteria = matcher::Criteria {
+                    explain: common.explain,
+                    ..engine.criteria(index, &context)
+                };
+                let (mut hits, declined) =
+                    matcher::search_explaining(&p_root, &ruby.node(), prepared, &criteria);
+                for r in declined {
+                    // A candidate starts inside a tag, so its start maps.
+                    let at = crate::erb::template_offset(&translated, r.start).unwrap_or(0);
+                    let (line, col) = source::line_col(&current, at);
+                    rejections.push(crate::engine::Rejection {
+                        file: path.display().to_string(),
+                        line,
+                        col,
+                        rule: rule.id.clone(),
+                        capture: r.verdict.capture(),
+                        constraint: r.verdict.constraint(),
+                        detail: r.verdict.detail(context.has_signatures()),
+                        bound: r.bound.map(|(a, b)| {
+                            String::from_utf8_lossy(&translated.ruby[a..b]).into_owned()
+                        }),
+                    });
+                }
                 // The scope, then the directives, as in `.rb`: a site the run
                 // was never going to report is not accepted, and its directive
                 // is not stale either.
@@ -3047,6 +3070,7 @@ fn cmd_apply(
                 stale: if refusal_free { stale } else { Vec::new() },
                 unknown: if refusal_free { unknown } else { Vec::new() },
                 malformed: if refusal_free { malformed } else { Vec::new() },
+                rejections: if refusal_free { rejections } else { Vec::new() },
                 markers: directives.markers,
             })
         })
@@ -3399,6 +3423,7 @@ fn cmd_apply(
 
     let mut rejections: Vec<Rejection> = every()
         .flat_map(|o| o.scanned.rejections.iter().cloned())
+        .chain(template_outcomes.iter().flat_map(|o| o.rejections.clone()))
         .collect();
     rejections.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
 

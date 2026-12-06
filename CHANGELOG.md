@@ -105,6 +105,9 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`rwr test -j` answers in JSON when it stops early**, with the error under `error`.
 - **`rwr check '<pattern>'` without `-r`** says it needs a template.
 - **A stale `rwr:ignore` is reported in a `.rb` file no rule could match**, as it is in a template.
+- **`<%-#` is a comment tag**, as in Erubi. Its text is no longer read as Ruby, which made the
+  template fall back to the text search or matched its prose as code.
+- **`-e` says why a template's candidate was declined**, as it does for a `.rb` file.
 
 ## 0.7.0 — 2026-11-22
 

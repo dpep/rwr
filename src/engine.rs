@@ -254,6 +254,10 @@ impl Context {
     pub(crate) fn via(&self, hit: &matcher::Match<'_>) -> Option<&'static str> {
         matcher::rests_on_signature(hit, &self.hierarchy, &self.sigs).then_some("signature")
     }
+    /// Whether any signature was read, which a rejection's detail mentions.
+    pub(crate) fn has_signatures(&self) -> bool {
+        !self.sigs.is_empty()
+    }
 }
 
 /// Restricting a scan to the lines a change touched.

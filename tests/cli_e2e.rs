@@ -7441,6 +7441,32 @@ fn a_stale_template_directive_is_reported() {
     assert_eq!(stale[0]["rule"], "no-foo", "{doc}");
 }
 
+/// `-e` says why a template's candidate was declined, as it does for a `.rb`
+/// file, at the template's own line.
+#[test]
+fn explain_reports_a_template_rejection() {
+    let dir = files(&[
+        ("a.rb", "foo(2)\n"),
+        ("b.html.erb", "<p>hi</p>\n<%= foo(2) %>\n"),
+        (
+            "r.yml",
+            "id: one-foo\nmatch: foo($A)\nwhere:\n  $A: { value: [1] }\ndescription: x\n",
+        ),
+    ]);
+    let rule = arg(&dir, "r.yml");
+    let out = rwr(&["check", &rule, dir.path().to_str().unwrap(), "-e", "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let rejections = doc["rejections"].as_array().expect("rejections");
+    assert_eq!(rejections.len(), 2, "{doc}");
+    let template = rejections
+        .iter()
+        .find(|r| r["file"].as_str().unwrap().ends_with("b.html.erb"))
+        .expect("the template's rejection");
+    assert_eq!(template["line"], 2, "{doc}");
+    assert_eq!(template["constraint"], "value", "{doc}");
+}
+
 /// A stale directive in a `.rb` file is reported even when nothing in the file
 /// could match the rule, as it is in a template.
 #[test]
