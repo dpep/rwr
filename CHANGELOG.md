@@ -31,8 +31,10 @@ and `same_name_as:` for now, are refused at load, as is a file mixing both langu
 `rwr rewrite '<pattern>' -r '<template>'` runs on each language where both are valid, and names the
 files of a language where they are not. Python templates must be one expression; deletion is not
 supported. A rewrite keeps each capture's own text, adds parentheses only where the result would
-otherwise bind differently, keeps a multi-line template's strings intact when it indents it, and
-refuses rather than drop a comment or reorder keyword arguments. See
+otherwise bind differently, keeps a multi-line template's strings intact when it indents it and
+writes it in the file's line ending, and refuses rather than drop a comment, reorder keyword
+arguments or change what an f-string's `{expr=}` field prints. Every rule in a run scopes and
+reports in the file's own lines, whatever earlier rules rewrote. See
 [Writing rules](docs/writing-rules.md#python-rules-experimental).
 
 **An inline Ruby template that does not parse is now a pattern error (exit 3)**, reported once,
