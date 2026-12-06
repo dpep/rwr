@@ -63,8 +63,9 @@ rwr find --lang python 'Account.objects' .
   ([Suppressing findings](suppressing.md#in-python)); `find` honours none in
   either language, since a bare pattern has no rule id. `Account#name` is a
   Ruby method; `--lang python` refuses it.
-- Skipped unless `--include-vendored`: `.venv`, `venv`, `site-packages`,
-  `__pycache__`, `.tox`, `node_modules`.
+- Skipped unless `--include-vendored`: `vendor`, `.venv`, `venv`,
+  `site-packages`, `__pycache__`, `.tox`, `node_modules`. Ruby's `tmp` and
+  `log` are not on the list: in Python those are ordinary package names.
 
 ## Find a method
 

@@ -6122,3 +6122,46 @@ fn python_directives_keep_their_identity_across_rewrites() {
     assert_eq!(unknown.len(), 1, "{doc}");
     assert_eq!(unknown[0]["line"], 2, "{doc}");
 }
+
+// ---------------------------------------------------------------------------
+// Python reporting: every file, match and refusal ends the run labelled.
+// ---------------------------------------------------------------------------
+
+/// `vendor/` holds vendored code in any language -- a gem checkout can ship
+/// `.py` files -- so a Ruby repository's vendored tree stays out of a Python
+/// run too. A package named `log` or `tmp` is ordinary Python source.
+#[test]
+fn python_skips_vendor_but_not_ordinary_package_names() {
+    let dir = files(&[
+        ("app/a.rb", "puts(1)\n"),
+        ("vendor/bundle/gems/pyg/lib/x.py", "puts(1)\n"),
+        ("vendor/bundle/gems/pyg/lib/x.rb", "puts(1)\n"),
+        ("log/handler.py", "puts(1)\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["check", "puts($X)", "-r", "warn($X)", path, "-j"]);
+    let doc = json(&out);
+    let changed: Vec<&str> = doc["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(changed.len(), 2, "{doc}");
+    assert!(changed.iter().all(|f| !f.contains("vendor")), "{doc}");
+    assert!(
+        changed.iter().any(|f| f.ends_with("log/handler.py")),
+        "{doc}"
+    );
+
+    let out = rwr(&[
+        "check",
+        "puts($X)",
+        "-r",
+        "warn($X)",
+        path,
+        "-j",
+        "--include-vendored",
+    ]);
+    assert_eq!(json(&out)["changed"].as_array().unwrap().len(), 4);
+}

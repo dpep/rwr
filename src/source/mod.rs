@@ -26,8 +26,11 @@ const EXCLUDED_FILES: &[&str] = &["db/schema.rb", "db/structure.sql"];
 
 /// Python's vendored and generated directories, the counterpart of
 /// `EXCLUDED_DIRS`. Separate because Rails' list is wrong for Python: a package
-/// named `log` or `tmp` is ordinary source.
+/// named `log` or `tmp` is ordinary source. `vendor` is shared: it holds
+/// vendored code in any language, and a Ruby app's `vendor/bundle` can ship
+/// `.py` files.
 const PYTHON_EXCLUDED_DIRS: &[&str] = &[
+    "vendor",
     ".venv",
     "venv",
     "site-packages",
