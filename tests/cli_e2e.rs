@@ -7186,6 +7186,32 @@ fn a_rewrite_writing_tag_syntax_refuses_the_template() {
     assert_eq!(read(&dir, "a.html.erb"), original);
 }
 
+/// A tag takes one indicator, as Erubi does: `<%=-x%>` outputs `-x`, and a `=`
+/// before `%>` is no Ruby.
+#[test]
+fn a_tag_takes_one_indicator() {
+    // `-widget.price` binds tighter than `+`, so the edit needs parentheses
+    // here, as it does in a `.rb` file.
+    let original = "<p><%=-widget.price%></p>\n";
+    let dir = files(&[("a.html.erb", original)]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["rewrite", "$X.price", "-r", "$X.cost + 1", path, "-j"]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.html.erb"), original);
+
+    // Writing a leading `-` after `<%=` is Ruby to Erubi.
+    std::fs::write(dir.path().join("a.html.erb"), "<p><%=foo(1)%></p>\n").expect("write");
+    let out = rwr(&["rewrite", "foo($A)", "--replace=-foo($A)", path]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.html.erb"), "<p><%=-foo(1)%></p>\n");
+
+    // `x =%>` is the statement `x`, not an assignment from the next tag.
+    std::fs::write(dir.path().join("a.html.erb"), "<% x =%>\n<%= 1 %>\n").expect("write");
+    let out = rwr(&["find", "$A = $B", path, "-j"]);
+    let doc = json(&out);
+    assert_eq!(doc["matches"], serde_json::json!([]), "{doc}");
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]

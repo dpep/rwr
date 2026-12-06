@@ -122,6 +122,9 @@ checks every Ruby rewrite against the whole file before writing it.
 - **A rename no longer lists the template sites it rewrote as residue.**
 - **A template rewrite whose text holds ERB tag syntax is refused**, exit 5. `-r 'bar($X, "%>")'`
   wrote a tag that closed inside the string, at exit 0.
+- **An ERB tag takes one indicator, as Erubi does.** `<%=-x%>` outputs `-x`, `<% x =%>` runs `x`,
+  and `<%%` is text through its `%>`. rwr read `<%=-widget.price%>` as `widget.price`, so a rewrite
+  there could change precedence at exit 0, and writing a leading `-` after `<%=` was refused.
 
 ## 0.7.0 — 2026-11-22
 

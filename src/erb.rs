@@ -101,40 +101,29 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
     let mut at = 0;
 
     while let Some(open) = find(template, at, b"<%") {
-        let after = open + 2;
-        // `<%%` is an escaped literal `<%`, not a tag.
-        if template.get(after) == Some(&b'%') {
-            at = after + 1;
+        let Some(tag) = read_tag(template, open) else {
+            // An unclosed `<%%` is text, and no tag after it can close.
+            if template.get(open + 2) == Some(&b'%') {
+                break;
+            }
+            return None;
+        };
+        at = tag.close;
+        if tag.literal || tag.comment.is_some() {
             continue;
         }
-        let close = find(template, after, b"%>")?;
-        let comment = comment_hash(template, after).is_some();
-        // `<%=`, `<%==` and `<%-` all introduce Ruby; the sigil is not part of it.
-        let mut body = after;
-        while matches!(template.get(body), Some(b'=' | b'-' | b'#')) {
-            body += 1;
+        let text = &template[tag.body..tag.end];
+        let trimmed_start = text.len() - text.trim_ascii_start().len();
+        let trimmed = text.trim_ascii();
+        if !trimmed.is_empty() {
+            fragments.push(Fragment {
+                ruby: ruby.len(),
+                template: tag.body + trimmed_start,
+                len: trimmed.len(),
+            });
+            ruby.extend_from_slice(trimmed);
+            ruby.push(b'\n');
         }
-        // `-%>` trims trailing whitespace; the dash is not Ruby either.
-        let mut end = close;
-        if end > body && template[end - 1] == b'-' {
-            end -= 1;
-        }
-
-        if !comment && end > body {
-            let text = &template[body..end];
-            let trimmed_start = text.len() - text.trim_ascii_start().len();
-            let trimmed = text.trim_ascii();
-            if !trimmed.is_empty() {
-                fragments.push(Fragment {
-                    ruby: ruby.len(),
-                    template: body + trimmed_start,
-                    len: trimmed.len(),
-                });
-                ruby.extend_from_slice(trimmed);
-                ruby.push(b'\n');
-            }
-        }
-        at = close + 2;
     }
     ruby.extend_from_slice(SUFFIX);
 
@@ -263,16 +252,19 @@ pub(crate) fn refusal(
 }
 
 /// One tag's extent in the template: `<%` at `open`, its body from `body` to
-/// `end` (sigils and a trimming `-` outside it), and `close` just past `%>`.
+/// `end` (the indicator and a trailing `-` or `=` outside it), and `close` just
+/// past `%>`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Tag {
     pub open: usize,
     pub body: usize,
     pub end: usize,
     pub close: usize,
-    /// Where the `#` of a comment tag (`<%#`, `<%-#`) sits: it holds prose
-    /// rather than Ruby.
+    /// Where the `#` of a comment tag (`<%#`) sits: it holds prose rather than
+    /// Ruby. `<%-# ...` is a code tag whose body is a Ruby comment.
     pub comment: Option<usize>,
+    /// `<%%`: Erubi outputs it as text, through its `%>`.
+    literal: bool,
 }
 
 /// Every tag in a template, read by the rules [`translate`] reads them by.
@@ -281,39 +273,48 @@ pub(crate) fn tags(template: &[u8]) -> Vec<Tag> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(open) = find(template, at, b"<%") {
-        let after = open + 2;
-        if template.get(after) == Some(&b'%') {
-            at = after + 1;
-            continue;
-        }
-        let Some(close) = find(template, after, b"%>") else {
+        let Some(tag) = read_tag(template, open) else {
             break;
         };
-        let mut body = after;
-        while matches!(template.get(body), Some(b'=' | b'-' | b'#')) {
-            body += 1;
+        at = tag.close;
+        if !tag.literal {
+            out.push(tag);
         }
-        let mut end = close;
-        if end > body && template[end - 1] == b'-' {
-            end -= 1;
-        }
-        out.push(Tag {
-            open,
-            body,
-            end: end.max(body),
-            close: close + 2,
-            comment: comment_hash(template, after),
-        });
-        at = close + 2;
     }
     out
 }
 
-/// The `#` that makes the tag opened just before `after` a comment. Erubi
-/// reads `<%-` as a trimming code tag, and its body `# ...` as a Ruby comment.
-fn comment_hash(template: &[u8], after: usize) -> Option<usize> {
-    let at = after + usize::from(template.get(after) == Some(&b'-'));
-    (template.get(at) == Some(&b'#')).then_some(at)
+/// The tag opened at `open`, read as Erubi's `DEFAULT_REGEXP` does:
+/// `<%(={1,2}|-|#|%)?(.*?)([-=])?%>`. One indicator and one trailing `-` or `=`
+/// at most; anything past them is body. `None` when no `%>` closes it.
+fn read_tag(template: &[u8], open: usize) -> Option<Tag> {
+    let after = open + 2;
+    // `<%%` is a literal only when a `%>` follows the second `%`; `<%%>` alone
+    // is an empty tag.
+    let close = match template.get(after) {
+        Some(b'%') => find(template, after + 1, b"%>").or_else(|| find(template, after, b"%>")),
+        _ => find(template, after, b"%>"),
+    }?;
+    let indicator = match &template[after..close] {
+        [b'=', b'=', ..] => 2,
+        [b'=' | b'-' | b'#' | b'%', ..] => 1,
+        _ => 0,
+    };
+    let body = after + indicator;
+    let end = if close > body && matches!(template[close - 1], b'-' | b'=') {
+        close - 1
+    } else {
+        close
+    };
+    let only = |b: u8| indicator == 1 && template[after] == b;
+    Some(Tag {
+        open,
+        body,
+        end,
+        close: close + 2,
+        comment: only(b'#').then_some(after),
+        literal: only(b'%'),
+    })
 }
 
 fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -452,6 +453,24 @@ mod tests {
         // A comment holds prose, and `<%%` is an escaped literal.
         assert!(body(&translate(b"<%# just a note %>").expect("read")).is_empty());
         assert!(body(&translate(b"<h1>plain <%%= x %></h1>").expect("read")).is_empty());
+    }
+
+    /// One indicator and one trailing `-` or `=`, as Erubi's regexp takes them;
+    /// whatever follows is Ruby.
+    #[test]
+    fn a_tag_takes_one_indicator() {
+        let read = |t: &[u8]| body(&translate(t).expect("ruby")).to_vec();
+        assert_eq!(read(b"<%=-x%>"), b"-x\n");
+        assert_eq!(read(b"<%===x%>"), b"=x\n");
+        assert_eq!(read(b"<%--x%>"), b"-x\n");
+        assert_eq!(read(b"<% x =%>"), b"x\n");
+        assert_eq!(read(b"<%= x ==%>"), b"x =\n");
+        // `<%-#` is a code tag whose body is a Ruby comment.
+        assert_eq!(read(b"<%-# note %>"), b"# note\n");
+        // `<%%` is text through its `%>`, tag syntax inside it included.
+        assert_eq!(read(b"<%% a <%= b %><%= c %>"), b"c\n");
+        assert_eq!(read(b"<%%> <%= c %>"), b"");
+        assert_eq!(read(b"<%% unclosed"), b"");
     }
 
     /// A tag left open hides the Ruby after it, so nothing is read rather
