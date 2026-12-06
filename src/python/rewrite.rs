@@ -72,7 +72,20 @@ pub(crate) enum Refusal {
     DebugField { at: String },
     /// The rendering is not its template with the captures put back: valid
     /// Python that means something other than the rule says.
-    TemplateMismatch { at: String, text: String },
+    TemplateMismatch {
+        at: String,
+        text: String,
+        /// The parse error, when the rendering is not Python at all.
+        error: Option<String>,
+    },
+    /// The edit parses alone but, spliced in, does not stand as one
+    /// expression equal to its rendering, even in parentheses.
+    DoesNotStand {
+        at: String,
+        text: String,
+        /// The parse error, when the spliced file does not parse.
+        error: Option<String>,
+    },
     /// The rewritten source does not parse.
     VerifyFailed { message: String },
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
@@ -110,11 +123,35 @@ impl std::fmt::Display for Refusal {
                  text, so rewriting it would change the output -- drop the `=` or rewrite this \
                  site by hand"
             ),
-            Refusal::TemplateMismatch { at, text } => write!(
+            Refusal::TemplateMismatch {
+                at,
+                text,
+                error: Some(error),
+            } => write!(
                 f,
-                "{at}: `{text}` does not read back as the template with its captures, even \
-                 parenthesized"
+                "{at}: the template renders here as `{text}`, which is not valid Python \
+                 ({error}) -- change the template so its captures land where this site's \
+                 text can go"
             ),
+            Refusal::TemplateMismatch {
+                at,
+                text,
+                error: None,
+            } => write!(
+                f,
+                "{at}: the template renders here as `{text}`, which Python reads as a different \
+                 expression than the template, even with its captures parenthesized"
+            ),
+            Refusal::DoesNotStand { at, text, error } => {
+                write!(
+                    f,
+                    "{at}: `{text}` cannot stand where the match was, even in parentheses"
+                )?;
+                match error {
+                    Some(error) => write!(f, " ({error})"),
+                    None => write!(f, " -- the code around it would read it differently"),
+                }
+            }
             Refusal::VerifyFailed { message } => {
                 write!(f, "the rewritten source did not verify: {message}")
             }
@@ -473,6 +510,7 @@ impl Site<'_, '_> {
             }),
             None => Err(Refusal::TemplateMismatch {
                 at: at(self.src, self.hit.node.start().to_usize()),
+                error: parse_expression(&bare).err().map(|e| e.error.to_string()),
                 text: bare,
             }),
         }
@@ -733,13 +771,13 @@ fn splice_verified(src: &str, kept: &[Proposed]) -> Result<(Vec<Edit>, String), 
         let (t, l) = apply(src, &alone, &[true]);
         match stands(&t, &l, &alone) {
             Ok(true) => wrap.push(true),
-            Ok(false) => {
-                return Err(Refusal::TemplateMismatch {
+            outcome => {
+                return Err(Refusal::DoesNotStand {
                     at: at(src, p.edit.start),
                     text: p.edit.text.clone(),
+                    error: outcome.err(),
                 });
             }
-            Err(message) => return Err(Refusal::VerifyFailed { message }),
         }
     }
     let (text, landed) = apply(src, &all, &wrap);
@@ -984,6 +1022,27 @@ mod tests {
                 "`=` field",
             ),
             ("old($X)", "new($X)", "t\"{ g(old(a)) = }\"\n", "`=` field"),
+            // Each refusal says which half failed, and why.
+            (
+                "f($X, *$A)",
+                "g(*$A, $X)",
+                "f(a, k=1)\n",
+                "renders here as `g(k=1, a)`, which is not valid Python",
+            ),
+            (
+                "$D[$K]",
+                "$D.get($K)",
+                "d[k] = 1\n",
+                "cannot stand where the match was",
+            ),
+            // `with (a, 1):` is two context managers, so one pair cannot make
+            // a bare tuple stand there.
+            (
+                "old($X)",
+                "$X, 1",
+                "with old(a):\n    pass\n",
+                "cannot stand where the match was",
+            ),
         ];
         for (pattern, template, src, needle) in cases {
             let p = Pattern::prepare(pattern).expect("pattern");
@@ -995,9 +1054,6 @@ mod tests {
                 .to_string();
             assert!(e.contains(needle), "{pattern}: {e}");
         }
-        // `with (a, 1):` is two context managers, so one pair cannot make a
-        // bare tuple stand there.
-        assert!(rewrite("old($X)", "$X, 1", "with old(a):\n    pass\n").is_err());
         // A comment inside a capture the template writes back survives.
         assert_eq!(
             rewrite("f($X)", "g($X)", "f([\n    1,  # one\n])\n").as_deref(),

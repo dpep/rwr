@@ -5955,7 +5955,7 @@ fn a_python_rewrite_that_would_not_parse_is_discarded() {
     let path = dir.path().to_str().unwrap();
     let out = rwr(&["rewrite", "$O.b", "-r", "$O.c()", path, "-j"]);
     assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
-    assert!(stderr(&out).contains("did not verify"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("cannot stand"), "{}", stderr(&out));
     assert!(stderr(&out).contains("a.py"), "{}", stderr(&out));
     assert_eq!(
         read(&dir, "a.py"),
