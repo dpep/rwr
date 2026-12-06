@@ -4582,7 +4582,7 @@ files are refused now; the rest were already refused, without a line, by templat
 provably holds (an assignment that was itself `x = *xs`, say). Then the slot of origin joins the
 rule -- "where it came from, or a call argument" -- never a per-case exception.
 
-## DNEXT - A template is searched, reported and verified as a `.rb` file is
+## D142 - A template is searched, reported and verified as a `.rb` file is
 
 **Decided.** Amends D65, whose template pass ran only the rules that rewrite. A rule that only
 reports skipped every template it parsed, and the template was counted as read, so `check` over
