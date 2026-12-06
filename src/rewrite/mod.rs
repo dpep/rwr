@@ -1494,10 +1494,10 @@ fn structural_diff(
     }
 
     // Not an atom, so the comparison above cannot see it.
-    let operator = |n: &Node<'_>| call_operator(n).map(|l| l.as_slice().to_vec());
+    let operator = |n: &Node<'_>| matcher::call_operator(n).map(|l| l.as_slice().to_vec());
     match (operator(pattern), operator(template)) {
         (Some(p), Some(t)) if p != t => {
-            let x = call_operator(target)?;
+            let x = matcher::call_operator(target)?;
             if x.as_slice() != t.as_slice() {
                 edits.push(Edit {
                     start: x.start_offset(),
@@ -2281,19 +2281,6 @@ enum Slot {
     BeforeReceiver,
     /// `x.any?`, `a + b`, `xs[0]`
     AfterReceiver,
-}
-
-/// The `.`, `&.` or `::` of a call, plain or operator-assigned.
-fn call_operator<'pr>(node: &Node<'pr>) -> Option<ruby_prism::Location<'pr>> {
-    match node {
-        Node::CallNode { .. } => node.as_call_node()?.call_operator_loc(),
-        Node::CallOperatorWriteNode { .. } => {
-            node.as_call_operator_write_node()?.call_operator_loc()
-        }
-        Node::CallOrWriteNode { .. } => node.as_call_or_write_node()?.call_operator_loc(),
-        Node::CallAndWriteNode { .. } => node.as_call_and_write_node()?.call_operator_loc(),
-        _ => None,
-    }
 }
 
 /// Whether a definition is written `def m = body`; `None` for anything else.

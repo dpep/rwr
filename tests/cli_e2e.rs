@@ -8391,6 +8391,27 @@ fn a_patterns_dot_and_safe_navigation_find_only_themselves() {
         assert_eq!(matches.len(), 1, "{pattern}: {doc}");
         assert_eq!(matches[0]["line"], line, "{pattern}: {doc}");
     }
+
+    // Operator assignments too: the call inside `+=` is a call like any other.
+    let dir = files(&[(
+        "t.rb",
+        "a.size += 1\na&.size += 1\na.size ||= 1\na&.size ||= 1\na.size &&= 1\na&.size &&= 1\n",
+    )]);
+    for (pattern, line) in [
+        ("$X.size += $V", 1),
+        ("$X&.size += $V", 2),
+        ("$X.size ||= $V", 3),
+        ("$X&.size ||= $V", 4),
+        ("$X.size &&= $V", 5),
+        ("$X&.size &&= $V", 6),
+    ] {
+        let out = rwr(&["find", pattern, &arg(&dir, "t.rb"), "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let doc = json(&out);
+        let matches = doc["matches"].as_array().expect("matches");
+        assert_eq!(matches.len(), 1, "{pattern}: {doc}");
+        assert_eq!(matches[0]["line"], line, "{pattern}: {doc}");
+    }
 }
 
 /// A template's operator is what gets written (D143): adding or dropping `&.`

@@ -4679,7 +4679,9 @@ stated in template lines, not a reuse of D72's.
 **Decided.** Reverses D115's root exemption. `.` and `&.` are two operators wherever they appear,
 the pattern root and a `contains:` sub-pattern's root included. A rule that means both is two
 rules sharing an id, one per operator -- the mechanism `slop/swallowed-rescue` already uses for its
-four spellings of a rescue. No new syntax.
+four spellings of a rescue. No new syntax. The call inside an operator assignment (`x&.size += 1`,
+`||=`, `&&=`) is a call like any other; `matcher::call_operator` is the one reader of the operator,
+for matching and for writing it.
 
 **Why reverse D115.** Its root exemption was argued for rewrites ("the guard's scope is
 unchanged"), and it held there. It did not hold for findings: a lint's description and `review:`

@@ -680,12 +680,26 @@ fn has_receiver(node: &Node<'_>) -> Option<bool> {
     Some(node.as_call_node()?.receiver().is_some())
 }
 
-/// Whether a call is safe-navigated (`&.`) rather than plain (`.`).
+/// Whether a call, plain or operator-assigned, is safe-navigated (`&.`).
 ///
-/// `None` for anything that is not a call, so non-calls compare equal here and
+/// False for anything that is not a call, so non-calls compare equal here and
 /// the distinction costs nothing everywhere it does not apply.
-fn safe_navigation(node: &Node<'_>) -> Option<bool> {
-    Some(node.as_call_node()?.is_safe_navigation())
+fn safe_navigation(node: &Node<'_>) -> bool {
+    call_operator(node).is_some_and(|l| l.as_slice() == b"&.")
+}
+
+/// The `.`, `&.` or `::` of a call, plain or operator-assigned. The one reader
+/// of it, so what matching tells apart and what a rewrite writes stay the same.
+pub(crate) fn call_operator<'pr>(node: &Node<'pr>) -> Option<ruby_prism::Location<'pr>> {
+    match node {
+        Node::CallNode { .. } => node.as_call_node()?.call_operator_loc(),
+        Node::CallOperatorWriteNode { .. } => {
+            node.as_call_operator_write_node()?.call_operator_loc()
+        }
+        Node::CallOrWriteNode { .. } => node.as_call_or_write_node()?.call_operator_loc(),
+        Node::CallAndWriteNode { .. } => node.as_call_and_write_node()?.call_operator_loc(),
+        _ => None,
+    }
 }
 
 /// Atoms match pairwise, except that a name atom which *is* a placeholder acts
