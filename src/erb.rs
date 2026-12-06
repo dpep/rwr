@@ -167,18 +167,38 @@ pub(crate) fn splice(
 /// drops delimiter text from the Ruby, so the two differ. Compared line by line
 /// with blank lines and edge whitespace ignored, as `translate` trims a
 /// fragment and drops one an edit emptied.
-pub(crate) fn reads_back(template: &[u8], ruby: &[u8]) -> bool {
-    let Some(translated) = translate(template) else {
-        return false;
+///
+/// `Err` holds where in `template` the two first differ, when that is a place
+/// in a tag.
+pub(crate) fn reads_back(template: &[u8], ruby: &[u8]) -> Result<(), Option<usize>> {
+    let translated = translate(template).ok_or(None)?;
+    // Each non-blank line, trimmed, with where it starts.
+    let lines = |s: &[u8]| -> Vec<(usize, Vec<u8>)> {
+        let mut at = 0;
+        let mut out = Vec::new();
+        for line in s.split(|&b| b == b'\n') {
+            let trimmed = line.trim_ascii();
+            if !trimmed.is_empty() {
+                let lead = line.len() - line.trim_ascii_start().len();
+                out.push((at + lead, trimmed.to_vec()));
+            }
+            at += line.len() + 1;
+        }
+        out
     };
-    let lines = |s: &[u8]| -> Vec<Vec<u8>> {
-        s.split(|&b| b == b'\n')
-            .map(<[u8]>::trim_ascii)
-            .filter(|l| !l.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    lines(&translated.ruby) == lines(ruby)
+    let read = lines(&translated.ruby);
+    let verified = lines(ruby);
+    let differs = read
+        .iter()
+        .zip(&verified)
+        .position(|((_, a), (_, b))| a != b)
+        .or((read.len() != verified.len()).then(|| read.len().min(verified.len())));
+    match differs {
+        None => Ok(()),
+        Some(i) => Err(read
+            .get(i)
+            .and_then(|&(at, _)| template_offset(&translated, at))),
+    }
 }
 
 /// Where a Ruby offset sits in the template, for reporting a line number.
@@ -436,7 +456,7 @@ mod tests {
             }];
             let spliced = splice(&t, template, &edits).expect("splices");
             let ruby = crate::rewrite::apply(&t.ruby, &edits);
-            reads_back(&spliced, ruby.as_bytes())
+            reads_back(&spliced, ruby.as_bytes()).is_ok()
         };
         assert!(edit(b"<p><%= foo(1) %></p>", "foo", "bar"));
         assert!(edit(b"<% debug(1) %><%= a %>", "debug(1)", ""));

@@ -7223,6 +7223,29 @@ fn a_rewrite_writing_tag_syntax_refuses_the_template() {
     assert_eq!(read(&dir, "a.html.erb"), original);
 }
 
+/// A rewrite that changes its tag's indicator is refused at the template line
+/// it lands on, for what it did rather than for a `%>` it never wrote.
+#[test]
+fn a_rewrite_changing_its_tag_is_refused_at_its_line() {
+    let original = "<p>\n<%foo(1)%></p>\n";
+    let dir = files(&[("a.html.erb", original)]);
+    let out = rwr(&[
+        "rewrite",
+        "foo($A)",
+        "--replace=-foo($A)",
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    let refused = &doc["refused"][0];
+    assert_eq!(refused["line"], 2, "{doc}");
+    let reason = refused["reason"].as_str().unwrap();
+    assert!(reason.contains("line 2:"), "{reason}");
+    assert!(!reason.contains("%>"), "{reason}");
+    assert_eq!(read(&dir, "a.html.erb"), original);
+}
+
 /// A tag takes one indicator, as Erubi does: `<%=-x%>` outputs `-x`, and a `=`
 /// before `%>` is no Ruby.
 #[test]

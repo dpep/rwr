@@ -2994,61 +2994,69 @@ fn cmd_apply(
                 // An edit spanning two tags covers template text that is not
                 // Ruby; `splice` refuses it rather than writing HTML into an
                 // expression.
-                match crate::erb::splice(&translated, &current, &planned.edits) {
-                    // What `check` verified is the stitched program, so the
-                    // template written must read back as it.
-                    Some(next) if !crate::erb::reads_back(&next, rewritten.as_bytes()) => {
-                        refusal = Some(crate::engine::Refusal::whole(
-                            "the rewritten template does not read back as the Ruby rwr \
-                             verified: the rewrite's text holds ERB tag syntax, such as `%>`"
-                                .to_string(),
-                        ));
-                        break;
-                    }
-                    Some(next) => {
-                        sites += planned.sites;
-                        deferred += planned.dropped;
-                        by_rule[index] += planned.sites;
-                        current = next;
-                        // `splice` placed every edit, so each maps.
-                        let mut placed: Vec<rewrite::Edit> = planned
-                            .edits
-                            .iter()
-                            .filter_map(|e| {
-                                let (start, end) = translated.to_template(e.start, e.end)?;
-                                Some(rewrite::Edit {
-                                    start,
-                                    end,
-                                    text: e.text.clone(),
-                                })
-                            })
-                            .collect();
-                        placed.sort_by_key(|e| e.start);
-                        let matched: Vec<(usize, usize)> = planned
-                            .matched
-                            .iter()
-                            .filter_map(|&(s, e)| translated.place(s, e))
-                            .collect();
-                        rewrote = rewrote
-                            .iter()
-                            .chain(&matched)
-                            .map(|&(s, e)| {
-                                (
-                                    crate::engine::shifted(&placed, s),
-                                    crate::engine::shifted(&placed, e),
-                                )
-                            })
-                            .collect();
-                        origin.push(placed);
-                    }
-                    None => {
-                        refusal = Some(crate::engine::Refusal::whole(
-                            "an edit spans two ERB tags, so the text between them is not Ruby"
-                                .to_string(),
-                        ));
-                        break;
-                    }
+                let Some(next) = crate::erb::splice(&translated, &current, &planned.edits) else {
+                    refusal = Some(crate::engine::Refusal::whole(
+                        "an edit spans two ERB tags, so the text between them is not Ruby"
+                            .to_string(),
+                    ));
+                    break;
+                };
+                // `splice` placed every edit, so each maps.
+                let mut placed: Vec<rewrite::Edit> = planned
+                    .edits
+                    .iter()
+                    .filter_map(|e| {
+                        let (start, end) = translated.to_template(e.start, e.end)?;
+                        Some(rewrite::Edit {
+                            start,
+                            end,
+                            text: e.text.clone(),
+                        })
+                    })
+                    .collect();
+                placed.sort_by_key(|e| e.start);
+                // What `check` verified is the stitched program, so the
+                // template written must read back as it.
+                if let Err(at) = crate::erb::reads_back(&next, rewritten.as_bytes()) {
+                    // From the written template back through this rule's
+                    // edits, then the earlier rules'; else the first edit.
+                    let mut this = rewrite::Origin::default();
+                    this.push(placed.clone());
+                    let at = at
+                        .map(|at| this.map(at, false))
+                        .or_else(|| placed.first().map(|e| e.start))
+                        .map(|at| rewrite::Position::of(source.bytes(), origin.map(at, false)));
+                    let why = "the rewritten template does not read back as the Ruby rwr \
+                               verified: the rewrite's text changes the ERB tag it lands in";
+                    refusal = Some(crate::engine::Refusal {
+                        line: at.as_ref().map(|p| p.line),
+                        reason: match at {
+                            Some(p) => format!("{p}: {why}"),
+                            None => why.to_string(),
+                        },
+                    });
+                    break;
                 }
+                sites += planned.sites;
+                deferred += planned.dropped;
+                by_rule[index] += planned.sites;
+                current = next;
+                let matched: Vec<(usize, usize)> = planned
+                    .matched
+                    .iter()
+                    .filter_map(|&(s, e)| translated.place(s, e))
+                    .collect();
+                rewrote = rewrote
+                    .iter()
+                    .chain(&matched)
+                    .map(|&(s, e)| {
+                        (
+                            crate::engine::shifted(&placed, s),
+                            crate::engine::shifted(&placed, e),
+                        )
+                    })
+                    .collect();
+                origin.push(placed);
             }
 
             // Once, against the template the whole run produced, as `Engine::scan`
