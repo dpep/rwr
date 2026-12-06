@@ -11,6 +11,7 @@ pub(crate) mod directives;
 mod matcher;
 mod pattern;
 mod rewrite;
+mod scope;
 
 pub(crate) use apply::Engine;
 pub(crate) use pattern::{Pattern, PatternError};

@@ -8015,6 +8015,45 @@ fn a_template_can_write_a_yield() {
     assert_eq!(read(&dir, "loose.rb"), "block.call(2)\n");
 }
 
+/// A Python template may write `yield` or `await` only where CPython compiles
+/// it; ruff parses the rest, so the context is checked on its own.
+#[test]
+fn a_python_template_writes_yield_and_await_only_where_they_compile() {
+    let ok = "def f():\n    return foo(1)\n\nasync def g():\n    return foo(2)\n";
+    for (template, src, wrote) in [
+        (
+            "(yield $X)",
+            ok,
+            "def f():\n    return (yield 1)\n\nasync def g():\n    return (yield 2)\n",
+        ),
+        (
+            "await $X",
+            "async def g():\n    return foo(2)\n",
+            "async def g():\n    return await 2\n",
+        ),
+    ] {
+        let dir = files(&[("a.py", src)]);
+        let out = rwr(&["rewrite", "foo($X)", "-r", template, &arg(&dir, "a.py")]);
+        assert_eq!(out.status.code(), Some(0), "{template}: {}", stderr(&out));
+        assert_eq!(read(&dir, "a.py"), wrote, "{template}");
+    }
+
+    for (template, src) in [
+        ("(yield $X)", "x = foo(1)\n"),
+        ("(yield $X)", "y = [foo(i) for i in z]\n"),
+        ("(yield $X)", "class K:\n    a = foo(3)\n"),
+        ("(yield from $X)", "x = foo(1)\n"),
+        ("await $X", "x = foo(1)\n"),
+        ("await $X", "def f():\n    return foo(1)\n"),
+    ] {
+        let dir = files(&[("a.py", src)]);
+        let out = rwr(&["rewrite", "foo($X)", "-r", template, &arg(&dir, "a.py")]);
+        assert_eq!(out.status.code(), Some(5), "{template} in {src}");
+        assert!(stderr(&out).contains("did not verify"), "{}", stderr(&out));
+        assert_eq!(read(&dir, "a.py"), src, "{template}");
+    }
+}
+
 // ---- Rule language: `.` versus `&.`, negative scope ------------------------
 
 /// A rename reaches every spelling of a call on a resolved receiver, `&.`

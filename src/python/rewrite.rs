@@ -100,6 +100,9 @@ pub(crate) enum Refusal {
     Disturbed { at: usize },
     /// The rewritten source does not parse.
     VerifyFailed { message: String },
+    /// The rewritten source parses, but an edit put `yield` or `await` where
+    /// CPython will not compile it.
+    Uncompilable { message: &'static str, at: usize },
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
     /// which nest or are disjoint; kept so a bug refuses rather than corrupts.
     Overlap { at: usize },
@@ -124,6 +127,7 @@ impl Refusal {
             | Refusal::DoesNotStand { at, .. }
             | Refusal::Disturbed { at }
             | Refusal::Overlap { at }
+            | Refusal::Uncompilable { at, .. }
             | Refusal::Splat { at, .. } => Some(*at),
             Refusal::VerifyFailed { .. } => None,
         }
@@ -216,6 +220,9 @@ impl std::fmt::Display for Reason<'_> {
                  changed"
             ),
             Refusal::VerifyFailed { message } => {
+                write!(f, "the rewritten source did not verify: {message}")
+            }
+            Refusal::Uncompilable { message, .. } => {
                 write!(f, "the rewritten source did not verify: {message}")
             }
             Refusal::Overlap { .. } => write!(f, "two edits overlap"),
@@ -812,11 +819,42 @@ pub(crate) fn plan(
     }
 
     let (edits, text) = splice_verified(src, parsed.syntax(), &kept)?;
+    compiles_in_place(&text, &edits)?;
     Ok(Some(Planned {
         edits,
         text,
         dropped,
     }))
+}
+
+/// Whether each `yield`/`await` the edits wrote sits where CPython compiles it,
+/// which ruff's parse does not check.
+fn compiles_in_place(text: &str, edits: &[Edit]) -> Result<(), Refusal> {
+    // Each edit's span in `text`: edits are sorted and disjoint.
+    let mut shift = 0isize;
+    let written: Vec<(TextRange, usize)> = edits
+        .iter()
+        .map(|e| {
+            let start = e.start.saturating_add_signed(shift);
+            shift += e.text.len() as isize - (e.end - e.start) as isize;
+            let start = TextSize::try_from(start).unwrap_or_default();
+            (TextRange::at(start, TextSize::of(e.text.as_str())), e.start)
+        })
+        .collect();
+    let parsed = ruff_python_parser::parse_module(text).map_err(|e| Refusal::VerifyFailed {
+        message: e.error.to_string(),
+    })?;
+    let ranges: Vec<TextRange> = written.iter().map(|(r, _)| *r).collect();
+    match super::scope::misplaced(parsed.syntax(), &ranges) {
+        None => Ok(()),
+        Some((at, message)) => Err(Refusal::Uncompilable {
+            message,
+            at: written
+                .iter()
+                .find(|(r, _)| r.contains(TextSize::try_from(at).unwrap_or_default()))
+                .map_or(0, |(_, start)| *start),
+        }),
+    }
 }
 
 /// Apply the edits (disjoint, sorted) to `src`, wrapping those `wrap` marks.

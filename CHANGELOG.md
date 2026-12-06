@@ -85,7 +85,7 @@ checks every Ruby rewrite against the whole file before writing it.
   `x = $A`, refuses the file and names the capture. See
   [A capture that holds a splat](docs/writing-rules.md#a-capture-that-holds-a-splat).
 - **Patterns and templates can hold `yield`.** A rewrite that writes one outside any method is
-  refused.
+  refused. In Python, so is a `yield` or `await` written where CPython will not compile it.
 - **Every Ruby rewrite must reparse to the original file with only its sites changed**, or the file
   is refused. A comment inside a template, with more template after it, is always written. See
   [Comments in a template](docs/writing-rules.md#comments-in-a-template).
