@@ -3827,6 +3827,9 @@ against 8,173 plain attribute writes, 2.1%.
 *Reverses if:* rwr can rename a hand-written writer alongside its reader (D99 refuses the
 designator today). Then the hand-written pair moves as one edit and the refusal becomes a rename.
 
+*Amended by D149:* the macro also decides the instance variable. An `attr_*` rename moves `@name`
+with it, or refuses where it can neither move nor leave one.
+
 ## D126 - D122's guard was keyed on the literal macro name, and a macro rename is a definition
 
 **Decided.** D122 says the trigger is "this rule group rewrote sites and none of them was a
@@ -4861,3 +4864,63 @@ queued and reported by `flush_block_exits`, which adds a diagnostic and touches 
 that writes `next` outside any block or loop is refused, exit 5.
 
 *Reverses if:* as D145.
+
+## D149 - An attr rename carries its instance variable, or refuses
+
+**Decided.** Amends D125: the macro is the key for the instance variable as it is for the writer.
+
+`attr_accessor :size` renamed to `:dimension` moved the symbol and left `@size`, so `dimension` read
+`@dimension`, which nothing set, and `dimension=` wrote a variable nothing read -- at exit 0, with
+nothing reported. Released in 0.7.0; reproduced on discourse by `TimeSniffer::Parser#offset -r
+position`, which left `@offset = 0`. `attr_reader` and `attr_writer` do the same.
+
+**Measured before choosing.** Refusing every attr rename whose variable is mentioned was the simple
+alternative. On attr names whose own file mentions the variable -- a lower bound, since subclasses
+are not counted -- that refuses 86% of attr renames on discourse (1,207 of 1,406), 74% on mastodon
+(198 of 267) and 85% on rails (1,528 of 1,802); for `attr_reader` alone, 98-100%. A rule that vetoes
+almost every case is not a rule, so the variable moves.
+
+**The rule, in one sentence:** where the rename moves an `attr_*` declaring `name`, it moves every
+`@name` it can prove is the variable of an instance it covers, and refuses where it can prove it can
+neither move one nor leave it.
+
+- **Gated on the macro, as D125 is.** The rules ride on `Scope::backing` and the matcher asks
+  `Hierarchy::backs`: an `attr_*` for `name` in the anchor, a descendant, or a module only they
+  include -- the places the macro rules reach. A hand-written `def size; @size; end` names its
+  variable by convention only, so renaming it moves no variable, and none is reported.
+- **"Of an instance" is lexical**, `matcher::SelfIs`: an instance method of a covered class, and
+  the blocks inside it. A class body's or class method's `@name` is the class object's variable,
+  a different one, and is left without comment. A block in a class body (`before_save { }`,
+  `define_method`, `scope -> { }`) or under `instance_eval`, `class_eval`, `Class.new` and kin may
+  run with another `self`, so its `@name` is `instance_variable` residue. A DSL that
+  `instance_exec`s a block handed to it inside a method is not visible; a block is taken to keep
+  `self`, as Ruby blocks do.
+- **Reads, writes and the thirteen operator assignments** are one rule each; `defined?(@size)`
+  holds a read and moves with it. The write shapes edit `name_loc` alone, so alignment survives.
+- **Refused, exit 5, nothing written** (`engine::ivar_conflict`): `@dimension` already a variable of
+  a covered instance, from any file, since the two would merge; `@size` as a multiple-assignment or
+  `rescue =>` target, which no template can rewrite; and `@size` in an ancestor, or a module included
+  beyond the rename, whose methods run on instances the rename does not cover. That last is D123's
+  shared-module argument applied to the variable: moving it renames other classes' state, leaving it
+  splits this one's.
+- **Reported, not rewritten:** `instance_variable_get(:@size)` and `"@size"`, as `symbol` and
+  `string`, the way D85 treats a literal name handed to a dispatcher.
+
+**The hierarchy walks up as well as down for this.** A grandparent's file need not name the anchor,
+so the walk down never parses it, and the guard answered "no ancestor uses `@size`" without having
+looked -- D124's failure, upward. When an `attr_*` the walk saw declares a renamed name, it follows
+the anchor's superclass chain and keeps only the ancestors' own facts, so a sibling parsed on the
+way changes no other answer. Measured on discourse: `TimeSniffer::Parser#offset` parses 140 files
+either way; `User#username`, whose tree declares an `attr_*` of that name, goes from 2,637 to 5,080
+parses, because the walk up to `ActiveRecord::Base` looks for files naming `Base`.
+
+**On real code.** `rewrite all --unsafe` writes byte-identical trees and reports on discourse and
+mastodon before and after: the pack has no designator, and nothing else changed. Seven real attr
+renames on the two (`TimeSniffer::Parser#offset`, `Admin::Metrics::Dimension::BaseDimension#loaded`,
+`StatusFinder#url`, `UnblockDomainService#domain_block`, `FetchResourceService#response_code`,
+`AdminConfirmation#token`, `DistributedMutex#validity`) each gained their ivar sites and nothing
+else, with no refusal; spec files' own `@token` stays, having no class.
+
+*Reverses if:* rwr gains a way to see what `self` a block runs with, at which point the
+class-body-block residue becomes renames -- or attr renames turn out to hit the refusals often
+enough on real code that a per-site report serves better than a whole-run refusal.

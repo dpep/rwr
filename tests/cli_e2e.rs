@@ -5483,7 +5483,7 @@ fn rename_size(dir: &std::path::Path) -> Output {
 
 /// An `attr_*` macro's method and its instance variable are one name: renaming
 /// the macro's symbol without `@size` leaves `dimension` reading an ivar nothing
-/// sets (D144).
+/// sets (D149).
 #[test]
 fn an_accessor_rename_moves_its_instance_variable() {
     let dir = fixture(
@@ -5623,7 +5623,7 @@ fn an_instance_variable_in_a_multiple_assignment_refuses() {
 }
 
 /// A hand-written reader names its variable by convention only, so renaming
-/// the method leaves `@size` where it is (D144).
+/// the method leaves `@size` where it is (D149).
 #[test]
 fn a_plain_def_rename_leaves_its_instance_variable() {
     let dir = fixture(

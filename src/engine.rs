@@ -163,7 +163,7 @@ pub(crate) struct Engine {
     /// Per rule, the identifiers its template introduces.
     introduced: Vec<Vec<String>>,
     /// The instance variables the rule set renames behind an `attr_*`, with
-    /// the class each rename is anchored on (D144).
+    /// the class each rename is anchored on (D149).
     ivars: Vec<(String, rule::Backing)>,
 }
 
@@ -219,7 +219,7 @@ fn shadowed(scopes: &[(usize, usize, Vec<String>)], offset: usize, name: &str) -
 }
 
 /// Why this source cannot take the rename of `@name` behind an `attr_*`, if it
-/// cannot (D144), as the offset to report and the reason.
+/// cannot (D149), as the offset to report and the reason.
 ///
 /// Three ways, each a variable the rename could neither move nor leave: the new
 /// name is already a variable of an instance the rename covers, so the two would
@@ -700,7 +700,7 @@ impl Engine {
                 })
                 .collect();
             // Names whose instance variable a rename carries, whose ancestors
-            // the walk must also see (D144).
+            // the walk must also see (D149).
             let attrs: Vec<String> = self.ivars.iter().map(|(_, b)| b.name.clone()).collect();
             let (h, parsed) = crate::hierarchy::Hierarchy::reachable_from(sources, &roots, &attrs);
             let total = sources.len();

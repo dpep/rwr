@@ -511,7 +511,7 @@ pub(crate) struct Scope {
     pub subclasses: Option<bool>,
 
     /// The match is the instance variable an `attr_*` macro reads or writes,
-    /// so it moves only where the rename moves such a macro (D144). Not a key
+    /// so it moves only where the rename moves such a macro (D149). Not a key
     /// a rule file can reach: the designator is the only thing that asks it.
     #[serde(skip)]
     pub backing: Option<Backing>,
@@ -1028,7 +1028,7 @@ impl MethodRename {
             }
             // An `attr_*` macro's method and its instance variable are one
             // name, so moving the symbol without `@name` leaves the reader
-            // reading a variable nothing sets (D144). Gated in the matcher on
+            // reading a variable nothing sets (D149). Gated in the matcher on
             // the hierarchy holding such a macro, because a hand-written `def`
             // names its variable by convention only.
             let new_is_a_variable = new

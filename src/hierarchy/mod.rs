@@ -622,7 +622,7 @@ impl Hierarchy {
 
         // Upward too, when asked: an ancestor's methods, and those of a module
         // it includes, run on every instance below it, so they share its
-        // instance variables (D144). Its file need not name anything above, so
+        // instance variables (D149). Its file need not name anything above, so
         // the walk down never parses it. Only facts about the ancestors are
         // kept, so a sibling parsed on the way changes nothing else. Only for a
         // name some `attr_*` declares, which `backs` needs anyway.
@@ -812,7 +812,7 @@ impl Hierarchy {
 
     /// Whether a rename anchored on `class` moves an `attr_*` declaring `name`
     /// -- in `class`, a descendant, or a module only they include, which is
-    /// where the macro rules reach -- so that `@name` moves with it (D144).
+    /// where the macro rules reach -- so that `@name` moves with it (D149).
     pub(crate) fn backs(&self, class: &str, name: &str) -> bool {
         self.macro_attrs.iter().any(|(host, names)| {
             names.contains(name)

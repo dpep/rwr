@@ -76,7 +76,7 @@ pub(crate) enum Context {
     /// An `@name` the rename's instance variable rules could not place: in a
     /// block that may run with another `self` (a class-body callback,
     /// `define_method`, `instance_eval`), or in a module shared with classes
-    /// outside the rename (D144).
+    /// outside the rename (D149).
     InstanceVariable,
 }
 

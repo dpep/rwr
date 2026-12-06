@@ -93,6 +93,15 @@ checks every Ruby rewrite against the whole file before writing it.
 
 ### Fixes
 
+- **An `attr_*` rename carries its instance variable.** `attr_accessor :size` renamed to
+  `:dimension` left `@size` behind, so `dimension` returned nil and `dimension=` wrote a variable
+  nothing read, at exit 0 with nothing reported; `attr_reader` and `attr_writer` too. `@size` now
+  moves wherever it is an instance's variable in the classes the rename covers. The rename is
+  refused (exit 5) where `@dimension` is already in use, where `@size` is a multiple-assignment
+  target, or where an ancestor or shared module also uses `@size`. A `@size` in a class-body block
+  or `instance_eval` is reported as `instance_variable` residue. A hand-written `def size` leaves
+  `@size` alone. If you renamed an `attr_*` with 0.7.0, search the class and its subclasses for
+  `@` followed by the old name.
 - **An `attr_accessor` rename reaches operator assignments.** `self.size += 1`, `w.size ||= 1` and
   `w&.size &&= x` were left calling the old name at exit 0, with nothing reported. A site whose
   receiver resolves is renamed; one whose receiver does not is residue. Where only the reader

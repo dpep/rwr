@@ -233,6 +233,30 @@ reader would move (a hand-written `def label=`, or a writer rwr cannot see), the
 rename is refused at that line rather than half-applied. Spell the site out —
 `w.label = w.label + 1` — and rerun.
 
+### `attr_*` and its instance variable
+
+`attr_reader :label` reads `@label`, so renaming it to `caption` without the
+variable would leave `caption` reading `@caption`, which nothing sets. Every
+`attr_*` rename therefore moves `@label` too: its reads, writes and `+=`/`||=`
+in the instance methods of the class, its subclasses, and a concern only they
+include. A hand-written `def label; @label; end` names its variable by
+convention only, so renaming it leaves `@label` alone.
+
+Where rwr cannot move the variable safely, the rename is refused (exit 5) and
+nothing is written:
+
+- `@caption` is already a variable of those instances, so the two would merge;
+- `@label` is a multiple-assignment target (`@label, @x = ...`): split the
+  assignment and rerun;
+- an ancestor, or a module also included elsewhere, uses `@label`: its methods
+  run on objects the rename does not cover.
+
+A `@label` in a class method is the class object's own variable and is left
+alone. One in a block that may run with another `self` (a `before_save { }`
+in the class body, `define_method`, `instance_eval`) is reported as
+`instance_variable` residue, and so is `instance_variable_get(:@label)`, as a
+`symbol`.
+
 ## Read the residue report
 
 Anything rwr could not account for — a symbol reaching `delegate`, a
@@ -263,6 +287,7 @@ what to triage on:
 | `comment` | the name in a Ruby comment | no, but it is now stale |
 | `text` | found by text search in a template rwr cannot parse | weaker evidence than anything above |
 | `dynamic` | a dispatch on a *computed* name, in this class | unknowable — this is rwr saying it is blind here |
+| `instance_variable` | an `attr_*`'s `@name` in a block that may run with another `self` | yes, if that block runs on an instance |
 
 **The class you name sets how far prose and comments are searched.** Those two
 are kept inside that class, its contributors and its subclasses — unscoped,
