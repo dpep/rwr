@@ -93,6 +93,12 @@ pub(crate) struct Rule {
     /// `unsafe:`'s reason does -- the information is worthless anywhere else.
     #[serde(default)]
     pub tests: Vec<Case>,
+
+    /// The opt-in family this rule came from, when it was reached through
+    /// `all`, which names such a family rather than running it. Set by
+    /// resolution, never by a rule file.
+    #[serde(skip)]
+    pub opt_in: Option<String>,
 }
 
 /// One fixture: a snippet, and what the rule set should do to it.
@@ -1417,9 +1423,13 @@ mod embedded {
 /// Rules from the built-in pack selected by `name`.
 ///
 /// `all` is everything; a family name is every rule under it (`performance`);
-/// a full id is one rule (`performance/detect`). The pack has to be compiled in
-/// rather than read from disk: `cargo install` copies the binary alone, so a
-/// pack that lives only in the repo is not shipped.
+/// a full id is one rule (`performance/detect`). Rules of an opt-in family
+/// come back from `all` marked, for the caller to report rather than run, so
+/// `all` leaving a family out never reads as that family finding nothing.
+///
+/// The pack has to be compiled in rather than read from disk: `cargo install`
+/// copies the binary alone, so a pack that lives only in the repo is not
+/// shipped.
 fn builtin(name: &str) -> Result<Vec<Rule>, RuleError> {
     let selected: Vec<&(&str, &str)> = embedded::BUILTIN
         .iter()
@@ -1439,7 +1449,14 @@ fn builtin(name: &str) -> Result<Vec<Rule>, RuleError> {
 
     let mut rules = Vec::new();
     for (id, yaml) in selected {
-        rules.extend(parse(yaml, id, id)?);
+        let mut parsed = parse(yaml, id, id)?;
+        let family = id.split_once('/').map(|(family, _)| family);
+        if let Some(family) = family.filter(|f| name == "all" && embedded::OPT_IN.contains(f)) {
+            for rule in &mut parsed {
+                rule.opt_in = Some(family.to_string());
+            }
+        }
+        rules.extend(parsed);
     }
     Ok(rules)
 }

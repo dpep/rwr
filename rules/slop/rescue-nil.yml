@@ -1,0 +1,30 @@
+# A lint: the modifier rescues every StandardError, so a typo'd method name
+# (NoMethodError) and a real failure both come back as nil, and the caller
+# can't tell either from "no value". The fix depends on which error was meant:
+# rescue that class in a begin block, or let it raise.
+description: >-
+  `x rescue nil` turns every StandardError, a NoMethodError from a typo
+  included, into a nil the caller can't tell from "no value". Rescue the error
+  you expect, or let it raise.
+lang: ruby
+match: $X rescue nil
+tests:
+  - input: |
+      v = compute rescue nil
+    finds: 1
+  - input: |
+      Integer(s) rescue nil
+    finds: 1
+  # A fallback value is a decision someone made; only nil hides the failure.
+  - input: |
+      v = compute rescue 0
+    finds: 0
+  # The block form is swallowed-rescue's question, and it names no class here
+  # either, but it is a different node.
+  - input: |
+      begin
+        compute
+      rescue ArgumentError
+        nil
+      end
+    finds: 0

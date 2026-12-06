@@ -1,0 +1,122 @@
+# A lint: a broad rescue whose whole body is `nil` discards the error and
+# answers "no value", so a bug reads as an absence. Broad means bare,
+# StandardError or Exception; rescuing a named class and returning nil is a
+# decision about that error, and stays out.
+#
+# RuboCop's Lint/SuppressedException covers the empty body but allows a nil one
+# by default (AllowNil), which is the spelling this targets.
+#
+# The `begin` pattern also matches a def's or block's implicit begin, so one
+# shape covers all three. A body that does anything besides `nil` (logging,
+# re-raising, a fallback value) is not matched.
+- description: &why >-
+    A broad rescue whose only statement is `nil` discards the error and reports
+    "no value", so a bug reads as an absence. Rescue the class you expect, or
+    handle the error.
+  lang: ruby
+  match: begin; $B; rescue; nil; end
+  tests:
+    - input: |
+        begin
+          a
+          b
+        rescue
+          nil
+        end
+      finds: 1
+    # A def's implicit begin.
+    - input: |
+        def go
+          a
+        rescue
+          nil
+        end
+      finds: 1
+    # A block's implicit begin.
+    - input: |
+        items.map do |i|
+          i.go
+        rescue
+          nil
+        end
+      finds: 1
+    # Doing something with the error is handling it.
+    - input: |
+        begin
+          a
+        rescue
+          log
+          nil
+        end
+      finds: 0
+
+- description: *why
+  lang: ruby
+  match: begin; $B; rescue => $E; nil; end
+  tests:
+    - input: |
+        begin
+          a
+        rescue => e
+          nil
+        end
+      finds: 1
+
+- description: *why
+  lang: ruby
+  match: begin; $B; rescue $C; nil; end
+  where:
+    $C: { name: [StandardError, Exception] }
+  tests:
+    - input: |
+        def go
+          a
+        rescue StandardError
+          nil
+        end
+      finds: 1
+    - input: |
+        begin
+          a
+        rescue Exception
+          nil
+        end
+      finds: 1
+    # A named class is a decision about that error.
+    - input: |
+        begin
+          Integer(s)
+        rescue ArgumentError
+          nil
+        end
+      finds: 0
+    # No class at all is the rule above's. A fixture counts the whole set, so
+    # this pins that it is reported once, not twice.
+    - input: |
+        begin
+          a
+        rescue => e
+          nil
+        end
+      finds: 1
+
+- description: *why
+  lang: ruby
+  match: begin; $B; rescue $C => $E; nil; end
+  where:
+    $C: { name: [StandardError, Exception] }
+  tests:
+    - input: |
+        begin
+          a
+        rescue StandardError => e
+          nil
+        end
+      finds: 1
+    - input: |
+        begin
+          a
+        rescue KeyError => e
+          nil
+        end
+      finds: 0

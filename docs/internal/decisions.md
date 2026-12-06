@@ -4428,3 +4428,26 @@ root, every directory above the file counted as a component.
 *Reverses if:* a real repository keeps generated Ruby under a nested `tmp/` or `log/` (a Rails
 engine's `test/dummy/tmp`, say) often enough to matter. Then that path joins the list by name,
 never by widening back to any component.
+
+## DNEXT - Opt-in rule families: an `OPTIONAL` file keeps a family out of `all`
+
+**Decided.** `all` stays the set anyone can run without choosing (D57). A built-in family whose
+findings are worth having but not worth imposing -- `slop`, the first -- carries an `OPTIONAL` file
+in its directory, and `all` leaves it out. Naming it (`rwr check slop`) runs it as any family runs.
+
+**The marker is the family's, and a file.** The choice is about the family, so it is not repeated
+in each rule, where a new rule could forget it and leak into `all`. `build.rs` reads the marker
+beside the rules it embeds, so the list cannot drift from the directories.
+
+**Left out is reported, not hidden.** Resolution marks an opt-in family's rules when `all` reached
+them; the run partitions them off and says on stderr that the family is opt-in, as it reports
+unsafe rules held back, because a family not run must not read as a family that found nothing.
+`rwr test all` still runs their fixtures: whether a run includes a rule is application-time policy,
+as `unsafe:` holdback is, and a fixture tests what the rule does.
+
+**A user's own pack has no `all`,** so the marker means nothing there; pointing at a directory runs
+everything in it.
+
+*Reverses if:* a second axis of opt-in appears (per rule rather than per family), or the families
+in `all` become something users pick from routinely. Then selection wants a real expression, not a
+marker file.

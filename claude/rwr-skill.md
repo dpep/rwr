@@ -272,7 +272,9 @@ rwr check style/return-nil app/    # one rule
 rwr rewrite all app/               # apply
 ```
 
-Families are `style`, `performance` and `rspec`. A real path wins over a
+Families are `style`, `performance` and `rspec`, plus the opt-in `slop`
+(lints for shapes generated code leaves behind), which `all` leaves out and
+names; run it as `rwr check slop app/`. A real path wins over a
 built-in name, so your own rules directory is selected the same way — a pack
 *is* a directory.
 

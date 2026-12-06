@@ -2185,6 +2185,15 @@ fn cmd_apply(
         }
     };
 
+    // `all` names an opt-in family rather than running it.
+    let (rules, opt_in): (Vec<rule::Rule>, Vec<rule::Rule>) =
+        rules.into_iter().partition(|r| r.opt_in.is_none());
+    let mut families: Vec<&str> = opt_in.iter().filter_map(|r| r.opt_in.as_deref()).collect();
+    families.dedup();
+    for family in families {
+        eprintln!("rwr: `{family}` is opt-in and not part of `all`; name it to run it");
+    }
+
     // Rules that can change behaviour are held back unless asked for -- and the
     // holding back is *reported*, because a zero that means "not run" reads
     // exactly like a zero that means "already clean" (D57).

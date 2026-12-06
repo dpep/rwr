@@ -5,6 +5,7 @@ The pack is compiled into the binary, so it works from any directory:
 ```sh
 rwr check all                   # every safe rule, read-only
 rwr check performance           # one family
+rwr check slop                  # an opt-in family, which `all` leaves out
 rwr check style/return-nil      # one rule
 rwr rewrite all app/ --unsafe   # apply, including the rules with caveats
 ```
@@ -256,6 +257,31 @@ Findings make `check` exit 1, like edits do — a lint that exits 0 gates nothin
 This is for shapes where the right answer depends on something rwr cannot see.
 `.size` on a relation is `count` unloaded and `length` loaded, and only the
 caller knows which was meant; proposing either would be guessing.
+
+## Opt-in families: `slop`
+
+`all` is the set you can run without choosing. A family whose findings are
+worth having but not worth imposing opts out of it with an `OPTIONAL` file in
+its directory, and runs only when named:
+
+```sh
+rwr check slop app/
+```
+
+`all` does not pretend such a family is absent: it says `slop` is opt-in and was
+not run, the same way it reports unsafe rules held back. `rwr test all` still
+runs every family's fixtures, since a fixture tests what a rule does rather than
+whether a run includes it.
+
+The marker belongs to the family rather than to its rules because the choice is
+about the family: a half-optional family is not a thing to want. It is a file
+rather than a key so that adding a rule to the family cannot forget it.
+
+`slop` flags shapes generated code produces and careful code rarely does. Each
+rule is held to precision on real codebases rather than to its fixtures, because
+a lint that cries wolf gets turned off and takes the family with it; a shape
+that mature code writes on purpose does not belong here, however often it hides
+a bug.
 
 ## What is not here, and why
 

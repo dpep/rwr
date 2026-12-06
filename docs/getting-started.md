@@ -293,6 +293,8 @@ rwr rewrite all app/               # apply
 Rules that can change behaviour are held back, and the run says how many; `-e`
 prints the reason for each. `--unsafe` includes them; read the reasons first.
 The pack and its safety notes: [rules/README.md](../rules/README.md).
+`slop`, lints for shapes generated code leaves behind, is opt-in: `all` names
+it without running it, and `rwr check slop` runs it.
 
 ## Gate a change in CI
 

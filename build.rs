@@ -36,6 +36,19 @@ fn main() {
     }
     out.push_str("];\n");
 
+    // A family opts out of `all` with an `OPTIONAL` file in its directory.
+    let mut opt_in: Vec<String> = std::fs::read_dir(&rules)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("OPTIONAL").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    opt_in.sort();
+    out.push_str(&format!(
+        "pub(crate) static OPT_IN: &[&str] = &{opt_in:?};\n"
+    ));
+
     let dest = PathBuf::from(std::env::var("OUT_DIR").expect("out dir")).join("builtin_rules.rs");
     std::fs::write(dest, out).expect("write generated rules");
 }

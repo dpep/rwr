@@ -6919,3 +6919,25 @@ fn an_inline_template_error_names_the_flag() {
         "{err}"
     );
 }
+
+/// An opt-in family is reported, not run, by `all`, and runs when named: a
+/// family `all` left out must not read as one that found nothing.
+#[test]
+fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
+    let dir = files(&[("widget.rb", "def load\n  read\nrescue => e\n  nil\nend\n")]);
+    let path = arg(&dir, "widget.rb");
+
+    let out = rwr(&["check", "all", &path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["findings"], serde_json::json!([]));
+    assert!(
+        stderr(&out).contains("`slop` is opt-in"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = rwr(&["check", "slop", &path, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(json(&out)["findings"][0]["rule"], "slop/swallowed-rescue");
+    assert!(!stderr(&out).contains("opt-in"), "{}", stderr(&out));
+}
