@@ -8411,6 +8411,40 @@ fn a_template_writes_its_own_call_operator() {
     }
 }
 
+/// An operator assignment's call operator is written like a plain call's.
+#[test]
+fn a_template_writes_the_call_operator_of_an_operator_assignment() {
+    let src = "a.size += 1\nb&.size += 1\nc.size ||= 1\nd.size &&= 1\n";
+    for (pattern, template, want) in [
+        (
+            "$X.size += $V",
+            "$X&.size += $V",
+            "a&.size += 1\nb&.size += 1\nc.size ||= 1\nd.size &&= 1\n",
+        ),
+        (
+            "$X&.size += $V",
+            "$X.size += $V",
+            "a.size += 1\nb.size += 1\nc.size ||= 1\nd.size &&= 1\n",
+        ),
+        (
+            "$X.size ||= $V",
+            "$X&.size ||= $V",
+            "a.size += 1\nb&.size += 1\nc&.size ||= 1\nd.size &&= 1\n",
+        ),
+        (
+            "$X.size &&= $V",
+            "$X&.size &&= $V",
+            "a.size += 1\nb&.size += 1\nc.size ||= 1\nd&.size &&= 1\n",
+        ),
+    ] {
+        let dir = files(&[("t.rb", src)]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "t.rb")]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let after = std::fs::read_to_string(dir.path().join("t.rb")).expect("read");
+        assert_eq!(after, want, "{pattern} -> {template}");
+    }
+}
+
 /// An endless `def` and its `end` form are different code: a template that
 /// changes one into the other is an edit.
 #[test]
