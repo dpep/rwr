@@ -380,23 +380,26 @@ impl Engine {
                                 (hit.node.start().to_usize(), hit.node.end().to_usize());
                             let byte_start = origin.map(start, false);
                             let (line, col) = line_col(byte_start);
-                            flagged.push(Finding {
-                                file: label.to_string(),
-                                line,
-                                col,
-                                byte_start,
-                                byte_end: origin.map(end, true),
-                                rule: rule.id.clone().unwrap_or_default(),
-                                note: rule.description.clone().unwrap_or_default(),
-                                text: source::span_text_without(
-                                    src.as_bytes(),
-                                    start,
-                                    end,
-                                    Some(&comments),
-                                ),
-                                via: None,
-                                lang: "python",
-                            });
+                            crate::engine::record(
+                                &mut flagged,
+                                Finding {
+                                    file: label.to_string(),
+                                    line,
+                                    col,
+                                    byte_start,
+                                    byte_end: origin.map(end, true),
+                                    rule: rule.id.clone().unwrap_or_default(),
+                                    note: rule.description.clone().unwrap_or_default(),
+                                    text: source::span_text_without(
+                                        src.as_bytes(),
+                                        start,
+                                        end,
+                                        Some(&comments),
+                                    ),
+                                    via: None,
+                                    lang: "python",
+                                },
+                            );
                         }
                         Ok(None)
                     }

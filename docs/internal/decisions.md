@@ -4678,7 +4678,7 @@ one already reported is one finding, not two; the engine skips the repeat.
 *Reverses if:* rules routinely need both operators and the twin count grows past a handful. Then
 "either" earns a spelling of its own, which today would be a new concept serving three rules.
 
-## DNEXT - No negative scope yet; test files stay with the caller
+## D144 - No negative scope yet; test files stay with the caller
 
 **Decided.** `scope:` gains no `not_inside:`, and rules gain no path key. Both were proposed to bring
 back `slop/rescue-nil`, and measured first.

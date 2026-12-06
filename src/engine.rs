@@ -57,6 +57,18 @@ pub(crate) struct Finding {
     pub(crate) lang: &'static str,
 }
 
+/// Record a finding once per rule and site: rules sharing an id are one rule in
+/// several spellings, and two of them can match the same site.
+pub(crate) fn record(flagged: &mut Vec<Finding>, finding: Finding) {
+    let site = |f: &Finding| (f.byte_start, f.byte_end);
+    if !flagged
+        .iter()
+        .any(|f| f.rule == finding.rule && site(f) == site(&finding))
+    {
+        flagged.push(finding);
+    }
+}
+
 /// A site a rule would rewrite, with somewhere to point.
 ///
 /// The per-file count answers "how much"; a CI annotation needs "where", and
@@ -888,39 +900,29 @@ impl Engine {
                                 // parse still describes it.
                                 if rule.rewrite.is_none() {
                                     let comments = source::comment_ranges(&parsed);
-                                    let id = rule.id.clone().unwrap_or_default();
                                     for hit in &hits {
                                         let (start, end) = rewrite::effective_range(&hit.node);
-                                        let (byte_start, byte_end) =
-                                            (origin.map(start, false), origin.map(end, true));
-                                        // Rules sharing an id are one rule in
-                                        // several spellings, and two of them can
-                                        // match the same site.
-                                        if flagged.iter().any(|f| {
-                                            f.rule == id
-                                                && (f.byte_start, f.byte_end)
-                                                    == (byte_start, byte_end)
-                                        }) {
-                                            continue;
-                                        }
                                         let (line, col) = at(&origin, start, false);
-                                        flagged.push(Finding {
-                                            file: label.to_string(),
-                                            line,
-                                            col,
-                                            byte_start,
-                                            byte_end,
-                                            rule: id.clone(),
-                                            note: rule.description.clone().unwrap_or_default(),
-                                            text: source::span_text_without(
-                                                &current,
-                                                start,
-                                                end,
-                                                Some(&comments),
-                                            ),
-                                            via: ctx.via(hit),
-                                            lang: "ruby",
-                                        });
+                                        record(
+                                            &mut flagged,
+                                            Finding {
+                                                file: label.to_string(),
+                                                line,
+                                                col,
+                                                byte_start: origin.map(start, false),
+                                                byte_end: origin.map(end, true),
+                                                rule: rule.id.clone().unwrap_or_default(),
+                                                note: rule.description.clone().unwrap_or_default(),
+                                                text: source::span_text_without(
+                                                    &current,
+                                                    start,
+                                                    end,
+                                                    Some(&comments),
+                                                ),
+                                                via: ctx.via(hit),
+                                                lang: "ruby",
+                                            },
+                                        );
                                     }
                                     Ok(None)
                                 } else if hits.is_empty() {

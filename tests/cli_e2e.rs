@@ -7602,3 +7602,21 @@ fn the_n_plus_one_candidate_is_reviewed_not_held_back() {
         "{doc}"
     );
 }
+
+/// Two spellings of one rule matching one site report it once, in a `.rb`
+/// file and in a template alike.
+#[test]
+fn rules_sharing_an_id_report_a_site_once() {
+    let block = "orders.each { |o| puts o.customer.name, o.shipper&.name }";
+    for (name, src) in [
+        ("t.rb", format!("{block}\n")),
+        ("page.html.erb", format!("<p>x</p>\n<% {block} %>\n")),
+    ] {
+        let dir = files(&[(name, src.as_str())]);
+        let out = rwr(&["check", "performance", &arg(&dir, name), "-j"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        let doc = json(&out);
+        let findings = doc["findings"].as_array().expect("findings");
+        assert_eq!(findings.len(), 1, "{name}: {doc}");
+    }
+}

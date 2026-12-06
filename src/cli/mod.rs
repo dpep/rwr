@@ -3028,23 +3028,26 @@ fn cmd_apply(
                         };
                         let (line, col) = source::line_col(&current, byte_start);
                         reported.push((start, end));
-                        flagged.push(Finding {
-                            file: path.display().to_string(),
-                            line,
-                            col,
-                            byte_start,
-                            byte_end,
-                            rule: rule.id.clone().unwrap_or_default(),
-                            note: rule.description.clone().unwrap_or_default(),
-                            text: source::span_text_without(
-                                &translated.ruby,
-                                start,
-                                end,
-                                Some(&comments),
-                            ),
-                            via: context.via(hit),
-                            lang: "ruby",
-                        });
+                        crate::engine::record(
+                            &mut flagged,
+                            Finding {
+                                file: path.display().to_string(),
+                                line,
+                                col,
+                                byte_start,
+                                byte_end,
+                                rule: rule.id.clone().unwrap_or_default(),
+                                note: rule.description.clone().unwrap_or_default(),
+                                text: source::span_text_without(
+                                    &translated.ruby,
+                                    start,
+                                    end,
+                                    Some(&comments),
+                                ),
+                                via: context.via(hit),
+                                lang: "ruby",
+                            },
+                        );
                     }
                     continue;
                 };
