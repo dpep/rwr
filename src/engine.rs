@@ -622,6 +622,12 @@ impl Engine {
         let mut used: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
         let mut directives: Vec<crate::suppress::Directive> = Vec::new();
         let mut malformed: Vec<crate::suppress::Malformed> = Vec::new();
+        // Rules see each other's output; scope, directives and every reported
+        // place stay in the file's own coordinates, as on disk.
+        let mut origin = rewrite::Origin::default();
+        let at = |origin: &rewrite::Origin, offset: usize, end: bool| {
+            source::line_col(bytes, origin.map(offset, end))
+        };
 
         // One parse serves every rule until a rule actually rewrites something.
         // It used to be one parse *per rule*, so a ten-rule pack parsed each
@@ -632,12 +638,13 @@ impl Engine {
         'generation: while next < self.rules.len() {
             // What a rule changed, carried out of the parse's scope so
             // `current` can be replaced once the borrow ends.
-            let mut applied: Option<(String, usize, usize, usize)> = None;
+            let mut applied: Option<(String, usize, usize, usize, Vec<rewrite::Edit>)> = None;
             let step: Result<(), Refusal> = {
                 let parsed = ruby_prism::parse(&current);
                 if parsed.errors().count() > 0 {
                     return ScanOutcome::Unparseable;
                 }
+                let place = |offset| rewrite::Position::of(bytes, origin.map(offset, false));
                 // A refinement active in this file intercepts the very call
                 // the rename would rewrite. Rewriting it routes around the
                 // refinement -- the refined behaviour silently stops happening,
@@ -655,16 +662,20 @@ impl Engine {
                     }
                 }
 
-                let (here, bad) = crate::suppress::directives(&parsed, &current);
-                directives = here;
-                malformed = bad
-                    .into_iter()
-                    .map(|(line, why)| crate::suppress::Malformed {
-                        file: label.to_string(),
-                        line,
-                        why,
-                    })
-                    .collect();
+                // Read once, from the file: a rewrite can delete a directive
+                // or copy its comment, and neither changes what the file says.
+                if next == 0 {
+                    let (here, bad) = crate::suppress::directives(&parsed, &current);
+                    directives = here;
+                    malformed = bad
+                        .into_iter()
+                        .map(|(line, why)| crate::suppress::Malformed {
+                            file: label.to_string(),
+                            line,
+                            why,
+                        })
+                        .collect();
+                }
                 let mut outcome = Ok(());
                 for (index, (rule, prepared)) in self
                     .rules
@@ -713,7 +724,7 @@ impl Engine {
                                     &criteria,
                                 );
                                 for r in declined {
-                                    let (line, col) = source::line_col(&current, r.start);
+                                    let (line, col) = at(&origin, r.start, false);
                                     rejections.push(Rejection {
                                         file: label.to_string(),
                                         line,
@@ -746,8 +757,11 @@ impl Engine {
                                 let mut kept = Vec::with_capacity(hits.len());
                                 for hit in hits {
                                     let (start, _) = rewrite::effective_range(&hit.node);
-                                    let covering =
-                                        crate::suppress::covering(&directives, id, start);
+                                    let covering = crate::suppress::covering(
+                                        &directives,
+                                        id,
+                                        origin.map(start, false),
+                                    );
                                     // The lines this site is accountable for,
                                     // planned once: the scope decides on them
                                     // and so does the widening report below, and
@@ -763,10 +777,7 @@ impl Engine {
                                             &constants,
                                         )
                                         .map(|(s, e)| {
-                                            (
-                                                source::line_col(&current, s).0,
-                                                source::line_col(&current, e).0,
-                                            )
+                                            (at(&origin, s, false).0, at(&origin, e, true).0)
                                         })
                                     });
                                     // Unscoped runs hold everything; a scoped
@@ -792,7 +803,7 @@ impl Engine {
                                         continue;
                                     }
                                     if covering.is_some() {
-                                        let (line, _) = source::line_col(&current, start);
+                                        let (line, _) = at(&origin, start, false);
                                         suppressed.push(crate::suppress::Suppressed {
                                             file: label.to_string(),
                                             line,
@@ -833,7 +844,7 @@ impl Engine {
                                             .iter()
                                             .find(|name| shadowed(&here, start, name))
                                         {
-                                            let (line, _) = source::line_col(&current, start);
+                                            let (line, _) = at(&origin, start, false);
                                             return ScanOutcome::Refused(Refusal {
                                                 line: Some(line),
                                                 reason: format!(
@@ -872,13 +883,13 @@ impl Engine {
                                     let comments = source::comment_ranges(&parsed);
                                     for hit in &hits {
                                         let (start, end) = rewrite::effective_range(&hit.node);
-                                        let (line, col) = source::line_col(&current, start);
+                                        let (line, col) = at(&origin, start, false);
                                         flagged.push(Finding {
                                             file: label.to_string(),
                                             line,
                                             col,
-                                            byte_start: start,
-                                            byte_end: end,
+                                            byte_start: origin.map(start, false),
+                                            byte_end: origin.map(end, true),
                                             rule: rule.id.clone().unwrap_or_default(),
                                             note: rule.description.clone().unwrap_or_default(),
                                             text: source::span_text_without(
@@ -909,18 +920,17 @@ impl Engine {
                                         &current,
                                         &rule.constant_captures(),
                                     ) {
-                                        Err(r) => Err(r.into()),
+                                        Err(r) => Err(r.locate(place)),
                                         Ok(planned) => {
                                             let text = rewrite::apply(&current, &planned.edits);
                                             match rewrite::check(
                                                 &parsed.node(),
-                                                &current,
                                                 &text,
                                                 &planned,
                                                 template,
                                                 &rule.constant_captures(),
                                             ) {
-                                                Err(r) => Err(r.into()),
+                                                Err(r) => Err(r.locate(place)),
                                                 Ok(()) => Ok(Some((
                                                     text,
                                                     planned.sites,
@@ -944,10 +954,10 @@ impl Engine {
                         // Nothing changed, so the parse still describes the
                         // source and the next rule can reuse it.
                         Ok(None) => {}
-                        Ok(Some((text, sites, dropped, at, edits, matched))) => {
-                            for site in &at {
-                                let (line, col) = source::line_col(&current, site.start);
-                                let (end_line, _) = source::line_col(&current, site.end);
+                        Ok(Some((text, sites, dropped, lines, edits, matched))) => {
+                            for site in &lines {
+                                let (line, col) = at(&origin, site.start, false);
+                                let (end_line, _) = at(&origin, site.end, true);
                                 rewrites.push(Rewrite {
                                     file: label.to_string(),
                                     line,
@@ -963,7 +973,7 @@ impl Engine {
                                 .chain(&matched)
                                 .map(|&(s, e)| (shifted(&edits, s), shifted(&edits, e)))
                                 .collect();
-                            applied = Some((text, sites, dropped, index));
+                            applied = Some((text, sites, dropped, index, edits));
                             break;
                         }
                     }
@@ -977,7 +987,8 @@ impl Engine {
             match applied {
                 // Every remaining rule left the source alone.
                 None => break 'generation,
-                Some((text, sites, dropped, index)) => {
+                Some((text, sites, dropped, index, edits)) => {
+                    origin.push(edits);
                     total += sites;
                     by_rule[index] += sites;
                     deferred += dropped;

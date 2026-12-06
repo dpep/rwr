@@ -10,6 +10,12 @@ it, such as after an argument in a multi-line call, is now always written. Behin
 rewrite must reparse to the original file with only its matched sites changed, or the file is
 refused (exit 5). See [Comments in a template](docs/writing-rules.md#comments-in-a-template).
 
+**A Ruby rule after one that rewrote a file scopes and reports by the file's own lines.** Once an
+earlier rule had deleted or reflowed lines, a later rule's `--diff` scope, findings, refusals and
+`# rwr:ignore` matching used the rewritten text's lines: a site on a changed line could be skipped
+silently, and reports named the wrong line. A directive the earlier rule deleted along with its
+code is now still reported when stale.
+
 **A pattern spelling `begin`, `end`, `do` or `then` no longer skips files that leave them
 unwritten.** The prefilter required every keyword in the pattern to appear in the file, so
 `begin; $B; rescue; nil; end` never saw a def or block body with a `rescue` (an implicit

@@ -224,9 +224,11 @@ real, *silent* bug:
   the same data. `templates_skipped` diverged between them and the machine plane
   over-claimed a blind spot for a full release.
 - **Coordinate discipline.** Byte offsets are meaningful only against the buffer
-  that produced them. `scan` replaces `current` each generation; the suppression
-  `used` set keys on document order because line numbers do not survive rewrites;
-  ERB offsets are Ruby-side until mapped. Nothing type-distinguishes them.
+  that produced them. `scan` replaces `current` each generation, so every offset
+  a later rule computes goes through `rewrite::Origin` back to the file before it
+  scopes, meets a directive or is reported, and directives are read once, from
+  the file (Python's `apply.rs` keeps its own copy of the map). ERB offsets are
+  Ruby-side until mapped. Nothing type-distinguishes them.
 - **Scope units.** A suppression directive scoped to the widest *node* on its
   line swallowed a whole file, because above the first statement the widest node
   is the program itself (comments are not in the tree). When attaching anything

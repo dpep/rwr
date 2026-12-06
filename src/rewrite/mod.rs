@@ -8,8 +8,11 @@
 //! far from its `<<~FOO` token, and detaching one still *parses*, so no
 //! downstream check would catch the mistake.
 
+mod origin;
 mod seam;
 pub(crate) mod sequence;
+
+pub(crate) use origin::Origin;
 
 use crate::pattern::compare::{self, Atom};
 use crate::pattern::generated;
@@ -75,23 +78,23 @@ pub(crate) enum Refusal {
     /// would replace the source's order with the template's -- changing what
     /// evaluates first and the order the hash iterates in -- so it is refused
     /// rather than guessed (D127).
-    Reordered { what: &'static str, at: Position },
+    Reordered { what: &'static str, at: usize },
     /// rwr computed an edit that does not describe a span of the source. A bug
     /// in rwr, refused rather than applied or allowed to abort the run.
     Malformed { edit: Edit },
     /// A deletion would take or strand a comment, which may describe the
     /// deleted code or its neighbour -- no placement of it is safe to guess.
-    Commented { at: Position },
+    Commented { at: usize },
     /// A deletion shares lines with a heredoc whose body sits elsewhere, and no
     /// single edit removes the one without the other.
-    HeredocBeside { at: Position },
+    HeredocBeside { at: usize },
     /// The template's `_` would have to be written out, and it names nothing
     /// to write: it keeps what it matched only where the pattern has `_` in the
     /// same place.
     AnonymousRendered,
     /// Every site is what the template describes, but the rewritten file
     /// changed code outside them, starting at `at`.
-    Disturbed { at: Position },
+    Disturbed { at: usize },
 }
 
 /// Where a refusal points, as the one-based line and column a reader looks up.
@@ -108,13 +111,16 @@ impl Position {
     }
 }
 
-impl From<Refusal> for crate::engine::Refusal {
-    fn from(r: Refusal) -> Self {
-        let line = match &r {
+impl Refusal {
+    /// The refusal as a reader sees it, its place found by `pos` from the
+    /// offset the plan recorded -- which is in the text the rule read, and
+    /// may not be the file's own after an earlier rule's rewrite.
+    pub(crate) fn locate(&self, pos: impl Fn(usize) -> Position) -> crate::engine::Refusal {
+        let at = match self {
             Refusal::Reordered { at, .. }
             | Refusal::Commented { at }
             | Refusal::HeredocBeside { at }
-            | Refusal::Disturbed { at } => Some(at.line),
+            | Refusal::Disturbed { at } => Some(pos(*at)),
             // No place, or only a byte offset: a guessed line is worse than none.
             Refusal::PartialDeletion { .. }
             | Refusal::Overlap { .. }
@@ -128,8 +134,8 @@ impl From<Refusal> for crate::engine::Refusal {
             | Refusal::AnonymousRendered => None,
         };
         crate::engine::Refusal {
-            line,
-            reason: r.to_string(),
+            line: at.map(|p| p.line),
+            reason: Shown { refusal: self, at }.to_string(),
         }
     }
 }
@@ -144,9 +150,16 @@ impl std::fmt::Display for Position {
 /// the whole contract, and it costs the caller a round trip -- so it has to say
 /// what happened in a sentence they can act on. These were being printed with
 /// `{:?}`, so a typo'd sequence transform read `UnknownTransform { name: "srot" }`.
-impl std::fmt::Display for Refusal {
+/// A refusal and the place it names.
+struct Shown<'a> {
+    refusal: &'a Refusal,
+    at: Option<Position>,
+}
+
+impl std::fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
+        let at = self.at.map(|p| p.to_string()).unwrap_or_default();
+        match self.refusal {
             Refusal::PartialDeletion { text } => write!(
                 f,
                 "deleting `{text}` would leave a hole in the expression around it, \
@@ -186,19 +199,19 @@ impl std::fmt::Display for Refusal {
                 "a capture at byte {at} contains a heredoc, whose body sits outside the \
                  expression -- splicing it by range would drag along surrounding text"
             ),
-            Refusal::Reordered { what, at } => write!(
+            Refusal::Reordered { what, .. } => write!(
                 f,
                 "the {what} at {at} lists its entries in another order than the pattern, and \
                  the template cannot be applied without moving them -- write the template's \
                  entries in the pattern's order so each is edited where it stands"
             ),
-            Refusal::Commented { at } => write!(
+            Refusal::Commented { .. } => write!(
                 f,
                 "a comment at {at} sits beside code this rewrite would delete, and may \
                  describe it or its neighbour -- rwr will not delete or move it; edit this site \
                  by hand"
             ),
-            Refusal::HeredocBeside { at } => write!(
+            Refusal::HeredocBeside { .. } => write!(
                 f,
                 "the code to delete at {at} shares its lines with a heredoc whose body sits \
                  further down, and no single edit removes one without the other -- edit this \
@@ -210,7 +223,7 @@ impl std::fmt::Display for Refusal {
                  to write -- it keeps what it matched only where the pattern has `_` in the \
                  same place; name it (`$B`) on both sides instead"
             ),
-            Refusal::Disturbed { at } => write!(
+            Refusal::Disturbed { .. } => write!(
                 f,
                 "{at}: the rewritten file does not read as the original with only the matched \
                  sites changed"
@@ -676,7 +689,7 @@ pub(crate) fn plan(
                     } else {
                         "hash"
                     },
-                    at: Position::of(source, m.node.location().start_offset()),
+                    at: m.node.location().start_offset(),
                 });
             }
             // Shapes diverge, so fall back to replacing the whole span. Correct,
@@ -756,9 +769,7 @@ pub(crate) fn plan(
             .all_within(source, edit.start, edit.end)
             .find(|&at| !edit.text.contains(comment_text(source, at)))
         {
-            return Err(Refusal::Commented {
-                at: Position::of(source, at),
-            });
+            return Err(Refusal::Commented { at });
         }
     }
 
@@ -893,7 +904,6 @@ pub(crate) fn apply(source: &[u8], edits: &[Edit]) -> String {
 /// what `effective_range` and [`template_holds`] are for.
 pub(crate) fn check(
     original: &Node<'_>,
-    source: &[u8],
     rewritten: &str,
     planned: &Planned,
     template: &str,
@@ -921,9 +931,7 @@ pub(crate) fn check(
     };
     match sites.first_difference(original, &tree) {
         None => Ok(()),
-        Some(at) => Err(Refusal::Disturbed {
-            at: Position::of(source, at),
-        }),
+        Some(at) => Err(Refusal::Disturbed { at }),
     }
 }
 
@@ -1465,7 +1473,6 @@ fn parameters_dropped(
         prepared,
         t_prepared,
         template_src,
-        source,
         ..
     } = *d;
     let (pd, td, xd) = (
@@ -1504,15 +1511,11 @@ fn parameters_dropped(
     };
     if let Some((start, end, text)) = deletion {
         if let Some(at) = d.comment_within(start, end) {
-            d.refuse(Refusal::Commented {
-                at: Position::of(source, at),
-            });
+            d.refuse(Refusal::Commented { at });
             return None;
         }
         if heredoc_opens_within(target, start, end) {
-            d.refuse(Refusal::HeredocBeside {
-                at: Position::of(source, start),
-            });
+            d.refuse(Refusal::HeredocBeside { at: start });
             return None;
         }
         edits.push(Edit { start, end, text });
@@ -1619,15 +1622,11 @@ fn close_argument_gaps(d: &Diff<'_, '_>, target: &Node<'_>, edits: &mut [Edit]) 
             (edit.end, to)
         };
         if let Some(at) = d.comment_within(gap.0, gap.1) {
-            d.refuse(Refusal::Commented {
-                at: Position::of(source, at),
-            });
+            d.refuse(Refusal::Commented { at });
             return None;
         }
         if heredoc_body_within(target, source, gap.0, gap.1) {
-            d.refuse(Refusal::HeredocBeside {
-                at: Position::of(source, edit.start),
-            });
+            d.refuse(Refusal::HeredocBeside { at: edit.start });
             return None;
         }
         if i > 0 || j + 1 < n {
@@ -1878,9 +1877,7 @@ fn entry_diff(
             .chain(before)
             .find_map(|(a, b)| d.comment_within(a, b));
         if let Some(at) = commented {
-            d.refuse(Refusal::Commented {
-                at: Position::of(source, at),
-            });
+            d.refuse(Refusal::Commented { at });
             return None;
         }
         // The separator before a run starts at the kept entry's own end, so a
@@ -1893,9 +1890,7 @@ fn entry_diff(
         if heredoc_opens_within(target, from, to)
             || heredoc_body_within(target, source, separator_from, to)
         {
-            d.refuse(Refusal::HeredocBeside {
-                at: Position::of(source, start(i)),
-            });
+            d.refuse(Refusal::HeredocBeside { at: start(i) });
             return None;
         }
         edits.push(Edit {
@@ -2282,14 +2277,7 @@ mod tests {
 
         let planned = plan(&hits, &p_root, &prepared, template, source.as_bytes(), &[])?;
         let out = apply(source.as_bytes(), &planned.edits);
-        check(
-            &parsed.node(),
-            source.as_bytes(),
-            &out,
-            &planned,
-            template,
-            &[],
-        )?;
+        check(&parsed.node(), &out, &planned, template, &[])?;
         Ok(out)
     }
 
@@ -3085,23 +3073,18 @@ mod tests {
     /// A refusal names what it refused and where, as a reader would look it up.
     #[test]
     fn a_reorder_refusal_names_the_parameter_list_and_its_line() {
-        let got = rewrite(
-            "def fetch(a:, b:) = _",
-            "def fetch(b:, a:) = _",
-            "x = 1\ndef fetch(b:, a:)\nend\n",
-        )
-        .map_err(|r| r.to_string());
+        let reason = |src: &str, r: Refusal| r.locate(|o| Position::of(src.as_bytes(), o)).reason;
+        let src = "x = 1\ndef fetch(b:, a:)\nend\n";
+        let got = rewrite("def fetch(a:, b:) = _", "def fetch(b:, a:) = _", src)
+            .map_err(|r| reason(src, r));
         let message = got.expect_err("refuses");
         assert!(
             message.starts_with("the parameter list at line 2:1 lists its entries"),
             "{message}"
         );
-        let got = rewrite(
-            "$S.to_return(status: 200, **)",
-            "$S.to_return(**)",
-            "x.to_return(\n  body: 1, # why\n  status: 200\n)\n",
-        )
-        .map_err(|r| r.to_string());
+        let src = "x.to_return(\n  body: 1, # why\n  status: 200\n)\n";
+        let got = rewrite("$S.to_return(status: 200, **)", "$S.to_return(**)", src)
+            .map_err(|r| reason(src, r));
         assert!(
             got.as_ref()
                 .is_err_and(|m| m.starts_with("a comment at line 2:12 ")),

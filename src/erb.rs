@@ -155,10 +155,6 @@ pub(crate) fn refusal(
 ) -> crate::engine::Refusal {
     use crate::rewrite::{Edit, Position, Refusal};
     let byte = |at: usize| template_offset(translated, at);
-    let place = |at: Position| {
-        let ruby = offset_of(&translated.ruby, at)?;
-        Some(Position::of(template, byte(ruby)?))
-    };
     let edit = |e: Edit| {
         Some(Edit {
             start: byte(e.start)?,
@@ -167,10 +163,10 @@ pub(crate) fn refusal(
         })
     };
     let placed = match r.clone() {
-        Refusal::Reordered { what, at } => place(at).map(|at| Refusal::Reordered { what, at }),
-        Refusal::Commented { at } => place(at).map(|at| Refusal::Commented { at }),
-        Refusal::HeredocBeside { at } => place(at).map(|at| Refusal::HeredocBeside { at }),
-        Refusal::Disturbed { at } => place(at).map(|at| Refusal::Disturbed { at }),
+        Refusal::Reordered { what, at } => byte(at).map(|at| Refusal::Reordered { what, at }),
+        Refusal::Commented { at } => byte(at).map(|at| Refusal::Commented { at }),
+        Refusal::HeredocBeside { at } => byte(at).map(|at| Refusal::HeredocBeside { at }),
+        Refusal::Disturbed { at } => byte(at).map(|at| Refusal::Disturbed { at }),
         Refusal::DiscontiguousCapture { at } => {
             byte(at).map(|at| Refusal::DiscontiguousCapture { at })
         }
@@ -187,37 +183,14 @@ pub(crate) fn refusal(
         | Refusal::AnonymousRendered) => Some(placeless),
     };
     match placed {
-        Some(r) => r.into(),
+        Some(r) => r.locate(|at| Position::of(template, at)),
         // Only an offset at the very end of the stitched program fails to map;
         // its place is not the template's, so the reason says whose it is.
-        None => crate::engine::Refusal::whole(format!("{r} (in the template's stitched Ruby)")),
-    }
-}
-
-/// The byte offset of a one-based line and character column.
-fn offset_of(source: &[u8], at: crate::rewrite::Position) -> Option<usize> {
-    let start = if at.line == 1 {
-        0
-    } else {
-        source
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| **b == b'\n')
-            .nth(at.line - 2)?
-            .0
-            + 1
-    };
-    // Columns count characters, so skip continuation bytes as `line_col` does.
-    let mut chars = 0;
-    for (i, b) in source.get(start..)?.iter().enumerate() {
-        if *b & 0xC0 != 0x80 {
-            chars += 1;
-            if chars == at.col {
-                return Some(start + i);
-            }
+        None => {
+            let reason = r.locate(|at| Position::of(&translated.ruby, at)).reason;
+            crate::engine::Refusal::whole(format!("{reason} (in the template's stitched Ruby)"))
         }
     }
-    (chars + 1 == at.col).then_some(source.len())
 }
 
 fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -270,20 +243,6 @@ mod tests {
         }];
         let out = splice(&t, &template, &edits).expect("splices");
         assert_eq!(out, b"<h1><%= account.full_name %></h1>\n");
-    }
-
-    /// A position is a character column, so it inverts `line_col` across
-    /// multi-byte text rather than counting bytes.
-    #[test]
-    fn a_position_finds_its_byte_again() {
-        let source = "x\n\"é\" + y\n".as_bytes();
-        for offset in 0..=source.len() {
-            if source.get(offset).is_some_and(|b| b & 0xC0 == 0x80) {
-                continue;
-            }
-            let at = crate::rewrite::Position::of(source, offset);
-            assert_eq!(offset_of(source, at), Some(offset), "{at:?}");
-        }
     }
 
     #[test]

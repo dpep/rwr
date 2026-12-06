@@ -7086,3 +7086,94 @@ fn a_ruby_template_comment_inside_it_is_written() {
         "resp = http_get(\n  url, # TODO: check\n).json\n"
     );
 }
+
+/// A deleting rule ahead of the one under test, so every later offset
+/// moves by the three lines it removes.
+const DELETE_DEBUG: &str = "id: a1\nmatch: debug($X)\nrewrite: \"\"\n";
+
+/// A later rule scopes by the file's own lines, not by the text an earlier
+/// rule rewrote: `puts(3)` sits on a changed line of the file.
+#[test]
+fn a_later_ruby_rule_scopes_by_the_files_lines() {
+    let dir = files(&[
+        ("rules/a.yml", DELETE_DEBUG),
+        (
+            "rules/c.yml",
+            "id: c3\nmatch: puts($X)\nrewrite: warn($X)\n",
+        ),
+        (
+            "src/t.rb",
+            "def f\n  debug(\n    1\n  )\n  x = 1\n  y = 2\n  puts(2)\nend\n",
+        ),
+    ]);
+    let path = dir.path();
+    git(path, &["init", "-q", "--initial-branch=main", "."]);
+    git(path, &["config", "user.email", "t@e.st"]);
+    git(path, &["config", "user.name", "t"]);
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "base"]);
+    std::fs::write(
+        path.join("src/t.rb"),
+        "def f\n  debug(\n    2\n  )\n  x = 1\n  y = 2\n  puts(3)\nend\n",
+    )
+    .expect("write");
+
+    let out = rwr(&["rewrite", &arg(&dir, "rules"), &arg(&dir, "src"), "--diff"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "src/t.rb"),
+        "def f\n  x = 1\n  y = 2\n  warn(3)\nend\n"
+    );
+}
+
+/// Findings, refusals and suppressions after an earlier rule's rewrite name
+/// the file's own lines; a directive the rewrite deleted is still audited.
+#[test]
+fn a_later_ruby_rule_reports_the_files_lines() {
+    let src = "def f\n  debug(\n    1\n  )\n  x = 1\n  y = 2\n  puts(2)\nend\n";
+    let dir = files(&[
+        ("rules/a.yml", DELETE_DEBUG),
+        ("rules/c.yml", "id: c3\nmatch: puts($X)\n"),
+        ("src/t.rb", src),
+    ]);
+    let check = |dir: &tempfile::TempDir| {
+        json(&rwr(&["check", &arg(dir, "rules"), &arg(dir, "src"), "-j"]))
+    };
+    let doc = check(&dir);
+    let finding = &doc["findings"][0];
+    assert_eq!(finding["line"], 7, "{doc}");
+    assert_eq!(finding["byte_start"], src.find("puts").unwrap(), "{doc}");
+
+    std::fs::write(
+        dir.path().join("rules/c.yml"),
+        "id: c3\nmatch: compute_name($X)\nrewrite: full_name\n",
+    )
+    .expect("write");
+    std::fs::write(
+        dir.path().join("src/t.rb"),
+        "def f\n  debug(\n    1\n  )\n  full_name = 1\n  y = 2\n  compute_name(1)\nend\n",
+    )
+    .expect("write");
+    let doc = check(&dir);
+    assert_eq!(doc["refused"][0]["line"], 7, "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("line 7")),
+        "{doc}"
+    );
+
+    std::fs::write(
+        dir.path().join("rules/c.yml"),
+        "id: c3\nmatch: puts($X)\nrewrite: warn($X)\n",
+    )
+    .expect("write");
+    std::fs::write(
+        dir.path().join("src/t.rb"),
+        "# rwr:ignore c3 -- nothing here\ndebug(1)\nputs(2) # rwr:ignore c3 -- kept\n",
+    )
+    .expect("write");
+    let doc = check(&dir);
+    assert_eq!(doc["suppressed"][0]["line"], 3, "{doc}");
+    assert_eq!(doc["stale_suppressions"][0]["line"], 1, "{doc}");
+}
