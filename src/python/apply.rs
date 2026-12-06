@@ -141,8 +141,11 @@ fn values(
 }
 
 fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
-    let label = rule.id.as_deref().unwrap_or("rule");
-    let complain = |what: String| format!("{label} is not a rule: {what}");
+    // Only an inline rule has no id, and its argument is the whole rule.
+    let complain = |what: String| match &rule.id {
+        Some(id) => format!("{id} is not a rule: {what}"),
+        None => what,
+    };
     if let Some(key) = rule.ruby_only_key() {
         return Err(complain(format!(
             "`{key}` is not available for a `lang: python` rule"
@@ -561,6 +564,20 @@ mod tests {
                 .unwrap_or_else(|| panic!("{yaml} should be refused"));
             assert!(e.contains(needle), "{yaml}: {e}");
         }
+    }
+
+    /// A refusal names a rule by its id; an inline rule has none, so its
+    /// refusal is the reason alone, as the Ruby engine's is.
+    #[test]
+    fn a_refusal_names_the_rule_only_when_it_has_an_id() {
+        let named = engine("lang: python\nid: r/del\nmatch: f($X)\nrewrite: ''\n")
+            .err()
+            .unwrap();
+        assert!(named.starts_with("r/del is not a rule: "), "{named}");
+        let inline = engine("lang: python\nmatch: f($X)\nrewrite: ''\n")
+            .err()
+            .unwrap();
+        assert!(inline.starts_with("an empty `rewrite:`"), "{inline}");
     }
 
     /// A rule whose template is its pattern changes no byte of any file.

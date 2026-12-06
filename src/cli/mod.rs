@@ -1319,11 +1319,7 @@ fn python_inline_problem(pattern: &str, template: &str, engine: &str) -> (String
     {
         return (format!("the template is not valid Python: {why}"), false);
     }
-    // The engine calls an inline rule, which has no id, "rule".
-    let why = engine
-        .strip_prefix("rule is not a rule: ")
-        .unwrap_or(engine);
-    (why.to_string(), true)
+    (engine.to_string(), true)
 }
 
 fn report_not_searched(not_searched: &[NotSearched]) {
