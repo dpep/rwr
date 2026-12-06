@@ -4605,6 +4605,15 @@ templates that do not stitch. It is a second reader of templates beside the rule
 pattern path has no engine; both use `erb::translate` and `Translated::place`, so what a template
 is and where a site in it sits are said once.
 
+**A template rewrite passes D140's whole-file check.** The template pass planned and spliced
+with no check at all, not even a reparse: `<%= foo(1) * 2 %>` under `rewrite: $A + 3` became
+`<%= 1 + 3 * 2 %>` at exit 0, while the same line in a `.rb` file was refused. `rewrite::check`
+runs as-is on the stitched program, the original parse against `apply` of the planned edits, before
+`erb::splice`; its refusals are placed in template lines by `erb::refusal`, as plan refusals were.
+Checking the stitched program rather than the template is sound because the splice copies the
+same edits into the same fragment bytes: what differs between the two is HTML and tag syntax,
+which no edit touches (an edit across tags is refused by the splice).
+
 **Directives stay reported, never honoured.** D72's reasoning is unchanged by findings: stitching
 discards the line structure node scoping depends on. So a template finding cannot be accepted where
 it stands; the exception goes on the Ruby the view calls, as `docs/suppressing.md` already says. A

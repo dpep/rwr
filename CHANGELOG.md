@@ -7,7 +7,10 @@
 template's own line and bytes, scoped by `--diff` like any other site. A bare `find` pattern searches parsed templates
 structurally too, where it called every template unparsed and text-searched it. Before, it skipped every
 template, and the template counted as read, so a `check` gate passed over views it never searched:
-expect new findings in views on your next run. `# rwr:ignore` still has no effect in a template;
+expect new findings in views on your next run. A rewrite in a template is now verified as a `.rb`
+rewrite is: one that changed code beside its site, such as `foo(1) * 2` rewritten by
+`rewrite: $A + 3` into `1 + 3 * 2`, was written and exited 0, and is now refused (exit 5) with
+the template untouched. `# rwr:ignore` still has no effect in a template;
 put the exception on the Ruby the view calls. `templates_skipped` now counts a template no rule
 could read (Haml, Slim, ERB whose tags do not stitch into Ruby) under every rule, not only a
 rename.

@@ -7506,3 +7506,30 @@ fn find_searches_a_parsed_template_structurally() {
             .ends_with("broken.html.erb")
     );
 }
+
+/// A template rewrite is verified as a `.rb` rewrite is: valid Ruby that
+/// changed what the code beside the site means is refused, at the template's
+/// line, and the template keeps its bytes.
+#[test]
+fn a_template_rewrite_that_disturbs_its_neighbour_is_refused() {
+    let page = "<p>hi</p>\n<%= foo(1) * 2 %>\n";
+    let dir = files(&[
+        ("page.html.erb", page),
+        ("r.yml", "id: plus\nmatch: foo($A)\nrewrite: $A + 3\n"),
+    ]);
+    let out = rwr(&[
+        "rewrite",
+        &arg(&dir, "r.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    let refused = &doc["refused"][0];
+    assert!(
+        refused["file"].as_str().unwrap().ends_with("page.html.erb"),
+        "{doc}"
+    );
+    assert_eq!(refused["line"], 2, "{doc}");
+    assert_eq!(read(&dir, "page.html.erb"), page);
+}

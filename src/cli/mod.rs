@@ -3065,6 +3065,19 @@ fn cmd_apply(
                         break;
                     }
                 };
+                // The `.rb` guard, on the stitched program: it parses, each
+                // site is its template, and nothing outside the sites changed.
+                let rewritten = rewrite::apply(&translated.ruby, &planned.edits);
+                if let Err(r) = rewrite::check(
+                    &ruby.node(),
+                    &rewritten,
+                    &planned,
+                    template,
+                    &rule.constant_captures(),
+                ) {
+                    refusal = Some(crate::erb::refusal(&translated, &current, r));
+                    break;
+                }
                 // An edit spanning two tags covers template text that is not
                 // Ruby; `splice` refuses it rather than writing HTML into an
                 // expression.

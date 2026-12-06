@@ -187,7 +187,9 @@ program — 95% of real templates parse that way — so a rename reaches inside 
 view and leaves every byte of HTML where it was. An edit spanning two tags is
 refused, since the bytes between them are not Ruby. Every rule runs on a parsed
 template as on a `.rb` file: a rule that only reports finds its sites there, at
-the template's own line and bytes, and so does a bare `find` pattern.
+the template's own line and bytes, and so does a bare `find` pattern. A rewrite
+in a template passes the same whole-file check a `.rb` rewrite does, or the
+template is refused and keeps its bytes.
 
 Haml and Slim are not parsed, nor is ERB whose tags do not stitch into Ruby.
 Every report counts those templates in `templates_skipped`, since no rule
