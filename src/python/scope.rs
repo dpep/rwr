@@ -3,13 +3,14 @@
 //! ruff parses `x = (yield 1)` at module level as readily as `ast.parse` does;
 //! only `compile()` refuses it, from the symbol table. This is the subset of
 //! those checks a template can trip: the scope a `yield`, `yield from` or
-//! `await` it wrote lands in. An `await` in a comprehension is left alone,
+//! `await` it wrote lands in, and the `return <value>` a written `yield` makes
+//! illegal in an `async def` (or the reverse). An `await` in a comprehension is left alone,
 //! because whether CPython accepts it turns on the comprehension's kind and on
 //! every scope around it.
 
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_body, walk_expr, walk_stmt};
 use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt};
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
 
 #[derive(Clone, Copy)]
 enum Scope {
@@ -26,6 +27,7 @@ pub(super) fn misplaced(module: &ModModule, within: &[TextRange]) -> Option<(usi
     let mut walk = Walk {
         within,
         scopes: vec![Scope::Module],
+        generators: Vec::new(),
         found: None,
     };
     walk_body(&mut walk, &module.body);
@@ -35,7 +37,17 @@ pub(super) fn misplaced(module: &ModModule, within: &[TextRange]) -> Option<(usi
 struct Walk<'r> {
     within: &'r [TextRange],
     scopes: Vec<Scope>,
+    /// One per enclosing `async def`, innermost last.
+    generators: Vec<AsyncBody>,
     found: Option<(usize, &'static str)>,
+}
+
+/// The `yield`s and value `return`s an `async def` holds in its own scope:
+/// their starts, each marked whether an edit wrote it.
+#[derive(Default)]
+struct AsyncBody {
+    yields: Vec<(usize, bool)>,
+    returns: Vec<(usize, bool)>,
 }
 
 impl Walk<'_> {
@@ -45,8 +57,36 @@ impl Walk<'_> {
         self.scopes.pop();
     }
 
+    fn written(&self, at: TextSize) -> bool {
+        self.within.iter().any(|r| r.contains(at))
+    }
+
+    fn in_async_def(&self) -> bool {
+        matches!(self.scopes.last(), Some(Scope::Function { is_async: true }))
+    }
+
+    /// An `async def` that yields may not return a value; only a conflict an
+    /// edit took part in counts.
+    fn async_def(&mut self, body: &[Stmt]) {
+        self.generators.push(AsyncBody::default());
+        self.inside(Scope::Function { is_async: true }, |w| walk_body(w, body));
+        let body = self.generators.pop().unwrap_or_default();
+        if body.yields.is_empty() || body.returns.is_empty() || self.found.is_some() {
+            return;
+        }
+        if let Some(&(at, _)) = body.yields.iter().chain(&body.returns).find(|(_, w)| *w) {
+            self.found = Some((at, "'return' with value in async generator"));
+        }
+    }
+
     fn judge(&mut self, expr: &Expr) {
         let scope = *self.scopes.last().unwrap_or(&Scope::Module);
+        if let (Expr::Yield(_), Scope::Function { is_async: true }) = (expr, scope) {
+            let written = self.written(expr.start());
+            if let Some(body) = self.generators.last_mut() {
+                body.yields.push((expr.start().to_usize(), written));
+            }
+        }
         let message = match (expr, scope) {
             (Expr::Yield(_), Scope::Module | Scope::Class) => "'yield' outside function",
             (Expr::YieldFrom(_), Scope::Module | Scope::Class) => "'yield from' outside function",
@@ -63,7 +103,7 @@ impl Walk<'_> {
             _ => return,
         };
         let at = expr.start();
-        if self.found.is_none() && self.within.iter().any(|r| r.contains(at)) {
+        if self.found.is_none() && self.written(at) {
             self.found = Some((at.to_usize(), message));
         }
     }
@@ -106,12 +146,13 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 if let Some(r) = &def.returns {
                     self.visit_annotation(r);
                 }
-                self.inside(
-                    Scope::Function {
-                        is_async: def.is_async,
-                    },
-                    |w| walk_body(w, &def.body),
-                );
+                if def.is_async {
+                    self.async_def(&def.body);
+                } else {
+                    self.inside(Scope::Function { is_async: false }, |w| {
+                        walk_body(w, &def.body);
+                    });
+                }
             }
             Stmt::ClassDef(class) => {
                 for d in &class.decorator_list {
@@ -121,6 +162,15 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                     self.visit_arguments(a);
                 }
                 self.inside(Scope::Class, |w| walk_body(w, &class.body));
+            }
+            Stmt::Return(ret) => {
+                if ret.value.is_some() && self.in_async_def() {
+                    let written = self.written(ret.start());
+                    if let Some(body) = self.generators.last_mut() {
+                        body.returns.push((ret.start().to_usize(), written));
+                    }
+                }
+                walk_stmt(self, stmt);
             }
             _ => walk_stmt(self, stmt),
         }
@@ -200,6 +250,14 @@ mod tests {
                 "x = [i for i in (yield z)]",
                 Some("'yield' outside function"),
             ),
+            (
+                "async def f():\n    yield 1\n    return 2",
+                Some("'return' with value in async generator"),
+            ),
+            (
+                "async def f():\n    if z:\n        return 2\n    x = (yield 1)",
+                Some("'return' with value in async generator"),
+            ),
             // Accepted by CPython.
             ("def f():\n    return (yield 1)", None),
             ("async def f():\n    yield await y", None),
@@ -208,6 +266,19 @@ mod tests {
             ("def f():\n    def g(a=(yield 1)): pass", None),
             ("def f():\n    class K((yield)): pass", None),
             ("x = (await i for i in z)", None),
+            ("async def f():\n    yield 1\n    return", None),
+            (
+                "async def f():\n    def g():\n        return 1\n    yield 1",
+                None,
+            ),
+            (
+                "async def f():\n    g = lambda: (yield)\n    return 1",
+                None,
+            ),
+            (
+                "async def f():\n    async def g():\n        yield 1\n    return 1",
+                None,
+            ),
         ] {
             assert_eq!(judge(src), want, "{src}");
         }
@@ -223,5 +294,22 @@ mod tests {
             Some((19, "'yield' outside function"))
         );
         assert_eq!(misplaced(parsed.syntax(), &[]), None);
+    }
+
+    /// A written `yield` and a written `return <value>` each count, wherever
+    /// the other half of the conflict came from.
+    #[test]
+    fn an_async_generator_returning_a_value_is_judged_from_either_half() {
+        let src = "async def f():\n    yield 1\n    return 2\n";
+        let parsed = ruff_python_parser::parse_module(src).expect("parses");
+        let message = "'return' with value in async generator";
+        let yield_ = TextRange::new(19.into(), 26.into());
+        let return_ = TextRange::new(31.into(), 39.into());
+        assert_eq!(misplaced(parsed.syntax(), &[yield_]), Some((19, message)));
+        assert_eq!(misplaced(parsed.syntax(), &[return_]), Some((31, message)));
+        // Only the value under the `return` was written: the statement was
+        // already a value return, so the edit did not cause the conflict.
+        let value = TextRange::new(38.into(), 39.into());
+        assert_eq!(misplaced(parsed.syntax(), &[value]), None);
     }
 }

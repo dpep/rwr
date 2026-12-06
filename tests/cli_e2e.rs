@@ -8305,12 +8305,12 @@ fn a_template_can_write_a_yield() {
 /// it; ruff parses the rest, so the context is checked on its own.
 #[test]
 fn a_python_template_writes_yield_and_await_only_where_they_compile() {
-    let ok = "def f():\n    return foo(1)\n\nasync def g():\n    return foo(2)\n";
+    let ok = "def f():\n    return foo(1)\n\nasync def g():\n    x = foo(2)\n";
     for (template, src, wrote) in [
         (
             "(yield $X)",
             ok,
-            "def f():\n    return (yield 1)\n\nasync def g():\n    return (yield 2)\n",
+            "def f():\n    return (yield 1)\n\nasync def g():\n    x = (yield 2)\n",
         ),
         (
             "await $X",
@@ -8329,6 +8329,8 @@ fn a_python_template_writes_yield_and_await_only_where_they_compile() {
         ("(yield $X)", "y = [foo(i) for i in z]\n"),
         ("(yield $X)", "class K:\n    a = foo(3)\n"),
         ("(yield from $X)", "x = foo(1)\n"),
+        // An async generator may not return a value.
+        ("(yield $X)", "async def g():\n    return foo(2)\n"),
         ("await $X", "x = foo(1)\n"),
         ("await $X", "def f():\n    return foo(1)\n"),
     ] {
