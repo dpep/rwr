@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**A pattern spelling `begin`, `end`, `do` or `then` no longer skips files that leave them
+unwritten.** The prefilter required every keyword in the pattern to appear in the file, so
+`begin; $B; rescue; nil; end` never saw a def or block body with a `rescue` (an implicit
+`begin`) unless the file happened to spell `begin` elsewhere. Those files are searched now.
+
 **`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
 parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for
 a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments

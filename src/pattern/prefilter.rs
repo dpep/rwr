@@ -44,7 +44,7 @@ pub(crate) fn required(pattern: &str) -> Vec<String> {
         if i < bytes.len() && (bytes[i] == b'?' || bytes[i] == b'!') {
             i += 1;
         }
-        if covered(start) {
+        if covered(start) || UNWRITTEN.contains(&&pattern[start..i]) {
             continue;
         }
         let word = pattern[start..i].to_string();
@@ -67,6 +67,11 @@ fn required_of(prepared: &Prepared) -> Vec<String> {
         .filter(|word| !prepared.bindings.contains_key(word))
         .collect()
 }
+
+/// Keywords whose node can match source that never spells them: a def or
+/// block body with `rescue` is a `begin` node, a brace block has no `do` or
+/// `end`, and `then` is optional wherever it appears.
+const UNWRITTEN: [&str; 4] = ["begin", "do", "end", "then"];
 
 fn is_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
@@ -164,6 +169,19 @@ mod tests {
     #[test]
     fn keywords_count_as_required_text() {
         assert_eq!(required("return nil"), vec!["return", "nil"]);
+    }
+
+    /// A def or block body with a `rescue` is a `begin` node with no `begin` in
+    /// the source, and a brace block or endless def has no `end`.
+    #[test]
+    fn keywords_a_node_can_leave_unwritten_are_not_required() {
+        assert_eq!(
+            required("begin; $B; rescue => $E; nil; end"),
+            vec!["rescue", "nil"]
+        );
+        assert_eq!(required("$R.each do |$X| $B end"), vec!["each"]);
+        let filter = Filter::new(&required("begin; $B; rescue; nil; end"), &[]);
+        assert!(filter.may_contribute(b"def go\n  a\nrescue\n  nil\nend\n"));
     }
 
     /// Ruby method names may end in `?` or `!`, and a file must contain that
