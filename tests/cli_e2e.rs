@@ -7178,7 +7178,7 @@ fn a_later_ruby_rule_reports_the_files_lines() {
     assert_eq!(doc["stale_suppressions"][0]["line"], 1, "{doc}");
 }
 
-// ------------------------------------------------------ splat captures (DNEXT)
+// ------------------------------------------------------ splat captures (D141)
 
 /// A plain `$A` binds a splat, so a rename reaches `f(*xs)`; written back
 /// as a call argument it still spreads. Written where only a value goes, the

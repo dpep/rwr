@@ -4139,7 +4139,7 @@ comment stays text, decided by ruff's own tokens, so `"_".join($X)` matches the 
 pattern containing the placeholder prefix `__rwr_` is refused. `_` collides with gettext's
 `_("...")` as Ruby's `_` collides with real `_` variables: the same trade D32 made, for the same
 reason. A plain `$A` binds a starred element (`*xs`) as Ruby's binds a splat; where a template may
-write it is DNEXT's rule.
+write it is D141's rule.
 
 **A lone run means what it means in Ruby.** In Ruby, keyword arguments are a trailing hash, so
 `foo(*_)` matches `foo(a: 1)`, `foo(1, b: 2)` and `foo(1)`. Python keeps them apart, and reading
@@ -4531,7 +4531,7 @@ and a directive deleted along with its code was never reported stale.
 reaches outside its matched span by design. Then that edit's span joins the holes; the check is
 not loosened to a per-site lookup.
 
-## DNEXT - A capture bound to a splat is written only where it spreads, in both languages
+## D141 - A capture bound to a splat is written only where it spreads, in both languages
 
 **Decided.** Amends D32's `$NAME` and D133's Python spelling. A plain `$A` binds a splat as one
 node: Python's `*xs`, Ruby's `*xs`, `**h` and bare `k: 1` (Prism's `SplatNode`, `KeywordHashNode`,

@@ -1,4 +1,4 @@
-//! Where a capture bound to a splat may be written, in both languages (DNEXT).
+//! Where a capture bound to a splat may be written, in both languages (D141).
 //!
 //! A plain `$A` binds a splat (`*xs`, and in Ruby `**h` or a bare `k: 1`) as
 //! one node, so a rename keeps its recall. A splat is not a value: written
