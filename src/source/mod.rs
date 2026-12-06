@@ -406,13 +406,55 @@ const SPAN_CHARS: usize = 120;
 /// [`SPAN_CHARS`]. A site on a single line takes the whole line, unchanged and
 /// uncut -- the common case is byte-identical to reading the line directly.
 pub(crate) fn span_text(source: &[u8], start: usize, end: usize) -> String {
+    span_text_without(source, start, end, None)
+}
+
+/// A Ruby parse's comments, as byte ranges in source order.
+pub(crate) fn comment_ranges(parsed: &ruby_prism::ParseResult<'_>) -> Vec<std::ops::Range<usize>> {
+    parsed
+        .comments()
+        .map(|c| c.location().start_offset()..c.location().end_offset())
+        .collect()
+}
+
+/// `span_text`, leaving out the source's comments (byte ranges, in order).
+///
+/// Joined into one line, a comment swallows the code after it: `f(a  # note)`
+/// reads as a call whose closing paren is commented out. With the ranges, a
+/// comment is dropped; without them (`None`), the text stops at the first
+/// line that might hold one, marked cut, rather than joining past it.
+pub(crate) fn span_text_without(
+    source: &[u8],
+    start: usize,
+    end: usize,
+    comments: Option<&[std::ops::Range<usize>]>,
+) -> String {
     let start = start.min(source.len());
     let end = end.clamp(start, source.len());
     if !source[start..end].contains(&b'\n') {
         return line_at(source, start);
     }
 
-    let span = &source[start..end];
+    let mut cut = false;
+    let span: Vec<u8> = match comments {
+        Some(comments) => (start..end)
+            .filter(|i| !comments.iter().any(|c| c.contains(i)))
+            .map(|i| source[i])
+            .collect(),
+        None => {
+            let kept = &source[start..end];
+            // The first break after a `#`: past it, the join may be inside a comment.
+            let stop = kept.iter().position(|&b| b == b'#').and_then(|hash| {
+                kept[hash..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map(|n| hash + n)
+            });
+            cut = stop.is_some();
+            kept[..stop.unwrap_or(kept.len())].to_vec()
+        }
+    };
+    let span = &span[..];
     let mut out: Vec<u8> = Vec::with_capacity(span.len());
     let mut i = 0;
     while i < span.len() {
@@ -438,7 +480,8 @@ pub(crate) fn span_text(source: &[u8], start: usize, end: usize) -> String {
 
     let out = String::from_utf8_lossy(&out).trim().to_string();
     match out.char_indices().nth(SPAN_CHARS) {
-        Some((cut, _)) => format!("{}…", &out[..cut]),
+        Some((at, _)) => format!("{}…", &out[..at]),
+        None if cut => format!("{out}…"),
         None => out,
     }
 }
@@ -615,6 +658,18 @@ mod tests {
     fn span_text_joins_without_inventing_spaces() {
         let src = b"foo(\n  a,\n  b\n) do |x|\n  x\nend\n";
         assert_eq!(span_text(src, 0, src.len() - 1), "foo(a, b) do |x| x end");
+    }
+
+    /// A comment is dropped when its range is known, and otherwise the text
+    /// stops, marked cut, before joining anything onto it.
+    #[test]
+    fn span_text_never_joins_code_onto_a_comment() {
+        let src = b"f(\n  a, # note\n  b\n)\n";
+        let note = 8..14;
+        assert_eq!(&src[note.clone()], b"# note");
+        let end = src.len() - 1;
+        assert_eq!(span_text_without(src, 0, end, Some(&[note])), "f(a, b)");
+        assert_eq!(span_text(src, 0, end), "f(a, # note…");
     }
 
     /// One line, always: `text` sits in a column a pipe splits on newlines, so

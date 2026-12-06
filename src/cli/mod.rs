@@ -1741,6 +1741,7 @@ fn scan_ruby(
                 }
             }
 
+            let comments = source::comment_ranges(&parsed);
             hits.iter()
                 .map(|m| {
                     let loc = m.node.location();
@@ -1751,7 +1752,12 @@ fn scan_ruby(
                         col,
                         byte_start: loc.start_offset(),
                         byte_end: loc.end_offset(),
-                        text: source::span_text(&src, loc.start_offset(), loc.end_offset()),
+                        text: source::span_text_without(
+                            &src,
+                            loc.start_offset(),
+                            loc.end_offset(),
+                            Some(&comments),
+                        ),
                         // A bare pattern runs with `Criteria::none()`, so no
                         // signature can have contributed to it.
                         via: None,
@@ -1815,6 +1821,24 @@ fn scan_ruby(
     }
 }
 
+/// A Python source's comments, as byte ranges in order. Empty for a file that
+/// does not parse, which `find` has already parsed and so never passes here.
+fn python_comments(src: &[u8]) -> Vec<std::ops::Range<usize>> {
+    use ruff_text_size::Ranged;
+    let Ok(text) = std::str::from_utf8(src) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = ruff_python_parser::parse_module(text) else {
+        return Vec::new();
+    };
+    parsed
+        .tokens()
+        .iter()
+        .filter(|t| t.kind() == ruff_python_ast::token::TokenKind::Comment)
+        .map(|t| t.start().to_usize()..t.end().to_usize())
+        .collect()
+}
+
 /// What the Python half of a `find` run produced.
 #[derive(Default)]
 struct PythonScan {
@@ -1860,6 +1884,11 @@ fn scan_python(
                         changed.touches(&absolute, first, last)
                     });
                 }
+                // Tokenized again only for a file with a site a comment could be in.
+                let comments = hits
+                    .iter()
+                    .any(|r| src[r.clone()].contains(&b'#'))
+                    .then(|| python_comments(&src));
                 hits.into_iter()
                     .map(|r| {
                         let (line, col) = source::line_col(&src, r.start);
@@ -1869,7 +1898,12 @@ fn scan_python(
                             col,
                             byte_start: r.start,
                             byte_end: r.end,
-                            text: source::span_text(&src, r.start, r.end),
+                            text: source::span_text_without(
+                                &src,
+                                r.start,
+                                r.end,
+                                comments.as_deref(),
+                            ),
                             via: None,
                             lang: "python",
                         }

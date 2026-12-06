@@ -846,6 +846,7 @@ impl Engine {
                                 // are reported and the source left alone, so the
                                 // parse still describes it.
                                 if rule.rewrite.is_none() {
+                                    let comments = source::comment_ranges(&parsed);
                                     for hit in &hits {
                                         let (start, end) = rewrite::effective_range(&hit.node);
                                         let (line, col) = source::line_col(&current, start);
@@ -857,7 +858,12 @@ impl Engine {
                                             byte_end: end,
                                             rule: rule.id.clone().unwrap_or_default(),
                                             note: rule.description.clone().unwrap_or_default(),
-                                            text: source::span_text(&current, start, end),
+                                            text: source::span_text_without(
+                                                &current,
+                                                start,
+                                                end,
+                                                Some(&comments),
+                                            ),
                                             via: matcher::rests_on_signature(
                                                 hit,
                                                 &ctx.hierarchy,

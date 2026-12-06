@@ -61,6 +61,10 @@ exited 0. It still rewrites Ruby, and now lists each Python file holding a match
 and exits 5. A pattern Python cannot match at all, such as a statement, is still only counted under
 `not_searched`.
 
+**A multi-line match's `text` leaves its comments out.** Joined onto one line, a trailing comment
+swallowed the code after it: `log_warn("x"  # note)` read as a call with its closing paren
+commented out. `find` and finding rows, in both languages, now give `log_warn("x")`.
+
 **`rwr test -j` answers in JSON when it stops early.** A rule that fails to load, or a pack with no
 fixtures, printed only a plain-text error under `-j`; the document now carries it as `error`, with
 the same exit code. `rwr check '<pattern>'` without `-r` now says it needs a template rather than

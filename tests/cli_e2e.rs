@@ -6496,3 +6496,33 @@ fn rwr_test_json_reports_a_load_error_as_json() {
     );
     assert_eq!(doc["passed"], 0, "{doc}");
 }
+
+/// A multi-line match is reported on one line, and a comment inside it is
+/// left out rather than joined over the code after it: `f("x"  # note)` reads
+/// as code whose closing paren is commented out. Both languages, and a
+/// finding's text as well as `find`'s.
+#[test]
+fn a_multi_line_match_text_drops_its_comments() {
+    let dir = files(&[
+        ("report.py", "log_warn(\n    \"no rows\"  # nothing\n)\n"),
+        ("report.rb", "log_warn(\n  \"no rows\" # nothing\n)\n"),
+        ("lint.yml", "id: r/warn\nmatch: log_warn($M)\n"),
+    ]);
+    let out = rwr(&["find", "log_warn($M)", dir.path().to_str().unwrap(), "-j"]);
+    let doc = json(&out);
+    let texts: Vec<&str> = doc["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["log_warn(\"no rows\")"; 2], "{doc}");
+
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "lint.yml"),
+        &arg(&dir, "report.rb"),
+        "-j",
+    ]);
+    assert_eq!(json(&out)["findings"][0]["text"], "log_warn(\"no rows\")");
+}
