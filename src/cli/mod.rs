@@ -2746,133 +2746,8 @@ fn cmd_apply(
         format!("{} files changed", outcomes.len())
     });
 
-    // A rename is one edit spread over a definition and its call sites, so a
-    // directive accepting either end leaves the other end calling a method that
-    // no longer exists. `rewrite` wrote exactly that and exited 0 while `check`
-    // on the same tree exited 1, so a preview-then-apply CI shape reported
-    // success on the apply -- the half-applied edit DESIGN.md names ast-grep
-    // for, reached through the id `docs/suppressing.md` tells you to write.
-    //
-    // There is no honest partial answer, so the run refuses whole: a refusal
-    // costs a round trip, a partial write costs a revert. Run-level rather than
-    // a per-file `ScanOutcome::Refused`, which declines one file and lets the
-    // rest through -- the same broken tree with a louder message. Before the
-    // write loop, so nothing has been written when it fires.
-    //
-    // Refused whole, the run still reports: nothing is written, and every file
-    // that caused it is in `refused`, so `-j` names them as stderr does.
-    let mut refusals: Vec<Refused> = Vec::new();
-    for r in &declined_python {
-        eprintln!("rwr: refused {}: {}", r.file, r.reason);
-    }
-    refusals.extend(declined_python);
-    let mut blocked = false;
-    if engine.renames_a_definition() {
-        // The same decision for the other road to a half-applied rename: a
-        // per-file refusal. `ScanOutcome::Refused` is exactly the shape the
-        // paragraph above rejects, and the collision guard was still returning
-        // it -- so a rename onto a name already bound in the definition's file
-        // declined that file and wrote every call site anyway (D120).
-        let declined: Vec<&Outcome> = outcomes.iter().filter(|o| o.refusal.is_some()).collect();
-        let accepted: Vec<&crate::suppress::Suppressed> = outcomes
-            .iter()
-            .flat_map(|o| o.scanned.suppressed.iter())
-            .collect();
-        if !declined.is_empty() {
-            eprintln!(
-                "rwr: refused: {} file(s) cannot take this rename. A rename is one edit \
-                 across a definition and every call site, so applying it where it fits \
-                 would leave the rest calling a method that no longer exists. Nothing was \
-                 written.",
-                declined.len()
-            );
-            for o in declined.iter().take(RESIDUE_DETAIL_CAP) {
-                if let Some(reason) = &o.refusal {
-                    eprintln!("  {}: {reason}", o.file);
-                }
-            }
-            if declined.len() > RESIDUE_DETAIL_CAP {
-                eprintln!("  ... and {} more", declined.len() - RESIDUE_DETAIL_CAP);
-            }
-            refusals.extend(
-                declined
-                    .iter()
-                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_ref()?))),
-            );
-            blocked = true;
-        } else if !accepted.is_empty() {
-            eprintln!(
-                "rwr: refused: {} rwr:ignore directive(s) accept part of a rename. A rename \
-                 is one edit across a definition and every call site, so accepting part of it \
-                 leaves the rest calling a method that no longer exists. Nothing was written.",
-                accepted.len()
-            );
-            for s in accepted.iter().take(RESIDUE_DETAIL_CAP) {
-                match &s.rule {
-                    Some(rule) => eprintln!("  {}:{}: {rule}", s.file, s.line),
-                    None => eprintln!("  {}:{}", s.file, s.line),
-                }
-            }
-            if accepted.len() > RESIDUE_DETAIL_CAP {
-                eprintln!("  ... and {} more", accepted.len() - RESIDUE_DETAIL_CAP);
-            }
-            eprintln!(
-                "rwr: delete the directive to rename every site -- or, if that site means a \
-                 different method of the same name, name the class it belongs to instead."
-            );
-            refusals.extend(accepted.iter().map(|s| Refused {
-                file: s.file.clone(),
-                line: Some(s.line),
-                reason: "an rwr:ignore directive accepts part of a rename".to_string(),
-            }));
-            blocked = true;
-        }
-    }
-
     // The `--diff` scope, under a name the report list below does not shadow.
     let scope: Option<&crate::diff::Changed> = changed.as_ref();
-    let mut changed: Vec<Changed> = Vec::new();
-    for outcome in &outcomes {
-        // A blocked run has already named every file it refused.
-        if blocked {
-            continue;
-        }
-        if let Some(reason) = &outcome.refusal {
-            eprintln!("rwr: refused {}: {reason}", outcome.file);
-            refusals.push(Refused::new(&outcome.file, reason));
-            continue;
-        }
-        if write
-            && let Some(text) = &outcome.scanned.rewritten
-            && let Err(e) = std::fs::write(&outcome.file, text)
-        {
-            eprintln!("rwr: cannot write {}: {e}", outcome.file);
-            return Exit::Error.into();
-        }
-        // A file that only contributed residue is not a changed file.
-        if outcome.scanned.sites == 0 {
-            continue;
-        }
-        changed.push(Changed {
-            file: outcome.file.clone(),
-            sites: outcome.scanned.sites,
-            at: outcome.scanned.rewrites.clone(),
-            rules: outcome
-                .scanned
-                .by_rule
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| **n > 0)
-                .filter_map(|(i, n)| {
-                    rules[i].id.as_ref().map(|id| RuleHits {
-                        rule: id.clone(),
-                        sites: *n,
-                    })
-                })
-                .collect(),
-        });
-    }
-
     // Templates *can* be parsed, where their tags stitch into a valid program
     // (95% of them do). Those get the same structural treatment as Ruby, and
     // only the rest fall back to the text search below.
@@ -3100,6 +2975,131 @@ fn cmd_apply(
             })
         })
         .collect();
+
+    // A rename is one edit spread over a definition and its call sites, so a
+    // directive accepting either end leaves the other end calling a method that
+    // no longer exists. `rewrite` wrote exactly that and exited 0 while `check`
+    // on the same tree exited 1, so a preview-then-apply CI shape reported
+    // success on the apply -- the half-applied edit DESIGN.md names ast-grep
+    // for, reached through the id `docs/suppressing.md` tells you to write.
+    //
+    // There is no honest partial answer, so the run refuses whole: a refusal
+    // costs a round trip, a partial write costs a revert. Run-level rather than
+    // a per-file `ScanOutcome::Refused`, which declines one file and lets the
+    // rest through -- the same broken tree with a louder message. Before the
+    // write loop, so nothing has been written when it fires.
+    //
+    // Refused whole, the run still reports: nothing is written, and every file
+    // that caused it is in `refused`, so `-j` names them as stderr does.
+    let mut refusals: Vec<Refused> = Vec::new();
+    for r in &declined_python {
+        eprintln!("rwr: refused {}: {}", r.file, r.reason);
+    }
+    refusals.extend(declined_python);
+    let mut blocked = false;
+    if engine.renames_a_definition() {
+        // The same decision for the other road to a half-applied rename: a
+        // per-file refusal. `ScanOutcome::Refused` is exactly the shape the
+        // paragraph above rejects, and the collision guard was still returning
+        // it -- so a rename onto a name already bound in the definition's file
+        // declined that file and wrote every call site anyway (D120).
+        let declined: Vec<&Outcome> = outcomes.iter().filter(|o| o.refusal.is_some()).collect();
+        let accepted: Vec<&crate::suppress::Suppressed> = outcomes
+            .iter()
+            .flat_map(|o| o.scanned.suppressed.iter())
+            .collect();
+        if !declined.is_empty() {
+            eprintln!(
+                "rwr: refused: {} file(s) cannot take this rename. A rename is one edit \
+                 across a definition and every call site, so applying it where it fits \
+                 would leave the rest calling a method that no longer exists. Nothing was \
+                 written.",
+                declined.len()
+            );
+            for o in declined.iter().take(RESIDUE_DETAIL_CAP) {
+                if let Some(reason) = &o.refusal {
+                    eprintln!("  {}: {reason}", o.file);
+                }
+            }
+            if declined.len() > RESIDUE_DETAIL_CAP {
+                eprintln!("  ... and {} more", declined.len() - RESIDUE_DETAIL_CAP);
+            }
+            refusals.extend(
+                declined
+                    .iter()
+                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_ref()?))),
+            );
+            blocked = true;
+        } else if !accepted.is_empty() {
+            eprintln!(
+                "rwr: refused: {} rwr:ignore directive(s) accept part of a rename. A rename \
+                 is one edit across a definition and every call site, so accepting part of it \
+                 leaves the rest calling a method that no longer exists. Nothing was written.",
+                accepted.len()
+            );
+            for s in accepted.iter().take(RESIDUE_DETAIL_CAP) {
+                match &s.rule {
+                    Some(rule) => eprintln!("  {}:{}: {rule}", s.file, s.line),
+                    None => eprintln!("  {}:{}", s.file, s.line),
+                }
+            }
+            if accepted.len() > RESIDUE_DETAIL_CAP {
+                eprintln!("  ... and {} more", accepted.len() - RESIDUE_DETAIL_CAP);
+            }
+            eprintln!(
+                "rwr: delete the directive to rename every site -- or, if that site means a \
+                 different method of the same name, name the class it belongs to instead."
+            );
+            refusals.extend(accepted.iter().map(|s| Refused {
+                file: s.file.clone(),
+                line: Some(s.line),
+                reason: "an rwr:ignore directive accepts part of a rename".to_string(),
+            }));
+            blocked = true;
+        }
+    }
+
+    let mut changed: Vec<Changed> = Vec::new();
+    for outcome in &outcomes {
+        // A blocked run has already named every file it refused.
+        if blocked {
+            continue;
+        }
+        if let Some(reason) = &outcome.refusal {
+            eprintln!("rwr: refused {}: {reason}", outcome.file);
+            refusals.push(Refused::new(&outcome.file, reason));
+            continue;
+        }
+        if write
+            && let Some(text) = &outcome.scanned.rewritten
+            && let Err(e) = std::fs::write(&outcome.file, text)
+        {
+            eprintln!("rwr: cannot write {}: {e}", outcome.file);
+            return Exit::Error.into();
+        }
+        // A file that only contributed residue is not a changed file.
+        if outcome.scanned.sites == 0 {
+            continue;
+        }
+        changed.push(Changed {
+            file: outcome.file.clone(),
+            sites: outcome.scanned.sites,
+            at: outcome.scanned.rewrites.clone(),
+            rules: outcome
+                .scanned
+                .by_rule
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .filter_map(|(i, n)| {
+                    rules[i].id.as_ref().map(|id| RuleHits {
+                        rule: id.clone(),
+                        sites: *n,
+                    })
+                })
+                .collect(),
+        });
+    }
 
     // Templates cannot be parsed, but they can be searched. This is what turns
     // "356 files were not searched" into "here are the three views that mention
