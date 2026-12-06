@@ -7586,3 +7586,19 @@ fn a_patterns_dot_and_safe_navigation_find_only_themselves() {
         assert_eq!(matches[0]["line"], line, "{pattern}: {doc}");
     }
 }
+
+/// `possible-n-plus-one` is a review rule: `check all` runs it without
+/// `--unsafe`, reports it with its reason, and does not fail on it.
+#[test]
+fn the_n_plus_one_candidate_is_reviewed_not_held_back() {
+    let dir = files(&[("t.rb", "orders.each { |o| puts o.customer.name }\n")]);
+    let out = rwr(&["check", "all", &arg(&dir, "t.rb"), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let finding = &doc["findings"][0];
+    assert_eq!(finding["rule"], "performance/possible-n-plus-one", "{doc}");
+    assert!(
+        finding["review"].as_str().is_some_and(|r| !r.is_empty()),
+        "{doc}"
+    );
+}

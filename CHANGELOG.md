@@ -24,6 +24,11 @@ both, so renames reach `&.` call sites as before. In the shipped pack, `performa
 and `performance/possible-n-plus-one` cover both spellings; `performance/pluck` no longer reports
 `x&.map(&:col)`, where the receiver is never a relation.
 
+**`performance/possible-n-plus-one` is a review rule rather than an unsafe one.** It runs under
+`rwr check all` without `--unsafe`, prints its findings in the "worth a look" block with what makes
+one real, and no longer makes `check` exit 1. A CI gate that relied on it failing `check` needs
+another signal, such as the `review` field on its `-j` findings.
+
 **A Ruby template that ends in a comment is refused at load (exit 3).** Spliced mid-line, its
 comment swallowed the rest of the line: `rewrite: "http.get($U)  # TODO: check"` turned
 `resp = old_fetch(url).json` into `resp = http.get(url)  # TODO: check.json` and exited 0, and
