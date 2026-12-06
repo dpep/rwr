@@ -744,6 +744,19 @@ pub(crate) fn find(
                     implicit_self = implicit;
                     Context::Call
                 }),
+            // `x.name += 1` calls `name` as surely as `x.name` does.
+            Node::CallOperatorWriteNode { .. } => node
+                .as_call_operator_write_node()
+                .filter(|c| anchors.iter().any(|a| a == c.read_name().as_slice()))
+                .map(|_| Context::Call),
+            Node::CallOrWriteNode { .. } => node
+                .as_call_or_write_node()
+                .filter(|c| anchors.iter().any(|a| a == c.read_name().as_slice()))
+                .map(|_| Context::Call),
+            Node::CallAndWriteNode { .. } => node
+                .as_call_and_write_node()
+                .filter(|c| anchors.iter().any(|a| a == c.read_name().as_slice()))
+                .map(|_| Context::Call),
             Node::DefNode { .. } => node
                 .as_def_node()
                 .map(|d| d.name().as_slice().to_vec())

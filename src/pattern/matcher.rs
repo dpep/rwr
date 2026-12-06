@@ -702,6 +702,28 @@ pub(crate) fn call_operator<'pr>(node: &Node<'pr>) -> Option<ruby_prism::Locatio
     }
 }
 
+/// The receiver of a call, plain or operator-assigned.
+pub(crate) fn call_receiver<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
+    match node {
+        Node::CallNode { .. } => node.as_call_node()?.receiver(),
+        Node::CallOperatorWriteNode { .. } => node.as_call_operator_write_node()?.receiver(),
+        Node::CallOrWriteNode { .. } => node.as_call_or_write_node()?.receiver(),
+        Node::CallAndWriteNode { .. } => node.as_call_and_write_node()?.receiver(),
+        _ => None,
+    }
+}
+
+/// Whether a node is a call's operator assignment (`x.a += 1`, `||=`, `&&=`),
+/// which calls the reader and the writer through one message.
+pub(crate) fn is_operator_assignment(node: &Node<'_>) -> bool {
+    matches!(
+        node,
+        Node::CallOperatorWriteNode { .. }
+            | Node::CallOrWriteNode { .. }
+            | Node::CallAndWriteNode { .. }
+    )
+}
+
 /// Atoms match pairwise, except that a name atom which *is* a placeholder acts
 /// as a wildcard over the corresponding target name (`x.$M`, `def $M`).
 fn match_atoms<'pr>(
@@ -970,6 +992,9 @@ pub(crate) enum ConstraintMiss {
     MacroWriter {
         name: String,
         resolved: String,
+        /// The site is an operator assignment, which reads `name` as well, so
+        /// leaving it behind is half a rename rather than another method's call.
+        op_assign: bool,
     },
 }
 
@@ -1218,6 +1243,7 @@ pub(crate) fn verdict(
                     miss: ConstraintMiss::MacroWriter {
                         name: name.clone(),
                         resolved: got.to_string(),
+                        op_assign: is_operator_assignment(&found.node),
                     },
                 };
             }
@@ -1712,7 +1738,7 @@ pub(crate) fn receiver_class(
     hierarchy: &Hierarchy,
     sigs: &crate::sigs::Signatures,
 ) -> Option<String> {
-    let receiver = found.node.as_call_node()?.receiver()?;
+    let receiver = call_receiver(&found.node)?;
     let at = Where {
         scope: &found.scope,
         singleton: found.singleton,
@@ -1739,7 +1765,7 @@ pub(crate) fn rests_on_signature(
     hierarchy: &Hierarchy,
     sigs: &crate::sigs::Signatures,
 ) -> bool {
-    let Some(receiver) = found.node.as_call_node().and_then(|c| c.receiver()) else {
+    let Some(receiver) = call_receiver(&found.node) else {
         return false;
     };
     let at = |locals, sigs| Where {
@@ -2022,6 +2048,21 @@ pub(crate) fn search_explaining<'pr>(
 }
 
 impl Verdict {
+    /// Whether this site can neither stay behind a rename nor move with it: an
+    /// operator assignment whose reader moves and whose writer does not.
+    pub(crate) fn splits_a_rename(&self) -> bool {
+        matches!(
+            self,
+            Verdict::BadBinding {
+                miss: ConstraintMiss::MacroWriter {
+                    op_assign: true,
+                    ..
+                },
+                ..
+            }
+        )
+    }
+
     /// The capture this verdict is about, if it is about one.
     pub(crate) fn capture(&self) -> Option<String> {
         match self {
@@ -2150,9 +2191,22 @@ impl Verdict {
                     Some(a) => format!("{a} character(s), not {wanted}"),
                     None => format!("not a literal, so `length: {wanted}` cannot apply"),
                 },
-                ConstraintMiss::MacroWriter { name, resolved } => format!(
+                ConstraintMiss::MacroWriter {
+                    name,
+                    resolved,
+                    op_assign: false,
+                } => format!(
                     "`{resolved}#{name}=` is not declared by an attr_accessor/attr_writer, \
                      so renaming `{name}` did not rename it"
+                ),
+                ConstraintMiss::MacroWriter {
+                    name,
+                    resolved,
+                    op_assign: true,
+                } => format!(
+                    "this operator assignment calls `{name}` and `{name}=`, and \
+                     `{resolved}#{name}=` is not declared by an attr_accessor/attr_writer rwr \
+                     could see, so renaming `{name}` would move its read and not its write"
                 ),
                 ConstraintMiss::SameNameAs { other } => {
                     format!("does not name the same identifier as {other}")
@@ -2282,14 +2336,17 @@ fn walk<'pr>(
                 let Some(bound) = candidate.env.get(&capture) else {
                     break;
                 };
-                if criteria.explain {
+                let verdict = Verdict::BadBinding {
+                    capture: capture.clone(),
+                    miss,
+                };
+                // A split rename is a refusal rather than debugging detail, so
+                // it is recorded whether or not `-e` asked.
+                if criteria.explain || verdict.splits_a_rename() {
                     attempts.push(Rejection {
                         start: target.location().start_offset(),
                         bound: bound_range(bound),
-                        verdict: Verdict::BadBinding {
-                            capture: capture.clone(),
-                            miss,
-                        },
+                        verdict,
                     });
                 }
                 forbidden

@@ -753,6 +753,11 @@ pub(crate) fn method_notation(arg: &str) -> Option<MethodRename> {
     }
 }
 
+/// Every operator assignment Ruby has, each a call to the reader and the writer.
+const OPERATOR_ASSIGNMENTS: &[&str] = &[
+    "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", "&=", "|=", "^=", "||=", "&&=",
+];
+
 impl MethodRename {
     /// Refuse a designator, or a new name, that is not a Ruby method name.
     ///
@@ -983,9 +988,29 @@ impl MethodRename {
             rules.push(Rule {
                 pattern: format!("$R.{name} = $V"),
                 rewrite: Some(format!("$R.{new} = $V")),
-                constraints,
+                constraints: constraints.clone(),
                 ..Default::default()
             });
+            // `w.label += 1` reads `label` and writes `label=` through one
+            // message, so it moves only when both do. Gated as the writer is,
+            // but a miss here is half a rename, which the engine refuses rather
+            // than leaves behind (D125). One rule per operator, because the
+            // operator is part of the node and a pattern cannot leave it open.
+            // Reporting keeps no gate: the site reads the method either way.
+            let mut op_constraints = constraints;
+            if self.rename.is_none()
+                && let Some(c) = op_constraints.get_mut("$R")
+            {
+                c.macro_writer = None;
+            }
+            for op in OPERATOR_ASSIGNMENTS {
+                rules.push(Rule {
+                    pattern: format!("$R.{name} {op} $V"),
+                    rewrite: Some(format!("$R.{new} {op} $V")),
+                    constraints: op_constraints.clone(),
+                    ..Default::default()
+                });
+            }
         }
         // `*$A` for the same reason the call rule takes it: `send` forwards the
         // method's arguments, so `account.send(:display_name, 1)` is the
@@ -2094,10 +2119,10 @@ mod tests {
             .expand();
             for rule in rules
                 .iter()
-                // The writer rule is the one call shape that takes no argument
+                // The writer and operator-assignment rules take no argument
                 // list: `w.label = v` carries a single assigned value, which
                 // `$V` already binds whole.
-                .filter(|r| r.pattern.starts_with("$R.") && !r.pattern.contains(" = $V"))
+                .filter(|r| r.pattern.starts_with("$R.") && !r.pattern.contains("= $V"))
             {
                 assert!(
                     rule.pattern.contains("*$A"),

@@ -762,6 +762,26 @@ impl Engine {
                                     prepared,
                                     &criteria,
                                 );
+                                // An operator assignment whose reader moves and
+                                // whose writer does not can be neither renamed
+                                // nor left, so the file is refused (D125) --
+                                // which refuses the rename (D120).
+                                if let Some(split) = declined.iter().find(|r| {
+                                    r.verdict.splits_a_rename()
+                                        && only.is_none_or(|o| {
+                                            let line = at(&origin, r.start, false).0;
+                                            o.changed.touches(o.absolute, line, line)
+                                        })
+                                }) {
+                                    let (line, _) = at(&origin, split.start, false);
+                                    return ScanOutcome::Refused(Refusal {
+                                        line: Some(line),
+                                        reason: format!(
+                                            "line {line}: {}",
+                                            split.verdict.detail(!ctx.sigs.is_empty())
+                                        ),
+                                    });
+                                }
                                 for r in declined {
                                     let (line, col) = at(&origin, r.start, false);
                                     rejections.push(Rejection {

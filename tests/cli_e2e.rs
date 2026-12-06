@@ -5338,6 +5338,140 @@ fn a_hand_written_writer_is_left_alone() {
     );
 }
 
+/// Runs a designator rename in `dir`, once as text and once as `-j`, from the
+/// same tree: `check` writes nothing, so both planes see the same input.
+fn rename_both_planes(dir: &std::path::Path, args: &[&str]) -> (Output, serde_json::Value) {
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rwr"))
+            .args(args)
+            .args(extra)
+            .current_dir(dir)
+            .output()
+            .expect("binary runs")
+    };
+    let doc = json(&run(&["-j"]));
+    (run(&[]), doc)
+}
+
+/// An operator assignment on `self` reads and writes the accessor in one
+/// message, so an `attr_accessor` rename carries it (D125).
+#[test]
+fn an_attr_accessor_rename_carries_self_operator_assignments() {
+    let dir = fixture(
+        "class Widget\n  attr_accessor :size\n\n  def grow\n    self.size += 1\n    \
+         self.size -= 2\n    self.size &&= 3\n  end\nend\n",
+    );
+    let args = ["check", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(1), "{}", stderr(&text));
+    assert_eq!(doc["changed"][0]["sites"], 4, "{doc}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("4 site(s)"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_rwr"))
+        .args(["rewrite", "Widget#size", "-r", "dimension", "fixture.rb"])
+        .current_dir(dir.path())
+        .output()
+        .expect("binary runs");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = std::fs::read_to_string(dir.path().join("fixture.rb")).expect("read");
+    assert!(
+        !after.contains("size"),
+        "nothing of the old name survives: {after}"
+    );
+    assert!(after.contains("self.dimension += 1"), "{after}");
+}
+
+/// A receiver a Sorbet signature types is resolved for an operator assignment
+/// as it is for a plain call.
+#[test]
+fn an_attr_accessor_rename_carries_a_typed_or_assignment() {
+    let dir = fixture(
+        "# typed: true\nclass Widget\n  attr_accessor :size\nend\n\nclass Shop\n  \
+         extend T::Sig\n\n  sig { params(widget: Widget).void }\n  def stock(widget)\n    \
+         widget.size ||= 1\n  end\nend\n",
+    );
+    let args = ["check", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(1), "{}", stderr(&text));
+    assert_eq!(doc["changed"][0]["sites"], 2, "{doc}");
+    assert_eq!(doc["residue"], serde_json::json!([]), "{doc}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("2 site(s)"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_rwr"))
+        .args(["rewrite", "Widget#size", "-r", "dimension", "fixture.rb"])
+        .current_dir(dir.path())
+        .output()
+        .expect("binary runs");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = std::fs::read_to_string(dir.path().join("fixture.rb")).expect("read");
+    assert!(after.contains("widget.dimension ||= 1"), "{after}");
+}
+
+/// An operator assignment whose receiver does not resolve is residue, as the
+/// plain call would be: the rename moved the method it calls.
+#[test]
+fn an_unresolved_operator_assignment_is_residue() {
+    let dir = fixture(
+        "class Widget\n  attr_accessor :size\nend\n\ndef restock(other)\n  \
+         other&.size += 1\nend\n",
+    );
+    let args = ["check", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    let residue = doc["residue"].as_array().expect("residue");
+    assert_eq!(residue.len(), 1, "{doc}");
+    assert_eq!(residue[0]["context"], "call", "{doc}");
+    assert_eq!(residue[0]["line"], 6, "{doc}");
+    let shown = String::from_utf8_lossy(&text.stdout).into_owned() + &stderr(&text);
+    assert!(shown.contains("could not account for"), "{shown}");
+    assert!(shown.contains("fixture.rb:6"), "{shown}");
+}
+
+/// A rename that moves the reader and not the writer cannot carry an operator
+/// assignment, which calls both: the run refuses rather than half-move it.
+#[test]
+fn a_reader_only_rename_refuses_an_operator_assignment() {
+    let source = "class Widget\n  def size\n    @size\n  end\n\n  def size=(v)\n    \
+                  @size = v\n  end\n\n  def grow\n    self.size += 1\n  end\nend\n";
+    let dir = fixture(source);
+    let args = ["rewrite", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(5), "{}", stderr(&text));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("fixture.rb")).expect("read"),
+        source,
+        "nothing is written"
+    );
+    let refused = doc["refused"].as_array().expect("refused");
+    assert_eq!(refused.len(), 1, "{doc}");
+    assert_eq!(refused[0]["line"], 11, "{doc}");
+    assert!(stderr(&text).contains("line 11"), "{}", stderr(&text));
+}
+
+/// A directive accepting an operator-assignment site accepts part of a rename,
+/// so the run refuses as it does for a plain call (D110).
+#[test]
+fn a_directive_on_an_operator_assignment_refuses_the_rename() {
+    let source = "class Widget\n  attr_accessor :size\n\n  def grow\n    \
+                  self.size += 1 # rwr:ignore Widget#size\n  end\nend\n";
+    let dir = fixture(source);
+    let args = ["rewrite", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(5), "{}", stderr(&text));
+    assert_eq!(doc["refused"].as_array().map(Vec::len), Some(1), "{doc}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("fixture.rb")).expect("read"),
+        source
+    );
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]

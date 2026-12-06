@@ -2831,6 +2831,26 @@ fn cmd_apply(
                 let (mut hits, declined) =
                     matcher::search_explaining(&p_root, &ruby.node(), prepared, &criteria);
                 hits.retain(|hit| !crate::erb::is_wrapper(&hit.node));
+                // Half a rename, refused as in `.rb` (D125).
+                let split = declined.iter().find_map(|r| {
+                    let at = crate::erb::template_offset(&translated, r.start)?;
+                    let line = source::line_col(source.bytes(), origin.map(at, false)).0;
+                    let in_scope = match (scope, absolute.as_deref()) {
+                        (Some(changed), Some(absolute)) => changed.touches(absolute, line, line),
+                        _ => true,
+                    };
+                    (r.verdict.splits_a_rename() && in_scope).then_some((line, &r.verdict))
+                });
+                if let Some((line, verdict)) = split {
+                    refusal = Some(crate::engine::Refusal {
+                        line: Some(line),
+                        reason: format!(
+                            "line {line}: {}",
+                            verdict.detail(context.has_signatures())
+                        ),
+                    });
+                    break 'rules;
+                }
                 for r in declined {
                     // Every candidate but the wrapper starts inside a tag.
                     let Some(at) = crate::erb::template_offset(&translated, r.start) else {
