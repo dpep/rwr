@@ -114,6 +114,8 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`rwr test` reports a rule that does not load** before saying it declares no fixtures.
 - **A template that only adds or drops `&.`, or turns a `def` endless or back, is written.** It used
   to change nothing and exit 0. The template's operator is the one written, beside a rename too.
+- **`rwr find ... | head` ends quietly** on SIGPIPE (shell status 141), as `cat` does, instead of
+  panicking with exit 101.
 
 ## 0.7.0 — 2026-11-22
 

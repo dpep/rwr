@@ -8298,3 +8298,24 @@ fn python_survives_deep_nesting() {
     let written = std::fs::read_to_string(dir.path().join("7.py")).unwrap();
     assert!(written.contains("bar(1)"), "rewritten");
 }
+
+/// A reader that stops early (`rwr find ... | head`) ends rwr as it ends
+/// `cat`: by SIGPIPE, with no panic.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_ends_find_quietly() {
+    let dir = files(&[("t.rb", &"foo(1)\n".repeat(20_000))]);
+    // The shell makes the pipe: one made here can leak into a child another
+    // test thread is spawning, which then holds it open.
+    let out = Command::new("bash")
+        .args([
+            "-c",
+            "set -o pipefail; \"$0\" find 'foo($X)' \"$1\" | head -1 >/dev/null",
+            env!("CARGO_BIN_EXE_rwr"),
+            &arg(&dir, "t.rb"),
+        ])
+        .output()
+        .expect("bash runs");
+    assert_eq!(out.status.code(), Some(128 + 13), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
+}

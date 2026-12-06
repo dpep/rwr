@@ -106,6 +106,9 @@ rule vs skip the file.
 distinct from `5` (refused — ambiguity needs judgement, rerunning changes nothing).
 Collapsing them makes an agent either abandon recoverable work or spin on unrecoverable work.
 
+A closed stdout (`rwr find ... | head`) ends rwr by SIGPIPE, as it ends `cat`: shell status 141,
+no message.
+
 **Error does not win over match.** ripgrep returns 2 if any error occurred even when it
 matched; rwr does not. DESIGN.md §4 says unparseable files are reported and skipped, so 80
 matches plus one unreadable vendored file is **exit 0 with the skip in the JSON**. This
