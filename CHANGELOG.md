@@ -118,6 +118,7 @@ checks every Ruby rewrite against the whole file before writing it.
   panicking with exit 101.
 - **A template match inside a rewritten range asks for a rerun**, exit 4, as in a `.rb` file. It
   exited 0 with the inner match unwritten.
+- **A template's `changed` entry lists its `rules`**, and the per-rule tally counts template sites.
 
 ## 0.7.0 — 2026-11-22
 

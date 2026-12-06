@@ -2153,6 +2153,8 @@ struct Audit<'a> {
 struct TemplateOutcome {
     file: String,
     sites: usize,
+    /// Sites per rule, positionally, as `Scanned::by_rule`.
+    by_rule: Vec<usize>,
     /// Why an edit could not be made. The `.rb` path reports a refusal and
     /// exits 5; this path used to `continue` past both a plan refusal and a
     /// cross-tag splice refusal, which is the one thing rwr promises never to
@@ -2769,6 +2771,7 @@ fn cmd_apply(
             let mut current = source.bytes().to_vec();
             let mut sites = 0usize;
             let mut deferred = 0usize;
+            let mut by_rule = vec![0usize; rules.len()];
             // Each beside the stitched offset it was found at, so a site a
             // finding reported can be told from what the rules missed.
             let mut residue: Vec<(usize, Residue)> = Vec::new();
@@ -3003,6 +3006,7 @@ fn cmd_apply(
                     Some(next) => {
                         sites += planned.sites;
                         deferred += planned.dropped;
+                        by_rule[index] += planned.sites;
                         current = next;
                         // `splice` placed every edit, so each maps.
                         let mut placed: Vec<rewrite::Edit> = planned
@@ -3062,6 +3066,7 @@ fn cmd_apply(
             parsed_ok.then(|| TemplateOutcome {
                 file: path.display().to_string(),
                 sites,
+                by_rule,
                 refusal,
                 // A refused template keeps its bytes: partial application of a
                 // rule set that could not finish is worse than none.
@@ -3273,7 +3278,18 @@ fn cmd_apply(
             changed.push(Changed {
                 file: outcome.file.clone(),
                 sites: outcome.sites,
-                rules: Vec::new(),
+                rules: outcome
+                    .by_rule
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| **n > 0)
+                    .filter_map(|(i, n)| {
+                        rules[i].id.as_ref().map(|id| RuleHits {
+                            rule: id.clone(),
+                            sites: *n,
+                        })
+                    })
+                    .collect(),
                 // The ERB pass drives its own scan and does not carry per-site
                 // offsets back through the fragment map yet, so a template's
                 // sites are counted and not located. Absent rather than wrong.

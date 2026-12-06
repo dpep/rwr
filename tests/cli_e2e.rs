@@ -6949,6 +6949,35 @@ fn a_deferred_template_match_asks_for_a_rerun() {
     assert_eq!(read(&dir, "a.html.erb"), "<%= [foo(1), 2] %>\n");
 }
 
+/// A template's `changed` entry names the rules that wrote it, as a `.rb`
+/// entry does, and the per-rule tally counts it.
+#[test]
+fn a_template_change_names_its_rules() {
+    let dir = files(&[
+        (
+            "a.html.erb",
+            "<%= foo(1) %>\n<%= baz(2) %>\n<%= baz(3) %>\n",
+        ),
+        ("r/a.yml", "id: a1\nmatch: foo($X)\nrewrite: bar($X)\n"),
+        ("r/b.yml", "id: b2\nmatch: baz($X)\nrewrite: qux($X)\n"),
+    ]);
+    let rules = dir.path().join("r");
+    let template = dir.path().join("a.html.erb");
+    let args = ["check", rules.to_str().unwrap(), template.to_str().unwrap()];
+    let out = rwr(&[&args[..], &["-j"]].concat());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(
+        doc["changed"][0]["rules"],
+        serde_json::json!([{"rule": "a1", "sites": 1}, {"rule": "b2", "sites": 2}]),
+        "{doc}"
+    );
+
+    let out = rwr(&args);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("b2  2 site(s)"), "{text}");
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]
