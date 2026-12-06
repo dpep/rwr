@@ -5630,6 +5630,23 @@ fn a_python_comment_after_the_last_argument_refuses_and_says_why() {
     let reason = json(&out)["refused"][0]["reason"].to_string();
     assert!(reason.contains("after the last"), "{reason}");
     assert_eq!(read(&dir, "m.py"), src);
+
+    // A comment before a capture the template drops sits between captures,
+    // not after the last one.
+    let src = "x = f(a,  # first\n      b)\n";
+    let dir = files(&[("m.py", src)]);
+    let out = rwr(&[
+        "rewrite",
+        "f($A, $B)",
+        "-r",
+        "g($A)",
+        &arg(&dir, "m.py"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let reason = json(&out)["refused"][0]["reason"].to_string();
+    assert!(reason.contains("inside the match"), "{reason}");
+    assert_eq!(read(&dir, "m.py"), src);
 }
 
 /// A method designator over Python files suggests the Python expression that

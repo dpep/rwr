@@ -70,8 +70,8 @@ pub(crate) enum Refusal {
     /// A capture's parts are not adjacent, so no one range is its text.
     Scattered { capture: String, at: usize },
     /// A comment inside the match is in no capture the template writes back.
-    /// `trailing` when it follows every capture, as one after a call's last
-    /// argument does.
+    /// `trailing` when it follows every capture the match bound, as one after a
+    /// call's last argument does.
     Commented { at: usize, trailing: bool },
     /// A template would write a quote, backslash, `#` or newline of its own
     /// into an f-string's replacement field, which Python before 3.12 rejects.
@@ -658,8 +658,17 @@ impl Site<'_, '_> {
 
     /// The source spans of the captures the template writes back.
     fn written_back(&self) -> Vec<TextRange> {
-        self.template
-            .pattern
+        self.spans(&self.template.pattern)
+    }
+
+    /// The source spans of every capture the match bound.
+    fn captured(&self) -> Vec<TextRange> {
+        self.spans(self.matched)
+    }
+
+    /// The source spans of what `pattern`'s captures bound in this match.
+    fn spans(&self, pattern: &Pattern) -> Vec<TextRange> {
+        pattern
             .vars()
             .iter()
             .filter_map(|v| self.bound(v.name.as_deref()?))
@@ -775,6 +784,7 @@ pub(crate) fn plan(
             continue;
         }
         let written = site.written_back();
+        let captured = site.captured();
         if let Some(c) = comments
             .iter()
             .filter(|c| range.contains_range(**c))
@@ -782,7 +792,7 @@ pub(crate) fn plan(
         {
             return Err(Refusal::Commented {
                 at: c.start().to_usize(),
-                trailing: !written.is_empty() && written.iter().all(|k| k.end() <= c.start()),
+                trailing: !captured.is_empty() && captured.iter().all(|k| k.end() <= c.start()),
             });
         }
         if literals.debug.iter().any(|d| d.contains_range(range)) {
