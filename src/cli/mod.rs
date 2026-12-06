@@ -2603,11 +2603,19 @@ fn cmd_apply(
             lang: "python",
             files: walked_python.len(),
             reason: if mode == Mode::Find {
-                format!(
-                    "a method designator names a Ruby method -- for a Python attribute, search \
-                     a Python expression such as `$X.{}`",
-                    designator.name
-                )
+                let suggestion = format!("$X.{}", designator.name);
+                if python::Pattern::prepare(&suggestion).is_ok() {
+                    format!(
+                        "a method designator names a Ruby method -- for a Python attribute, \
+                         search a Python expression such as `{suggestion}`"
+                    )
+                } else {
+                    format!(
+                        "a method designator names a Ruby method, and `{}` is not a Python name \
+                         -- search a Python expression instead",
+                        designator.name
+                    )
+                }
             } else {
                 "a method designator names a Ruby method, and Python renames are not supported \
                  yet"

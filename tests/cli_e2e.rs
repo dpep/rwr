@@ -5665,6 +5665,16 @@ fn a_designator_over_python_suggests_what_works() {
 
     let suggested = rwr(&["find", "$X.display_name", "--lang", "python", path]);
     assert_eq!(suggested.status.code(), Some(0), "{}", stderr(&suggested));
+
+    // A Ruby method name that is no Python name gets no suggestion to copy.
+    let out = rwr(&["find", "Account#valid?", path]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("`$X.valid?`"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("Python expression"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// Patterns Python find cannot honour are refused up front, exit 3.
