@@ -4394,3 +4394,25 @@ Python package names.
 *Reverses if:* a real workflow points one rule pack at mixed trees on purpose and finds the
 `not_searched` entry noise. Then the entry could move behind the rule pack's own declaration of the
 languages it covers, never behind a flag.
+
+## DNEXT - Rails' `tmp` and `log` are skipped at the repository root only
+
+**Decided.** `vendor` and `node_modules` stay excluded as any path component: a plugin's own
+`vendor/` holds vendored code (274 such `.rb` files on discourse, every one under
+`plugins/*/vendor/`). `tmp` and `log` are a Rails app's runtime directories and exist only at its
+root; deeper down they are source. Measured before the change, the only `.rb` files under a `tmp` or
+`log` component anywhere but the root were real code (discourse: 2, both
+`plugins/discourse-workflows/.../nodes/log/`; mastodon and rails: 0), silently skipped by every
+verb.
+
+**The anchor is the git root, falling back to the walk root.** Anchoring on the walk root alone
+would make the same file searched from `.` and skipped from `lib/nodes`, where its `log/` becomes
+the first component. So the root dirs are skipped only when the walk root *is* its repository's
+root (or is in no repository). A walk root inside the repository never reaches the root's `tmp/`
+and `log/`, and a walk root that is `tmp/` itself is searched, as a directory named on the command
+line always was. Exclusions are judged only against the walk root a path is under; against another
+root, every directory above the file counted as a component.
+
+*Reverses if:* a real repository keeps generated Ruby under a nested `tmp/` or `log/` (a Rails
+engine's `test/dummy/tmp`, say) often enough to matter. Then that path joins the list by name,
+never by widening back to any component.

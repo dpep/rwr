@@ -9,7 +9,7 @@
 //! solving a problem that does not exist).
 
 use ignore::WalkBuilder;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Directory names skipped unless `--include-vendored` is given, matched as
@@ -19,7 +19,12 @@ use std::sync::{Arc, Mutex};
 /// Rails app's tmp directory and silently excluded every file under the system
 /// temp directory too. A skipped file that is never reported is precisely the
 /// failure this design exists to avoid.
-const EXCLUDED_DIRS: &[&str] = &["vendor", "node_modules", "tmp", "log"];
+const EXCLUDED_DIRS: &[&str] = &["vendor", "node_modules"];
+
+/// A Rails app's runtime directories, skipped only as the first component
+/// below the repository root: deeper down, `log` or `tmp` is a source
+/// directory like any other. Outside a git repository the walk root stands in.
+const ROOT_EXCLUDED_DIRS: &[&str] = &["tmp", "log"];
 
 /// Specific generated files, matched by their trailing path.
 const EXCLUDED_FILES: &[&str] = &["db/schema.rb", "db/structure.sql"];
@@ -45,16 +50,36 @@ fn has_component(relative: &Path, dirs: &[&str]) -> bool {
         .any(|c| dirs.contains(&c.as_os_str().to_string_lossy().as_ref()))
 }
 
-fn is_excluded(path: &Path, root: &Path) -> bool {
+/// Whether `root` is where its repository starts -- or is in none, so that it
+/// is the only root there is.
+fn is_repo_root(root: &Path) -> bool {
+    let Ok(dir) = root.canonicalize() else {
+        return true;
+    };
+    dir.ancestors()
+        .find(|d| d.join(".git").exists())
+        .is_none_or(|top| top == dir)
+}
+
+/// `at_repo_root` is [`is_repo_root`] of `root`.
+fn is_excluded(path: &Path, root: &Path, at_repo_root: bool) -> bool {
     let relative = path.strip_prefix(root).unwrap_or(path);
     if has_component(relative, EXCLUDED_DIRS) {
+        return true;
+    }
+    if at_repo_root
+        && let Some(Component::Normal(first)) = relative
+            .components()
+            .find(|c| matches!(c, Component::Normal(_)))
+        && ROOT_EXCLUDED_DIRS.contains(&first.to_string_lossy().as_ref())
+    {
         return true;
     }
     let shown = relative.to_string_lossy().replace('\\', "/");
     EXCLUDED_FILES.iter().any(|f| shown.ends_with(f))
 }
 
-fn is_excluded_python(path: &Path, root: &Path) -> bool {
+fn is_excluded_python(path: &Path, root: &Path, _at_repo_root: bool) -> bool {
     has_component(
         path.strip_prefix(root).unwrap_or(path),
         PYTHON_EXCLUDED_DIRS,
@@ -231,7 +256,10 @@ pub(crate) fn walk_all(roots: &[String], include_vendored: bool) -> Walked {
     // "356 files were not searched" by a wide margin.
     let templates = Arc::new(Mutex::new(Vec::new()));
     let python = Arc::new(Mutex::new(Vec::new()));
-    let owned_roots: Vec<String> = roots.iter().map(|r| (*r).to_string()).collect();
+    let owned_roots: Vec<(PathBuf, bool)> = roots
+        .iter()
+        .map(|r| (PathBuf::from(r), is_repo_root(Path::new(r))))
+        .collect();
 
     builder.build_parallel().run(|| {
         let found = Arc::clone(&found);
@@ -241,8 +269,13 @@ pub(crate) fn walk_all(roots: &[String], include_vendored: bool) -> Walked {
         Box::new(move |entry| {
             if let Ok(entry) = entry {
                 let path = entry.into_path();
-                let excluded = |by: fn(&Path, &Path) -> bool| {
-                    !include_vendored && roots.iter().any(|r| by(&path, Path::new(r)))
+                // Judged only against the root the path is under: against
+                // another, every directory above the file would count.
+                let excluded = |by: fn(&Path, &Path, bool) -> bool| {
+                    !include_vendored
+                        && roots
+                            .iter()
+                            .any(|(r, top)| path.starts_with(r) && by(&path, r, *top))
                 };
                 if is_python(&path) {
                     if !excluded(is_excluded_python)
@@ -687,10 +720,16 @@ mod tests {
     #[test]
     fn vendored_paths_are_excluded_by_default() {
         let root = Path::new(".");
-        assert!(is_excluded(Path::new("./vendor/gems/foo.rb"), root));
-        assert!(is_excluded(Path::new("./tmp/cache/x.rb"), root));
-        assert!(is_excluded(Path::new("./db/schema.rb"), root));
-        assert!(!is_excluded(Path::new("./app/models/account.rb"), root));
+        let excluded = |p: &str, top: bool| is_excluded(Path::new(p), root, top);
+        assert!(excluded("./vendor/gems/foo.rb", true));
+        assert!(excluded("./plugins/x/vendor/foo.rb", false));
+        assert!(excluded("./tmp/cache/x.rb", true));
+        assert!(excluded("./log/x.rb", true));
+        assert!(excluded("./db/schema.rb", true));
+        assert!(!excluded("./app/models/account.rb", true));
+        // Below the repository root, `tmp` and `log` are source directories.
+        assert!(!excluded("./lib/nodes/log/write.rb", true));
+        assert!(!excluded("./tmp/cache/x.rb", false));
     }
 
     /// The bug this rule replaced: a substring match on `/tmp/` silently
@@ -700,7 +739,7 @@ mod tests {
     fn exclusions_match_components_relative_to_the_root() {
         let root = Path::new("/var/folders/xyz/T/rwr-fixture");
         let file = Path::new("/var/folders/xyz/T/rwr-fixture/thing.rb");
-        assert!(!is_excluded(file, root));
+        assert!(!is_excluded(file, root, true));
     }
 
     /// Decision D1 rests on Prism *reporting* what it could not parse, rather

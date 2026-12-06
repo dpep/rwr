@@ -6644,3 +6644,27 @@ fn a_ruby_refusal_with_a_place_carries_its_line() {
         "{doc}"
     );
 }
+
+/// Rails' `tmp/` and `log/` are the repository's own, at its root. A source
+/// directory that happens to be named `log` deeper down is searched, from
+/// the root or from beside it.
+#[test]
+fn only_the_repository_roots_tmp_and_log_are_skipped() {
+    let dir = files(&[
+        ("app/widget.rb", "f(1)\n"),
+        ("log/development.rb", "f(2)\n"),
+        ("tmp/cache/x.rb", "f(3)\n"),
+        ("lib/nodes/log/write.rb", "f(4)\n"),
+        ("lib/nodes/tmp/scratch.rb", "f(5)\n"),
+    ]);
+    git(dir.path(), &["init", "-q", "."]);
+    let count = |root: &str| {
+        json(&rwr(&["find", "f($X)", root, "-j"]))["matches"]
+            .as_array()
+            .map(Vec::len)
+    };
+    assert_eq!(count(dir.path().to_str().unwrap()), Some(3));
+    assert_eq!(count(&arg(&dir, "lib/nodes")), Some(2));
+    // A directory named on the command line is searched, as it always was.
+    assert_eq!(count(&arg(&dir, "tmp")), Some(1));
+}

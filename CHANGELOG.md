@@ -75,6 +75,12 @@ fixtures, printed only a plain-text error under `-j`; the document now carries i
 the same exit code. `rwr check '<pattern>'` without `-r` now says it needs a template rather than
 calling the pattern an unknown rule.
 
+**A Ruby directory named `log` or `tmp` below the repository root is searched.** Rails' `log/`
+and `tmp/` were skipped wherever they appeared in a path, so source like
+`lib/workflows/nodes/log/write.rb` was silently left out of every run. Only the repository root's
+`log/` and `tmp/` are skipped now (the walk root, outside git). A run may find sites it used to
+miss.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns
