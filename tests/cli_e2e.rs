@@ -5472,6 +5472,189 @@ fn a_directive_on_an_operator_assignment_refuses_the_rename() {
     );
 }
 
+/// Runs `rewrite Widget#size -r dimension .` in `dir`.
+fn rename_size(dir: &std::path::Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rwr"))
+        .args(["rewrite", "Widget#size", "-r", "dimension", "."])
+        .current_dir(dir)
+        .output()
+        .expect("binary runs")
+}
+
+/// An `attr_*` macro's method and its instance variable are one name: renaming
+/// the macro's symbol without `@size` leaves `dimension` reading an ivar nothing
+/// sets (D144).
+#[test]
+fn an_accessor_rename_moves_its_instance_variable() {
+    let dir = fixture(
+        "class Widget\n  attr_accessor :size\n\n  def initialize\n    @size = 1\n  end\n\n  \
+         def grow\n    @size ||= 0\n    @size += 1\n    @size + 1 if defined?(@size)\n  end\n\n  \
+         def self.build\n    @size = 3\n  end\nend\n",
+    );
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = read(&dir, "fixture.rb");
+    assert!(after.contains("attr_accessor :dimension"), "{after}");
+    assert!(after.contains("@dimension = 1"), "{after}");
+    assert!(after.contains("@dimension ||= 0"), "{after}");
+    assert!(after.contains("@dimension += 1"), "{after}");
+    assert!(
+        after.contains("@dimension + 1 if defined?(@dimension)"),
+        "{after}"
+    );
+    // A class method's `@size` is the class object's variable, not the
+    // accessor's, so it stays and is nothing to report.
+    assert!(after.contains("def self.build\n    @size = 3"), "{after}");
+    assert!(
+        !stderr(&out).contains("could not account for"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// A subclass's methods run on the same objects, so its `@size` moves too --
+/// from its own file, which names nothing but the parent.
+#[test]
+fn an_accessor_rename_moves_a_subclass_instance_variable() {
+    let dir = files(&[
+        ("widget.rb", "class Widget\n  attr_reader :size\nend\n"),
+        (
+            "gadget.rb",
+            "class Gadget < Widget\n  def initialize\n    @size = 2\n  end\nend\n",
+        ),
+    ]);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(read(&dir, "gadget.rb").contains("@dimension = 2"));
+    assert!(read(&dir, "widget.rb").contains("attr_reader :dimension"));
+}
+
+/// A reader-only macro backs its variable as surely as an accessor does.
+#[test]
+fn a_reader_rename_moves_its_instance_variable() {
+    let dir = fixture(
+        "class Widget\n  attr_reader :size\n\n  def initialize(dimension)\n    \
+         @size = dimension\n  end\nend\n",
+    );
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = read(&dir, "fixture.rb");
+    // A local of the new name is not the variable, so nothing collides.
+    assert!(
+        after.contains("def initialize(dimension)\n    @dimension = dimension"),
+        "{after}"
+    );
+}
+
+/// `instance_variable_get(:@size)` names the variable as data, which rwr does
+/// not rewrite; it is reported.
+#[test]
+fn a_reflective_instance_variable_read_is_residue() {
+    let dir = fixture(
+        "class Widget\n  attr_accessor :size\n\n  def peek\n    \
+         instance_variable_get(:@size)\n  end\nend\n",
+    );
+    let args = ["check", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(1), "{}", stderr(&text));
+    let residue = doc["residue"].as_array().expect("residue");
+    assert_eq!(residue.len(), 1, "{doc}");
+    assert_eq!(residue[0]["context"], "symbol", "{doc}");
+    assert_eq!(residue[0]["line"], 5, "{doc}");
+    assert!(stderr(&text).contains("fixture.rb:5"), "{}", stderr(&text));
+}
+
+/// A variable the class already uses under the new name would merge two
+/// variables into one; the rename refuses, from whichever file holds it.
+#[test]
+fn an_instance_variable_collision_refuses() {
+    let widget = "class Widget\n  attr_accessor :size\n\n  def initialize\n    @size = 1\n  \
+                  end\nend\n";
+    let gadget = "class Gadget < Widget\n  def reset\n    @dimension = 0\n  end\nend\n";
+    let dir = files(&[("widget.rb", widget), ("gadget.rb", gadget)]);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "widget.rb"), widget, "nothing is written");
+    assert!(stderr(&out).contains("@dimension"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("gadget.rb"), "{}", stderr(&out));
+}
+
+/// A superclass's `@size` is the same variable on every Widget, and renaming it
+/// would reach the superclass's other children: neither move is right.
+#[test]
+fn an_instance_variable_an_ancestor_uses_refuses() {
+    let base = "class Base\n  def initialize\n    @size = 1\n  end\nend\n";
+    let widget = "class Widget < Base\n  attr_reader :size\nend\n";
+    let dir = files(&[("base.rb", base), ("widget.rb", widget)]);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "widget.rb"), widget, "nothing is written");
+    assert!(stderr(&out).contains("base.rb"), "{}", stderr(&out));
+}
+
+/// A multiple assignment's target cannot be rewritten as a variable read, so
+/// the rename refuses rather than leave it behind.
+#[test]
+fn an_instance_variable_in_a_multiple_assignment_refuses() {
+    let source = "class Widget\n  attr_reader :size\n\n  def initialize\n    \
+                  @size, @n = 1, 2\n  end\nend\n";
+    let dir = fixture(source);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
+    assert!(stderr(&out).contains("line 5"), "{}", stderr(&out));
+}
+
+/// A hand-written reader names its variable by convention only, so renaming
+/// the method leaves `@size` where it is (D144).
+#[test]
+fn a_plain_def_rename_leaves_its_instance_variable() {
+    let dir = fixture(
+        "class Widget\n  def initialize\n    @size = 1\n  end\n\n  def size\n    @size\n  \
+         end\nend\n",
+    );
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = read(&dir, "fixture.rb");
+    assert!(after.contains("def dimension\n    @size\n"), "{after}");
+    assert!(after.contains("@size = 1"), "{after}");
+    assert!(
+        !stderr(&out).contains("could not account for"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// The ivar sites are counted, and reported, the same way in both planes.
+#[test]
+fn an_instance_variable_rename_agrees_across_planes() {
+    let dir = fixture(
+        "class Widget\n  attr_accessor :size\n\n  def initialize\n    @size = 1\n  end\n\n  \
+         def grow\n    @size + 1\n  end\n\n  before_save { @size }\nend\n",
+    );
+    let args = ["check", "Widget#size", "-r", "dimension", "fixture.rb"];
+    let (text, doc) = rename_both_planes(dir.path(), &args);
+    assert_eq!(text.status.code(), Some(1), "{}", stderr(&text));
+    assert_eq!(doc["changed"][0]["sites"], 3, "{doc}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("3 site(s)"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+    // A block in the class body may run on an instance or on the class; rwr
+    // cannot place it, so it is reported rather than renamed.
+    let residue = doc["residue"].as_array().expect("residue");
+    assert_eq!(residue.len(), 1, "{doc}");
+    assert_eq!(residue[0]["context"], "instance_variable", "{doc}");
+    assert_eq!(residue[0]["line"], 12, "{doc}");
+    assert!(
+        stderr(&text).contains("1 instance_variable"),
+        "{}",
+        stderr(&text)
+    );
+    assert!(stderr(&text).contains("fixture.rb:12"), "{}", stderr(&text));
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]

@@ -57,6 +57,9 @@ pub(crate) struct Match<'pr> {
     /// Whether the match sits in a singleton context -- inside `def self.x` or
     /// `class << self` -- which decides what `self` denotes.
     pub singleton: bool,
+    /// What `self` is where the match sits, which decides whose instance
+    /// variable an `@name` is.
+    pub self_is: SelfIs,
     /// Local variables whose class is known from an assignment in scope.
     ///
     /// Locals are 17.9% of rails call receivers -- the second-largest bucket --
@@ -939,8 +942,22 @@ pub(crate) enum Verdict {
 /// Why the match was in the wrong place.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ScopeMiss {
-    Inside { wanted: String, found: Vec<String> },
-    Singleton { wanted: bool },
+    Inside {
+        wanted: String,
+        found: Vec<String>,
+    },
+    Singleton {
+        wanted: bool,
+    },
+    /// An `@name` where `self` is not provably an instance of the class.
+    NotInstance {
+        found: SelfIs,
+    },
+    /// No `attr_*` the rename moves declares `name`, so `@name` is not its
+    /// variable.
+    NotBacked {
+        name: String,
+    },
 }
 
 /// Which constraint declined the binding, and what it saw.
@@ -1007,6 +1024,20 @@ pub(crate) fn verdict(
     hierarchy: &Hierarchy,
     sigs: &crate::sigs::Signatures,
 ) -> Verdict {
+    if let Some(backing) = &scope.backing {
+        if found.self_is != SelfIs::Instance {
+            return Verdict::WrongScope(ScopeMiss::NotInstance {
+                found: found.self_is,
+            });
+        }
+        if let Some(class) = &scope.inside
+            && !hierarchy.backs(class, &backing.name)
+        {
+            return Verdict::WrongScope(ScopeMiss::NotBacked {
+                name: backing.name.clone(),
+            });
+        }
+    }
     if let Some(wanted) = &scope.inside {
         let here = enclosing_class(&found.scope);
         // `same_class` rather than `==`: both sides are names of a class, and
@@ -1898,6 +1929,70 @@ pub(crate) fn lone_body_placeholder(node: &Node<'_>, prepared: &Prepared) -> Opt
     placeholder_name(only, prepared)
 }
 
+/// What `self` is at a point in the tree, as far as lexical structure says.
+///
+/// An instance variable belongs to whatever `self` is, so this decides whether
+/// `@size` is the variable an instance's `attr_reader :size` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelfIs {
+    /// A class or module body, or the top level: `self` is the class object.
+    Body,
+    /// An instance method of the enclosing class, and the blocks inside it.
+    Instance,
+    /// A class method, or a `class << self` body.
+    Singleton,
+    /// A block some call may run with another `self`: anything in a class
+    /// body (`before_save { }`, `define_method`, `scope -> { }`), and
+    /// `instance_eval`, `class_eval`, `Class.new` and kin anywhere.
+    Unknown,
+}
+
+impl SelfIs {
+    /// What `self` is inside `node`, given what it is around it.
+    ///
+    /// A block in a method body is assumed to keep `self`, as Ruby blocks do;
+    /// a DSL that `instance_exec`s a block it was handed is not visible here.
+    pub(crate) fn inside(self, node: &Node<'_>) -> SelfIs {
+        match node {
+            Node::ClassNode { .. } | Node::ModuleNode { .. } => SelfIs::Body,
+            Node::SingletonClassNode { .. } => SelfIs::Singleton,
+            Node::DefNode { .. } => match self {
+                _ if node.as_def_node().is_some_and(|d| d.receiver().is_some()) => {
+                    SelfIs::Singleton
+                }
+                SelfIs::Body | SelfIs::Instance => SelfIs::Instance,
+                other => other,
+            },
+            Node::CallNode { .. } if rebinds_self(node) => SelfIs::Unknown,
+            Node::BlockNode { .. } | Node::LambdaNode { .. } if self == SelfIs::Body => {
+                SelfIs::Unknown
+            }
+            _ => self,
+        }
+    }
+}
+
+/// Whether a call runs its block with a different `self`.
+fn rebinds_self(node: &Node<'_>) -> bool {
+    let Some(call) = node.as_call_node() else {
+        return false;
+    };
+    if !call
+        .block()
+        .is_some_and(|b| matches!(b, Node::BlockNode { .. }))
+    {
+        return false;
+    }
+    let receiver = call.receiver().and_then(|r| qualified(&r));
+    match call.name().as_slice() {
+        b"instance_eval" | b"instance_exec" | b"class_eval" | b"class_exec" | b"module_eval"
+        | b"module_exec" => true,
+        b"new" => matches!(receiver.as_deref(), Some("Class" | "Module" | "Struct")),
+        b"define" => receiver.as_deref() == Some("Data"),
+        _ => false,
+    }
+}
+
 /// The marker a singleton class body pushes onto the scope stack.
 ///
 /// Not a class name: `class << self` opens a new *context*, not a new class, so
@@ -2040,6 +2135,7 @@ pub(crate) fn search_explaining<'pr>(
         locals: HashMap::new(),
         sig_locals: HashSet::new(),
         singleton: false,
+        self_is: SelfIs::Body,
         out: Vec::new(),
         rejections: Vec::new(),
     };
@@ -2078,6 +2174,8 @@ impl Verdict {
             Verdict::Bug(_) => "rule-bug",
             Verdict::WrongScope(ScopeMiss::Inside { .. }) => "inside",
             Verdict::WrongScope(ScopeMiss::Singleton { .. }) => "singleton",
+            Verdict::WrongScope(ScopeMiss::NotInstance { .. }) => "instance",
+            Verdict::WrongScope(ScopeMiss::NotBacked { .. }) => "backing",
             Verdict::BadBinding { miss, .. } => match miss {
                 ConstraintMiss::Name { .. } => "name",
                 ConstraintMiss::NameNot { .. } => "name_not",
@@ -2125,6 +2223,18 @@ impl Verdict {
                         "a singleton method"
                     }
                 )
+            }
+            Verdict::WrongScope(ScopeMiss::NotInstance { found }) => format!(
+                "an instance variable in {}, so rwr cannot say whose it is",
+                match found {
+                    SelfIs::Body => "a class body",
+                    SelfIs::Singleton => "a class method",
+                    SelfIs::Unknown => "a block that may run with another `self`",
+                    SelfIs::Instance => "an instance method",
+                }
+            ),
+            Verdict::WrongScope(ScopeMiss::NotBacked { name }) => {
+                format!("no `attr_*` this rename moves declares `{name}`")
             }
             Verdict::BadBinding { miss, .. } => match miss {
                 ConstraintMiss::Name { actual, allowed } => match actual {
@@ -2252,6 +2362,7 @@ struct WalkState<'pr> {
     sig_locals: HashSet<String>,
     /// Inside `def self.x` or `class << self`, which decides what `self` means.
     singleton: bool,
+    self_is: SelfIs,
     out: Vec<Match<'pr>>,
     rejections: Vec<Rejection>,
 }
@@ -2287,6 +2398,7 @@ fn walk<'pr>(
             env,
             scope: state.scope.clone(),
             singleton: state.singleton,
+            self_is: state.self_is,
             locals: state.locals.clone(),
             sig_locals: state.sig_locals.clone(),
         };
@@ -2442,9 +2554,12 @@ fn walk<'pr>(
     };
 
     let outer_singleton = std::mem::replace(&mut state.singleton, inner_singleton);
+    let inner_self = state.self_is.inside(target);
+    let outer_self = std::mem::replace(&mut state.self_is, inner_self);
     for child in generated::children(target) {
         walk(pattern, &child, prepared, criteria, state);
     }
+    state.self_is = outer_self;
     state.singleton = outer_singleton;
 
     // A block's own bindings die with it, including any the body assigned to a

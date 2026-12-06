@@ -73,6 +73,11 @@ pub(crate) enum Context {
     /// that looked right. Labelling it keeps the difference visible to whoever
     /// reads the report.
     Text,
+    /// An `@name` the rename's instance variable rules could not place: in a
+    /// block that may run with another `self` (a class-body callback,
+    /// `define_method`, `instance_eval`), or in a module shared with classes
+    /// outside the rename (D144).
+    InstanceVariable,
 }
 
 /// One occurrence the rule did not account for.
@@ -252,7 +257,9 @@ pub(crate) fn scoped_to(
                 // keep a `Dynamic`, which puts it in the target class, a
                 // descendant, or a module mixed into it -- where it is a caveat
                 // worth reading. Unscoped it was 12% of a real report.
-                || (o.context != Context::Dynamic
+                // An instance variable handed to a call is still a variable,
+                // and one in an unrelated class is that class's own.
+                || (!matches!(o.context, Context::Dynamic | Context::InstanceVariable)
                     && o.via
                         .as_deref()
                         .is_some_and(|call| !DEFINERS.contains(&call.as_bytes())))
@@ -403,6 +410,26 @@ fn mentions(
     out
 }
 
+/// The variable an instance-variable node reads or writes, sigil included.
+pub(crate) fn instance_variable_name<'a>(node: &Node<'a>) -> Option<&'a [u8]> {
+    let name = match node {
+        Node::InstanceVariableReadNode { .. } => node.as_instance_variable_read_node()?.name(),
+        Node::InstanceVariableWriteNode { .. } => node.as_instance_variable_write_node()?.name(),
+        Node::InstanceVariableTargetNode { .. } => node.as_instance_variable_target_node()?.name(),
+        Node::InstanceVariableOperatorWriteNode { .. } => {
+            node.as_instance_variable_operator_write_node()?.name()
+        }
+        Node::InstanceVariableOrWriteNode { .. } => {
+            node.as_instance_variable_or_write_node()?.name()
+        }
+        Node::InstanceVariableAndWriteNode { .. } => {
+            node.as_instance_variable_and_write_node()?.name()
+        }
+        _ => return None,
+    };
+    Some(name.as_slice())
+}
+
 /// The method name a literal argument spells, if it spells one.
 ///
 /// `attr_reader :display_name` and `alias_method "new", "old"` both name
@@ -457,6 +484,11 @@ pub(crate) fn anchors(
     // hand-written `def display_name=` that the rename correctly left alone.
     if constraints.values().any(|c| c.macro_writer.is_some()) {
         return Vec::new();
+    }
+    // An instance variable is anchored on itself, sigil and all: `@size` is
+    // not a mention of the method `size`.
+    if let Some(ivar) = pattern.as_instance_variable_read_node() {
+        return vec![ivar.name().as_slice().to_vec()];
     }
     // A `def` names exactly what it renames, and is the shape a hand-written
     // rename most obviously takes. Without this the rule claimed completeness --
@@ -657,13 +689,24 @@ pub(crate) fn find(
         return Vec::new();
     }
     let covered = |start: usize| matched.iter().any(|(s, e)| start >= *s && start < *e);
+    // Prose and regexps are searched for names only: an `@name` in a sentence
+    // is already a mention of `name` there.
+    let words: Vec<Vec<u8>> = anchors
+        .iter()
+        .filter(|a| !a.starts_with(b"@"))
+        .cloned()
+        .collect();
 
     let mut out = Vec::new();
     // Depth-paired stack so each occurrence carries the lexical scope it sits
     // in, which is what lets a class-anchored rule scope its own report.
-    let mut stack: Vec<(Node<'_>, Vec<String>, Option<String>)> =
-        vec![(generated::dup(root), Vec::new(), None)];
-    while let Some((node, here, via)) = stack.pop() {
+    let mut stack: Vec<(Node<'_>, Vec<String>, Option<String>, matcher::SelfIs)> = vec![(
+        generated::dup(root),
+        Vec::new(),
+        None,
+        matcher::SelfIs::Body,
+    )];
+    while let Some((node, here, via, self_is)) = stack.pop() {
         let loc = node.location();
         let (start, end) = (loc.start_offset(), loc.end_offset());
 
@@ -703,9 +746,13 @@ pub(crate) fn find(
             let whole = string.unescaped();
             let whole = whole.trim_ascii().to_vec();
             // A string that *is* the name is a dispatch, reported below as
-            // `String`. Only the rest are mentions.
-            if !anchors.contains(&whole) {
-                out.extend(mentions(source, (from, to), anchors, matched, &here));
+            // `String`. Only the rest are mentions -- and `"@name"` is the
+            // variable's name, not prose about the method.
+            let variable = whole
+                .strip_prefix(b"@")
+                .is_some_and(|name| words.iter().any(|w| w == name));
+            if !anchors.contains(&whole) && !variable {
+                out.extend(mentions(source, (from, to), &words, matched, &here));
             }
         }
 
@@ -720,7 +767,7 @@ pub(crate) fn find(
         if let Some(regexp) = node.as_regular_expression_node() {
             let content = regexp.content_loc();
             let span = (content.start_offset(), content.end_offset());
-            out.extend(mentions(source, span, anchors, matched, &here));
+            out.extend(mentions(source, span, &words, matched, &here));
         }
 
         let mut implicit_self = false;
@@ -762,7 +809,12 @@ pub(crate) fn find(
                 .map(|d| d.name().as_slice().to_vec())
                 .filter(|v| anchors.contains(v))
                 .map(|_| Context::Definition),
-            _ => None,
+            // A class body's or class method's `@name` is the class object's
+            // own variable, a different one, so only the rest are reported.
+            _ if matches!(self_is, matcher::SelfIs::Body | matcher::SelfIs::Singleton) => None,
+            _ => instance_variable_name(&node)
+                .filter(|name| anchors.iter().any(|a| a == name))
+                .map(|_| Context::InstanceVariable),
         };
 
         let mut inner = here.clone();
@@ -818,6 +870,7 @@ pub(crate) fn find(
         // this, every `render json: { name: x }` in the corpus counted as a
         // reach for a rename of `name` -- 57% of a 15,587-entry report on
         // discourse was keyword keys.
+        let inner_self = self_is.inside(&node);
         let key_span = node
             .as_assoc_node()
             .map(|a| a.key().location())
@@ -827,7 +880,7 @@ pub(crate) fn find(
             if let Some((start, end)) = key_span {
                 let loc = child.location();
                 if loc.start_offset() == start && loc.end_offset() == end {
-                    stack.push((child, inner.clone(), None));
+                    stack.push((child, inner.clone(), None, inner_self));
                     continue;
                 }
             }
@@ -841,7 +894,7 @@ pub(crate) fn find(
                 // or the constant this subtree is being assigned to.
                 None => constant.clone().or_else(|| via.clone()),
             };
-            stack.push((child, inner.clone(), child_via));
+            stack.push((child, inner.clone(), child_via, inner_self));
         }
     }
     out.sort_by_key(|o| o.byte_start);

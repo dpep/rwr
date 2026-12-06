@@ -56,6 +56,9 @@ pub(crate) struct Hierarchy {
     /// name=` is a separate method and is left alone -- the macro is the only
     /// thing that tells the two cases apart.
     macro_writers: HashMap<String, HashSet<String>>,
+    /// Names any instance-side `attr_*` in each class body declares, reader or
+    /// writer: each reads or writes the instance variable of that name.
+    macro_attrs: HashMap<String, HashSet<String>>,
     /// `Alias = Account` -- another name for the same class.
     ///
     /// A constant alias is not inheritance and not a mixin: it is the *same*
@@ -114,6 +117,8 @@ struct Collected {
     aliases: Vec<(String, Ref)>,
     /// `(class body, name)` for every `attr_accessor` / `attr_writer` symbol.
     macro_writers: Vec<(Ref, String)>,
+    /// `(class body, name)` for every symbol any `attr_*` declares.
+    macro_attrs: Vec<(Ref, String)>,
 }
 
 impl Collected {
@@ -126,6 +131,7 @@ impl Collected {
         self.self_extended.extend(other.self_extended);
         self.aliases.extend(other.aliases);
         self.macro_writers.extend(other.macro_writers);
+        self.macro_attrs.extend(other.macro_attrs);
     }
 
     /// Every constant name this file saw, declared or referred to.
@@ -184,16 +190,20 @@ fn extends_itself(node: &Node<'_>) -> bool {
     }
 }
 
-/// The names an `attr_accessor` / `attr_writer` call declares a writer for.
-///
-/// `attr_reader` is left out because it declares none, and `attr` because its
-/// second argument decides (`attr :x, true`) and that argument is not a name --
-/// the same reason `DEFINERS` never labels it either way.
-fn macro_writer_names(node: &Node<'_>) -> Vec<String> {
+/// The macros that declare a writer: `attr_reader` declares none, and `attr`
+/// leaves it to a second argument (`attr :x, true`) that is not a name -- the
+/// same reason `DEFINERS` never labels it either way.
+const WRITER_MACROS: &[&[u8]] = &[b"attr_accessor", b"attr_writer"];
+
+/// Every `attr_*`: each reads or writes the instance variable it names.
+const ATTR_MACROS: &[&[u8]] = &[b"attr", b"attr_reader", b"attr_accessor", b"attr_writer"];
+
+/// The symbols a call to one of `macros` declares.
+fn macro_names(node: &Node<'_>, macros: &[&[u8]]) -> Vec<String> {
     let Some(call) = node.as_call_node() else {
         return Vec::new();
     };
-    if !matches!(call.name().as_slice(), b"attr_accessor" | b"attr_writer") {
+    if call.receiver().is_some() || !macros.contains(&call.name().as_slice()) {
         return Vec::new();
     }
     call.arguments()
@@ -368,14 +378,15 @@ fn links(root: &Node<'_>) -> Collected {
             // D98 caught in the macro rules themselves.
             && scope.last().map(String::as_str) != Some(SINGLETON)
         {
-            for name in macro_writer_names(&node) {
-                out.macro_writers.push((
-                    Ref {
-                        written: host.clone(),
-                        enclosing: None,
-                    },
-                    name,
-                ));
+            let host = || Ref {
+                written: host.clone(),
+                enclosing: None,
+            };
+            for name in macro_names(&node, WRITER_MACROS) {
+                out.macro_writers.push((host(), name));
+            }
+            for name in macro_names(&node, ATTR_MACROS) {
+                out.macro_attrs.push((host(), name));
             }
         }
         for child in generated::children(&node) {
@@ -646,6 +657,12 @@ impl Hierarchy {
                 .or_default()
                 .insert(name.clone());
         }
+        for (host, name) in &all.macro_attrs {
+            h.macro_attrs
+                .entry(h.resolve(host))
+                .or_default()
+                .insert(name.clone());
+        }
         h.self_extended = all
             .self_extended
             .iter()
@@ -713,6 +730,32 @@ impl Hierarchy {
             names.contains(name)
                 && (self.descends_from(class, host) || self.may_rename_into(host, class))
         })
+    }
+
+    /// Whether a rename anchored on `class` moves an `attr_*` declaring `name`
+    /// -- in `class`, a descendant, or a module only they include, which is
+    /// where the macro rules reach -- so that `@name` moves with it (D144).
+    pub(crate) fn backs(&self, class: &str, name: &str) -> bool {
+        self.macro_attrs.iter().any(|(host, names)| {
+            names.contains(name)
+                && (self.descends_from(host, class) || self.may_rename_into(host, class))
+        })
+    }
+
+    /// Whether instance methods written in `here` also run on objects a rename
+    /// anchored on `class` does not cover: `here` is a strict ancestor of
+    /// `class`, or a module included into `class`'s line that
+    /// [`may_rename_into`](Self::may_rename_into) declines.
+    pub(crate) fn reaches_beyond(&self, here: &str, class: &str) -> bool {
+        if self.descends_from(class, here) {
+            return !self.same_class(here, class);
+        }
+        let module = self.canonical(here);
+        !self.may_rename_into(here, class)
+            && self.included.iter().any(|(host, modules)| {
+                modules.contains(&module)
+                    && (self.descends_from(host, class) || self.descends_from(class, host))
+            })
     }
 
     /// The modules that refine `class`.

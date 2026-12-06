@@ -509,6 +509,19 @@ pub(crate) struct Scope {
     /// override's definition as well as the original's.
     #[serde(default)]
     pub subclasses: Option<bool>,
+
+    /// The match is the instance variable an `attr_*` macro reads or writes,
+    /// so it moves only where the rename moves such a macro (D144). Not a key
+    /// a rule file can reach: the designator is the only thing that asks it.
+    #[serde(skip)]
+    pub backing: Option<Backing>,
+}
+
+/// The `attr_*` name whose instance variable a rename carries, and its new name.
+#[derive(Debug, Clone)]
+pub(crate) struct Backing {
+    pub name: String,
+    pub new: String,
 }
 
 #[derive(Debug)]
@@ -834,6 +847,7 @@ impl MethodRename {
             inside: class.map(str::to_string),
             singleton: None,
             subclasses: Some(true),
+            backing: None,
         };
         let receiver = || {
             let mut c = HashMap::new();
@@ -864,6 +878,7 @@ impl MethodRename {
             inside: class.map(str::to_string),
             singleton: Some(singleton),
             subclasses: Some(true),
+            backing: None,
         };
         let definitions = match kind {
             Kind::Instance => vec![Rule {
@@ -1010,6 +1025,35 @@ impl MethodRename {
                     constraints: op_constraints.clone(),
                     ..Default::default()
                 });
+            }
+            // An `attr_*` macro's method and its instance variable are one
+            // name, so moving the symbol without `@name` leaves the reader
+            // reading a variable nothing sets (D144). Gated in the matcher on
+            // the hierarchy holding such a macro, because a hand-written `def`
+            // names its variable by convention only.
+            let new_is_a_variable = new
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if new_is_a_variable {
+                let scope = Scope {
+                    backing: Some(Backing {
+                        name: name.to_string(),
+                        new: new.to_string(),
+                    }),
+                    ..in_singleton(false)
+                };
+                let shapes = std::iter::once(String::new())
+                    .chain(std::iter::once(" = $V".to_string()))
+                    .chain(OPERATOR_ASSIGNMENTS.iter().map(|op| format!(" {op} $V")));
+                for rest in shapes {
+                    rules.push(Rule {
+                        pattern: format!("@{name}{rest}"),
+                        rewrite: Some(format!("@{new}{rest}")),
+                        scope: scope.clone(),
+                        ..Default::default()
+                    });
+                }
             }
         }
         // `*$A` for the same reason the call rule takes it: `send` forwards the
@@ -1164,6 +1208,7 @@ impl MethodRename {
                     inside: class.map(str::to_string),
                     singleton: Some(kind == Kind::Class),
                     subclasses: Some(true),
+                    backing: None,
                 },
                 ..Default::default()
             });

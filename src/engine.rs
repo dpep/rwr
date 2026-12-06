@@ -162,6 +162,9 @@ pub(crate) struct Engine {
     anchor: Option<String>,
     /// Per rule, the identifiers its template introduces.
     introduced: Vec<Vec<String>>,
+    /// The instance variables the rule set renames behind an `attr_*`, with
+    /// the class each rename is anchored on (D144).
+    ivars: Vec<(String, rule::Backing)>,
 }
 
 /// The local variables a scope declares, with the byte range it covers.
@@ -213,6 +216,80 @@ fn shadowed(scopes: &[(usize, usize, Vec<String>)], offset: usize, name: &str) -
         .iter()
         .filter(|(start, end, _)| offset >= *start && offset < *end)
         .any(|(_, _, locals)| locals.iter().any(|l| l == name))
+}
+
+/// Why this source cannot take the rename of `@name` behind an `attr_*`, if it
+/// cannot (D144), as the offset to report and the reason.
+///
+/// Three ways, each a variable the rename could neither move nor leave: the new
+/// name is already a variable of an instance the rename covers, so the two would
+/// merge; the old one is a multiple-assignment target, which no template can
+/// rewrite; or it is used where the code also runs on instances outside the
+/// rename -- an ancestor, or a module included beyond it.
+fn ivar_conflict(
+    root: &ruby_prism::Node<'_>,
+    class: &str,
+    backing: &rule::Backing,
+    hierarchy: &crate::hierarchy::Hierarchy,
+) -> Option<(usize, String)> {
+    use matcher::SelfIs;
+    let old = format!("@{}", backing.name);
+    let new = format!("@{}", backing.new);
+    let mut found: Option<(usize, String)> = None;
+    let mut stack = vec![(
+        crate::pattern::generated::dup(root),
+        Vec::<String>::new(),
+        SelfIs::Body,
+    )];
+    while let Some((node, scope, self_is)) = stack.pop() {
+        if let Some(name) = residue::instance_variable_name(&node)
+            // A class body's or class method's `@name` is the class object's.
+            && matches!(self_is, SelfIs::Instance | SelfIs::Unknown)
+            && let Some(here) = matcher::enclosing_class(&scope)
+        {
+            let covered = hierarchy.same_class(&here, class)
+                || hierarchy.descends_from(&here, class)
+                || hierarchy.may_rename_into(&here, class);
+            let beyond = !covered && hierarchy.reaches_beyond(&here, class);
+            let reason = if name == new.as_bytes() && (covered || beyond) {
+                Some(format!(
+                    "`{new}` is already an instance variable of {here}, so renaming `{old}` \
+                     to it would merge the two"
+                ))
+            } else if name == old.as_bytes() && beyond {
+                Some(format!(
+                    "`{old}` is also used by {here}, whose methods run on objects outside \
+                     this rename, so it can neither move nor stay"
+                ))
+            } else if name == old.as_bytes()
+                && covered
+                && self_is == SelfIs::Instance
+                && matches!(node, ruby_prism::Node::InstanceVariableTargetNode { .. })
+            {
+                Some(format!(
+                    "`{old}` is a multiple-assignment target, which rwr cannot rename; \
+                     split the assignment and rerun"
+                ))
+            } else {
+                None
+            };
+            let start = node.location().start_offset();
+            if let Some(reason) = reason
+                && found.as_ref().is_none_or(|(at, _)| start < *at)
+            {
+                found = Some((start, reason));
+            }
+        }
+        let mut inner = scope.clone();
+        if let Some(name) = matcher::scope_name_of(&node) {
+            inner.push(name);
+        }
+        let inner_self = self_is.inside(&node);
+        for child in crate::pattern::generated::children(&node) {
+            stack.push((child, inner.clone(), inner_self));
+        }
+    }
+    found
 }
 
 /// Whether a source activates any of `modules` with `using`.
@@ -469,6 +546,11 @@ impl Engine {
                 let Some(template) = r.rewrite.as_deref() else {
                     return Vec::new();
                 };
+                // `@dimension` is not the local `dimension`; its collisions
+                // are `ivar_conflict`'s.
+                if r.scope.backing.is_some() {
+                    return Vec::new();
+                }
                 let had = prefilter::required(&r.pattern);
                 prefilter::required(template)
                     .into_iter()
@@ -494,9 +576,23 @@ impl Engine {
             .collect();
 
         let anchor = rules.iter().find_map(rule::Rule::class_anchor);
+        let mut ivars: Vec<(String, rule::Backing)> = Vec::new();
+        for r in &rules {
+            // Nothing to collide with or split when nothing is renamed.
+            if let (Some(backing), Some(class)) = (&r.scope.backing, &r.scope.inside)
+                && r.rewrite.is_some()
+                && backing.name != backing.new
+                && !ivars
+                    .iter()
+                    .any(|(c, b)| c == class && b.name == backing.name)
+            {
+                ivars.push((class.clone(), backing.clone()));
+            }
+        }
         Ok(Engine {
             anchor,
             introduced,
+            ivars,
             rules,
             prepareds,
             contained,
@@ -554,6 +650,11 @@ impl Engine {
     /// is enough to need the file.
     pub(crate) fn may_contribute(&self, bytes: &[u8]) -> bool {
         self.filters.iter().any(|f| f.may_contribute(bytes))
+            // A file holding only the new variable name can still refuse the
+            // rename (`ivar_conflict`).
+            || self.ivars.iter().any(|(_, b)| {
+                memchr::memmem::find(bytes, format!("@{}", b.new).as_bytes()).is_some()
+            })
     }
 
     /// Whether a source may hold a directive naming one of these rules, so
@@ -698,6 +799,21 @@ impl Engine {
                             "`using {module}` refines {anchor} here, so a call may be \
                              dispatching to the refinement rather than the class"
                         )));
+                    }
+                }
+
+                if next == 0 {
+                    for (class, backing) in &self.ivars {
+                        if ctx.hierarchy.backs(class, &backing.name)
+                            && let Some((start, why)) =
+                                ivar_conflict(&parsed.node(), class, backing, &ctx.hierarchy)
+                        {
+                            let (line, _) = source::line_col(bytes, start);
+                            return ScanOutcome::Refused(Refusal {
+                                line: Some(line),
+                                reason: format!("line {line}: {why}"),
+                            });
+                        }
                     }
                 }
 
@@ -1160,6 +1276,12 @@ impl Engine {
             if anchors.is_empty() {
                 continue;
             }
+            // A variable the rename does not carry is nobody's residue.
+            if let (Some(backing), Some(class)) = (&rule.scope.backing, &rule.scope.inside)
+                && !ctx.hierarchy.backs(class, &backing.name)
+            {
+                continue;
+            }
             let mut occurrences = residue::find(&parsed.node(), &anchors, reported, current);
             // A node the rule rewrote is accounted for -- a `def` whose name it
             // kept still carries the anchor. Exact span only, so a recursive
@@ -1168,7 +1290,13 @@ impl Engine {
             // Comments live beside the tree, not in it, so they need their own
             // pass -- and a rename that leaves `# returns the display_name`
             // behind has left something stale that this report should name.
-            occurrences.extend(residue::in_comments(&parsed, &anchors, current));
+            // `# sets @size` is already a comment naming `size`.
+            let words: Vec<Vec<u8>> = anchors
+                .iter()
+                .filter(|a| !a.starts_with(b"@"))
+                .cloned()
+                .collect();
+            occurrences.extend(residue::in_comments(&parsed, &words, current));
             // Each rule scopes by *its own* class. Taking the set's first meant
             // a pack of two renames reported everything against the first one's
             // class and dropped the second's entirely.

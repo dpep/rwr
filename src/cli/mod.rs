@@ -1040,6 +1040,7 @@ fn report_residue(residues: &[Residue]) {
         ("comment", residue::Context::Comment),
         ("prose", residue::Context::Prose),
         ("dynamic", residue::Context::Dynamic),
+        ("instance_variable", residue::Context::InstanceVariable),
     ]
     .iter()
     .filter_map(|(label, context)| match count(*context) {
