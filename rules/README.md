@@ -245,7 +245,7 @@ match: $R.where($C).size
 ```
 
 ```
-1 finding(s) for review, no edit proposed:
+1 finding(s), no edit proposed:
 
   performance/relation-size — `.size` on a relation queries when unloaded…
     app/models/company.rb:14:5: total = Company.where(active: true).size
