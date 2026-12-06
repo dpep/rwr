@@ -2361,6 +2361,8 @@ fn cmd_apply(
 
     let skipped = std::sync::atomic::AtomicUsize::new(0);
     let unparsed: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    // Apart from Ruby's, so text output names the language that did not parse.
+    let python_unparsed: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let unreadable: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let scanning = profile::now();
     let outcomes: Vec<Outcome> = files
@@ -2743,7 +2745,7 @@ fn cmd_apply(
                             .map(|(changed, absolute)| crate::engine::Only { changed, absolute });
                         match py.scan(&file, &bytes, only, common.explain) {
                             crate::engine::ScanOutcome::Unparseable => {
-                                note(&unparsed, path);
+                                note(&python_unparsed, path);
                                 None
                             }
                             crate::engine::ScanOutcome::Quiet => None,
@@ -2816,8 +2818,16 @@ fn cmd_apply(
 
     let mut unparsed = unparsed.into_inner().unwrap_or_default();
     unparsed.sort();
+    let mut python_unparsed = python_unparsed.into_inner().unwrap_or_default();
+    python_unparsed.sort();
     let mut unreadable = unreadable.into_inner().unwrap_or_default();
     unreadable.sort();
+    // One list in the document, as `find` gives it: each path names its language.
+    let every_unparsed: Vec<String> = {
+        let mut all: Vec<String> = unparsed.iter().chain(&python_unparsed).cloned().collect();
+        all.sort();
+        all
+    };
 
     let suppressed: Vec<crate::suppress::Suppressed> = every()
         .flat_map(|o| o.scanned.suppressed.iter().cloned())
@@ -2890,6 +2900,7 @@ fn cmd_apply(
             report_rejections(&rejections);
             report_suppressions(&suppressed, &stale, &unknown, &malformed, &in_templates);
             report_unread(&unparsed, &unreadable);
+            report_unparsed(&python_unparsed, "Python");
             report_residue(&left_over);
             // Only the templates that fell back: one rwr parsed has real
             // evidence and does not belong in a paragraph about guesses.
@@ -2922,7 +2933,7 @@ fn cmd_apply(
                         unseen: Unseen {
                             template_residue: &left_over_text,
                             templates_skipped,
-                            unparsed: &unparsed,
+                            unparsed: &every_unparsed,
                             unreadable: &unreadable,
                         },
                         interpreted: designator,
@@ -2962,7 +2973,7 @@ fn cmd_apply(
                     // claimed a blind spot over files rwr had in fact parsed --
                     // and claimed it in the plane where an agent acts.
                     templates_skipped,
-                    unparsed: &unparsed,
+                    unparsed: &every_unparsed,
                     unreadable: &unreadable,
                 },
             };

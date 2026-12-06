@@ -6165,3 +6165,25 @@ fn python_skips_vendor_but_not_ordinary_package_names() {
     ]);
     assert_eq!(json(&out)["changed"].as_array().unwrap().len(), 4);
 }
+
+/// An unparseable `.py` is a Python file that did not parse, in `check` and
+/// `rewrite` as in `find`, and stays in `unparsed`.
+#[test]
+fn an_unparsed_python_file_is_labelled_python() {
+    let dir = files(&[("a.py", "def (:\nold(a)\n"), ("b.rb", "old(\n")]);
+    let path = dir.path().to_str().unwrap();
+    for verb in ["check", "rewrite"] {
+        let out = rwr(&[verb, "old($X)", "-r", "new($X)", path]);
+        let err = stderr(&out);
+        assert!(
+            err.contains("1 Python file(s) did not parse"),
+            "{verb}: {err}"
+        );
+        assert!(
+            err.contains("1 Ruby file(s) did not parse"),
+            "{verb}: {err}"
+        );
+        let out = rwr(&[verb, "old($X)", "-r", "new($X)", path, "-j"]);
+        assert_eq!(json(&out)["unparsed"].as_array().unwrap().len(), 2);
+    }
+}
