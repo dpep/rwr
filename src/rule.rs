@@ -530,6 +530,14 @@ pub(crate) enum RuleError {
     },
 }
 
+/// A rule message as an inline rule's author reads it: they typed a pattern and
+/// `-r`, not a file with `match:` and `rewrite:` keys.
+pub(crate) fn inline_wording(message: &str) -> String {
+    message
+        .replace("`rewrite:`", "`-r`")
+        .replace("`match:`", "the pattern")
+}
+
 impl std::fmt::Display for RuleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1186,7 +1194,9 @@ impl Rule {
                 path: id.clone(),
                 message: what,
             },
-            None => RuleError::Inline { message: what },
+            None => RuleError::Inline {
+                message: inline_wording(&what),
+            },
         };
         let known = |name: &str| bound.iter().any(|b| *b == name.trim_start_matches('$'));
 

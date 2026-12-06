@@ -144,7 +144,7 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
     // Only an inline rule has no id, and its argument is the whole rule.
     let complain = |what: String| match &rule.id {
         Some(id) => format!("{id} is not a rule: {what}"),
-        None => what,
+        None => rule::inline_wording(&what),
     };
     if let Some(key) = rule.ruby_only_key() {
         return Err(complain(format!(
@@ -579,7 +579,7 @@ mod tests {
         let inline = engine("lang: python\nmatch: f($X)\nrewrite: ''\n")
             .err()
             .unwrap();
-        assert!(inline.starts_with("an empty `rewrite:`"), "{inline}");
+        assert!(inline.starts_with("an empty `-r`"), "{inline}");
     }
 
     /// A rule whose template is its pattern changes no byte of any file.

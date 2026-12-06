@@ -6883,3 +6883,39 @@ fn a_template_refusal_names_the_template_line() {
     );
     assert!(reason.contains("line 4:7"), "{reason}");
 }
+
+/// An inline rule's messages name the flag the user typed, not a rule file's
+/// keys -- in Ruby and in Python.
+#[test]
+fn an_inline_template_error_names_the_flag() {
+    let ruby = files(&[("a.rb", "f(1)\n")]);
+    let out = rwr(&[
+        "check",
+        "f($X)",
+        "-r",
+        "g($Y)",
+        ruby.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("`-r` uses $Y"), "{err}");
+    assert!(
+        !err.contains("`rewrite:`") && !err.contains("`match:`"),
+        "{err}"
+    );
+
+    let python = files(&[("a.py", "f(1)\n")]);
+    let out = rwr(&[
+        "check",
+        "f($X)",
+        "-r",
+        "g(_)",
+        python.path().to_str().unwrap(),
+    ]);
+    let err = stderr(&out);
+    assert!(err.contains("`-r`"), "{err}");
+    assert!(
+        !err.contains("`rewrite:`") && !err.contains("`match:`"),
+        "{err}"
+    );
+}
