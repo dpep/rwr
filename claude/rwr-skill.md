@@ -603,7 +603,7 @@ vulnerability, and Code Scanning files it as one. See `docs/github-actions.md`.
 | 0 | matched (`find`) / nothing to change (`check`) / applied (`rewrite`) |
 | 1 | no match (`find`) / there is work to do (`check`) |
 | 2 | usage error |
-| 3 | the pattern or rule is wrong — including an unknown field, a constraint on a capture the pattern never binds, or a template metavariable that was never captured |
+| 3 | the pattern or rule is wrong — including an unknown field, a constraint on a capture the pattern never binds, or a template metavariable that was never captured. Also a run that searched nothing in scope (a Ruby rule pack or `Account#name` over Python files only); `not_searched` says which files and why |
 | 4 | retryable — an edit sat inside a wider one; **run again** |
 | 5 | refused — the request cannot be answered honestly, and zero edits were made. All three verbs |
 

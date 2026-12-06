@@ -224,7 +224,7 @@ Exit codes, which a caller can branch on before parsing any output:
 | 0 | matched | clean | applied, or nothing to do |
 | 1 | no match | work to do | — |
 | 2 | error | error | error |
-| 3 | the rule is wrong | the rule is wrong | the rule is wrong |
+| 3 | the rule is wrong, or nothing in scope was searched | the same | the same |
 | 4 | — | — | retryable — rerun makes progress |
 | 5 | refused — needs judgement | refused | refused |
 

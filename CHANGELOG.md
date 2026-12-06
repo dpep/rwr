@@ -49,6 +49,12 @@ failure kind `invalid_python`.
 where the reason names one. Before, a refused file was named only on stderr, and `-j` showed an
 empty `changed` with exit 5. A rename refused whole now also prints its document under `-j`.
 
+**A run that searched nothing in scope exits 3.** A Ruby rule pack over Python files only, or a
+method designator like `Account#name` over Python files only, used to print nothing and exit 0 (1
+under `find`). It now names the files it did not search, in text and in `not_searched`, and exits 3
+under every verb. A rule set run over a mixed tree names the files of the language it has no rule
+for. A scope with no files at all is unchanged.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns

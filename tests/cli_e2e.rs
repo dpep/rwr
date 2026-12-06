@@ -6268,3 +6268,83 @@ fn a_whole_rename_refusal_is_in_the_json_document() {
         assert_eq!(read(&dir, "a_call.rb"), call, "{verb} wrote nothing");
     }
 }
+
+const RETURN_NIL: &str = "id: r/return-nil\nmatch: return nil\nrewrite: return\n";
+
+/// A rule set with no rule for a language whose files are in scope says so,
+/// and a run that searched nothing at all is not a clean run: exit 3, with
+/// the files it did not search named in text and JSON (D133's rule).
+#[test]
+fn a_rule_set_that_searches_nothing_in_scope_says_so() {
+    let dir = files(&[
+        ("rb.yml", RETURN_NIL),
+        ("py.yml", HAS_KEY),
+        ("app/legacy.py", "x = d.has_key(k)\n"),
+        ("lib/w.rb", "def a\n  return nil\nend\n"),
+    ]);
+    // Ruby rules over a Python file named explicitly, and over a Python-only directory.
+    for target in ["app/legacy.py", "app"] {
+        for verb in ["check", "rewrite"] {
+            let out = rwr(&[verb, &arg(&dir, "rb.yml"), &arg(&dir, target)]);
+            assert_eq!(out.status.code(), Some(3), "{verb} {target}");
+            let err = stderr(&out);
+            assert!(err.contains("1 Python file(s) not searched"), "{err}");
+            assert!(err.contains("nothing in scope was searched"), "{err}");
+
+            let out = rwr(&[verb, &arg(&dir, "rb.yml"), &arg(&dir, target), "-j"]);
+            assert_eq!(out.status.code(), Some(3), "{verb} {target}");
+            let doc = json(&out);
+            assert_eq!(doc["languages"], serde_json::json!([]), "{doc}");
+            assert_eq!(doc["not_searched"][0]["lang"], "python", "{doc}");
+            assert_eq!(doc["not_searched"][0]["files"], 1, "{doc}");
+        }
+    }
+    assert_eq!(read(&dir, "app/legacy.py"), "x = d.has_key(k)\n");
+
+    // And the mirror: a Python rule over Ruby only.
+    let out = rwr(&["check", &arg(&dir, "py.yml"), &arg(&dir, "lib"), "-j"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert_eq!(json(&out)["not_searched"][0]["lang"], "ruby");
+
+    // No files at all is a search of nothing, not a refusal -- `--diff` with
+    // nothing changed lands here.
+    std::fs::create_dir_all(dir.path().join("empty")).expect("mkdir");
+    for rule in ["rb.yml", "py.yml"] {
+        let out = rwr(&["check", &arg(&dir, rule), &arg(&dir, "empty")]);
+        assert_eq!(out.status.code(), Some(0), "{rule}: {}", stderr(&out));
+    }
+
+    // A mixed tree searches Ruby and names the Python file it did not.
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "rb.yml"),
+        dir.path().to_str().unwrap(),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["languages"], serde_json::json!(["ruby"]), "{doc}");
+    assert_eq!(doc["not_searched"][0]["lang"], "python", "{doc}");
+}
+
+/// A method designator names a Ruby method. Over Python files only it has
+/// searched nothing, and all three verbs say so the same way.
+#[test]
+fn a_designator_over_python_only_searches_nothing_under_every_verb() {
+    let dir = files(&[("m.py", "x = Account.objects.all()\n")]);
+    let path = dir.path().to_str().unwrap();
+    for args in [
+        vec!["find", "Account#objects", path],
+        vec!["check", "Account#objects", "-r", "manager", path],
+        vec!["rewrite", "Account#objects", "-r", "manager", path],
+    ] {
+        let out = rwr(&args);
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("1 Python file(s) not searched"));
+    }
+    assert_eq!(read(&dir, "m.py"), "x = Account.objects.all()\n");
+    // `--lang ruby` puts the Python file out of scope: a search of no files.
+    let out = rwr(&["find", "Account#objects", path, "--lang", "ruby"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("not searched"), "{}", stderr(&out));
+}

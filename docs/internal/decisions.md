@@ -4330,3 +4330,38 @@ parse) and maps attribution back to the file's rule order, so D130 holds.
 *Reverses if:* whole-site re-rendering turns out to rewrite layout people care about often enough
 to block adoption -- then a minimal, field-wise diff replaces it, keeping both verifications. Or a
 real rule needs `contains:`/`same_name_as:`, which only need porting.
+
+## DNEXT - The account across languages: every refusal in the document, searching nothing is exit 3
+
+**Decided.** Amends D133 and D135 where a mixed or one-language run could end looking clean
+while it had done less than asked.
+
+**Every refusal reaches `-j`.** `refused: [{file, line?, reason}]` on every verb's document
+(schema 9), Ruby and Python alike. A refused file was named only on stderr, so a script saw an
+empty `changed` and exit 5 with no account of where or why. `line` is read from the place a reason
+opens with -- both engines write `line N[:C]` first -- and is absent when a reason names its place
+mid-sentence: a guessed line is worse than none. A rename refused whole (D110, D120) no longer
+returns before the report: it writes nothing, emits its document with `changed` empty, and lists
+the files or directives that caused it.
+
+**A rule set says which languages it had no rule for.** A rule file holds one language (D135), so
+a Ruby pack over a tree with Python files leaves those files unsearched. They are counted under
+`not_searched` with the reason, the same entry an inline pattern gets. A language with no files in
+scope is still never mentioned, so a Ruby-only repository's output is unchanged.
+
+**Searching nothing in scope is exit 3 under every verb.** D133 already made it a pattern error for
+an inline pattern valid nowhere in scope; it now holds for a rule set with no rule for any language
+present and for a method designator over Python files only, which exited 0 under `check`/`rewrite`
+and 1 under `find`. The document is still emitted, with `languages: []` and the files in
+`not_searched`, followed by "nothing in scope was searched" on stderr. Searched-and-found-nothing
+keeps its verb's clean code. No files at all is not this case: it searches nothing because there is
+nothing, which is how `--diff` with no changes must read. `find --lang ruby` puts Python files out
+of scope, so a designator there no longer counts them.
+
+**`vendor/` is skipped for Python too.** It holds vendored code in any language, and a Ruby app's
+`vendor/bundle` can ship `.py` files. `tmp` and `log` stay Ruby-only, since they are ordinary
+Python package names.
+
+*Reverses if:* a real workflow points one rule pack at mixed trees on purpose and finds the
+`not_searched` entry noise. Then the entry could move behind the rule pack's own declaration of the
+languages it covers, never behind a flag.

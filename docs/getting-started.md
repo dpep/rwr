@@ -336,7 +336,7 @@ move the exit code, so it never fails the gate on its own.
 | 0 | matched (`find`) / clean (`check`) / ran (`rewrite`) |
 | 1 | no match (`find`) / there is work to do (`check`) |
 | 2 | usage or I/O error, a path that does not exist included |
-| 3 | the pattern or rule is wrong |
+| 3 | the pattern or rule is wrong, or nothing in scope was searched |
 | 4 | retryable — an edit sat inside a wider one; **run again** |
 | 5 | refused — ambiguity, and zero edits were made |
 

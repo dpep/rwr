@@ -44,8 +44,8 @@ is the reason to prefer them in any script.
 - **Every `find` row and every `findings` row carries `lang`** (`ruby` or `python`), and every
   document says what it covered by language (schema 8; `find` since 7): `languages` lists the
   languages searched, `not_searched` gives `{lang, files, reason}` for each language whose files
-  are in scope but were not searched (an inline pattern or template not valid there, or a
-  designator naming a Ruby method), and `not_computed` gives `{lang, what}` for accounting a
+  are in scope but were not searched (an inline pattern or template not valid there, a
+  designator naming a Ruby method, or a rule set with no rule for that language), and `not_computed` gives `{lang, what}` for accounting a
   searched language does not have yet (Python `residue` under `find`). A language with no files
   in scope is never mentioned.
 - **Every refusal is in the document** (schema 9): `refused` lists `{file, line?, reason}` for each
@@ -82,6 +82,11 @@ and no definition, so the edit it made is real but the rename is not finished. O
 applied whatever there was to apply is success; falling short is 4 or 5. `each_verb_keeps_its_polarity`
 pins both halves. The cost is that a caller cannot tell "rewrote nothing" from "rewrote
 everything" by status alone — it has to read the output, which is the trade the polarity buys.
+
+`3` also covers a run that **searched nothing in scope**: files are there, and no language the
+argument can search has any (a Ruby rule pack over Python files, a method designator over Python
+only). The document is still emitted, with `languages: []` and the files under `not_searched`. A
+scope with no files at all is not this case.
 
 `3` separates a **pattern** parse failure from a **source file** parse failure — jq splits
 compile-time from runtime errors the same way, and the two need different responses: fix the

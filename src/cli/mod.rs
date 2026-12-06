@@ -526,7 +526,7 @@ pub fn run() -> ExitCode {
             Mode::Check,
             &cli.common,
             out,
-            false,
+            true,
         ),
         Command::Rewrite {
             rule,
@@ -540,7 +540,7 @@ pub fn run() -> ExitCode {
             Mode::Rewrite,
             &cli.common,
             out,
-            false,
+            true,
         ),
     }
 }
@@ -2034,9 +2034,9 @@ fn cmd_apply(
     mode: Mode,
     common: &Common,
     out: Output,
-    // `find` with a designator: name the Python files in scope, which a Ruby
-    // method's rule set does not search.
-    note_python: bool,
+    // Whether Python files count as in scope: false only under `find --lang
+    // ruby`, where a language not asked for is never mentioned.
+    python_in_scope: bool,
 ) -> ExitCode {
     let write = mode == Mode::Rewrite;
     // The reading taken, when the argument named a method rather than a shape.
@@ -2303,7 +2303,7 @@ fn cmd_apply(
     // Which languages run. With no files at all, Ruby stands in, so an empty
     // scope gives the error it always did (D133).
     let has_ruby = !walked_ruby.is_empty() || !walked_templates.is_empty();
-    let has_python = !walked_python.is_empty();
+    let has_python = python_in_scope && !walked_python.is_empty();
     let present_ruby = has_ruby || !has_python;
     let ruby_error = ruby_engine.as_ref().and_then(|e| e.as_ref().err());
     let python_error = python_engine.as_ref().and_then(|e| e.as_ref().err());
@@ -2338,7 +2338,7 @@ fn cmd_apply(
     }
     // A method designator names a Ruby method: say how many Python files its
     // rule set did not read, rather than letting them look searched.
-    if (note_python || designator.is_some()) && has_python {
+    if designator.is_some() && has_python {
         not_searched.push(NotSearched {
             lang: "python",
             files: walked_python.len(),
@@ -2352,6 +2352,30 @@ fn cmd_apply(
             .to_string(),
         });
     }
+    // A rule file holds one language, so a set can lack a language whose files
+    // are here. Said rather than left looking searched: a Ruby pack pointed at
+    // a Python tree otherwise reads exactly like a clean one.
+    if !inline && designator.is_none() {
+        if has_python && python_engine.is_none() {
+            not_searched.push(NotSearched {
+                lang: "python",
+                files: walked_python.len(),
+                reason: "no Python rule ran -- a rule is Ruby unless its file says `lang: python`"
+                    .to_string(),
+            });
+        }
+        if has_ruby && ruby_engine.is_none() {
+            not_searched.push(NotSearched {
+                lang: "ruby",
+                files: walked_ruby.len() + walked_templates.len(),
+                reason: "no Ruby rule ran".to_string(),
+            });
+        }
+    }
+    // Files were here and no language searched them. Reported in full below,
+    // then refused as a pattern error, as D133 has it: searching nothing in
+    // scope is not a clean run.
+    let searched_nothing = !run_ruby && !run_python && (has_ruby || has_python);
 
     let engine = match ruby_engine.filter(|_| run_ruby) {
         Some(Ok(e)) => e,
@@ -3116,6 +3140,10 @@ fn cmd_apply(
         );
     }
 
+    if searched_nothing {
+        eprintln!("rwr: nothing in scope was searched");
+        return Exit::PatternError.into();
+    }
     if !refusals.is_empty() {
         return Exit::Refused.into();
     }
