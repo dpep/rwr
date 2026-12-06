@@ -4131,7 +4131,9 @@ spelling. Placeholders are substituted before parsing, as in D18. A spelling ins
 comment stays text, decided by ruff's own tokens, so `"_".join($X)` matches the literal `"_"`. A
 pattern containing the placeholder prefix `__rwr_` is refused. `_` collides with gettext's
 `_("...")` as Ruby's `_` collides with real `_` variables: the same trade D32 made, for the same
-reason.
+reason. A starred element (`*xs`) is not a value, so only a run (`*$A`, `*_`) takes one: a plain
+`$A` that bound it could be rewritten into `h($A)`, which reads `h(*xs)` and parses with another
+meaning. Ruby's `$A` still binds a splat; that is its owner's call.
 
 **A lone run means what it means in Ruby.** In Ruby, keyword arguments are a trailing hash, so
 `foo(*_)` matches `foo(a: 1)`, `foo(1, b: 2)` and `foo(1)`. Python keeps them apart, and reading

@@ -5,7 +5,7 @@
 **`find` searches Python too (experimental).** `.py` and `.pyi` files are walked alongside Ruby and
 parsed by extension, with the same `$NAME` / `*$NAME` / `_` / `*_` placeholders, plus `**$NAME` for
 a call's remaining keyword arguments. As in Ruby, `f(*_)` is any call to `f`, keyword arguments
-included. A pattern valid in only one language searches that one and
+included. A starred element (`*xs`) is taken only by a run, never by a plain `$A`. A pattern valid in only one language searches that one and
 reports how many files of the other it did not search. `--lang ruby|python` restricts a run. Not
 built for Python yet: residue. Python reports
 say so in `not_computed` rather than leaving it out. Statement patterns are refused. See

@@ -48,7 +48,9 @@ rwr find --lang python 'Account.objects' .
   Ruby, `f(*_)` is any call to `f`, keyword arguments included. Once a
   pattern names a keyword (`f(*_, a=$A)`) or has `**$K`, `*` takes positional
   arguments only and `**$K` takes the keyword arguments the pattern does not
-  name. Keyword arguments match by name, in any order.
+  name. Keyword arguments match by name, in any order. A starred element
+  (`*xs`) is not a value, so only a run takes it: `f($A)` does not match
+  `f(*xs)`.
 - A pattern is a single expression. A statement (`def`, `class`, an
   assignment) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.
