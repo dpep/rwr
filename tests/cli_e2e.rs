@@ -7605,6 +7605,78 @@ fn a_yielding_template_that_does_not_parse_stays_skipped() {
     );
 }
 
+/// A pattern may hold a `yield`, as the method body it would sit in may, and
+/// it matches in `.rb` methods and in a layout alike.
+#[test]
+fn a_pattern_can_match_a_yield() {
+    let rb = "class Widget\n  def each\n    yield 1\n    yield\n  end\nend\n";
+    let dir = files(&[("widget.rb", rb), ("layout.html.erb", LAYOUT)]);
+    let out = rwr(&["find", "yield($A)", dir.path().to_str().unwrap(), "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let mut starts: Vec<(String, u64)> = doc["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .map(|m| {
+            let file = m["file"].as_str().unwrap();
+            let name = file.rsplit('/').next().unwrap().to_string();
+            (name, m["byte_start"].as_u64().unwrap())
+        })
+        .collect();
+    starts.sort();
+    assert_eq!(
+        starts,
+        vec![
+            (
+                "layout.html.erb".to_string(),
+                LAYOUT.find("yield :title").unwrap() as u64
+            ),
+            ("widget.rb".to_string(), rb.find("yield 1").unwrap() as u64),
+        ],
+        "{doc}"
+    );
+
+    // Tolerating `yield` excuses nothing else.
+    let out = rwr(&["find", "yield(", dir.path().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+}
+
+/// A template may write a `yield`. The written file is still verified as Ruby,
+/// so a `yield` outside any method is refused there.
+#[test]
+fn a_template_can_write_a_yield() {
+    let dir = files(&[
+        (
+            "widget.rb",
+            "class Widget\n  def each(&block)\n    block.call(1)\n  end\nend\n",
+        ),
+        ("loose.rb", "block.call(2)\n"),
+    ]);
+    let out = rwr(&[
+        "rewrite",
+        "block.call($A)",
+        "-r",
+        "yield($A)",
+        &arg(&dir, "widget.rb"),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "widget.rb"),
+        "class Widget\n  def each(&block)\n    yield(1)\n  end\nend\n"
+    );
+
+    let out = rwr(&[
+        "rewrite",
+        "block.call($A)",
+        "-r",
+        "yield($A)",
+        &arg(&dir, "loose.rb"),
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "loose.rb"), "block.call(2)\n");
+}
+
 // ---- Rule language: `.` versus `&.`, negative scope ------------------------
 
 /// A rename reaches every spelling of a call on a resolved receiver, `&.`

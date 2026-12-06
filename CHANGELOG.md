@@ -20,6 +20,10 @@ ActionView compiles it into, so `<%= yield %>` and `<%= yield :title %>` no long
 unparseable. Those templates were skipped, counted under `templates_skipped` and left to the text
 search; expect matches, findings and rewrites in them on your next run.
 
+**Patterns and templates can hold `yield`.** `rwr find 'yield(*$A)'` and `-r 'yield($A)'` were
+refused as "not valid Ruby". A rewrite that writes a `yield` is still verified against the file it
+lands in, so one outside any method is refused.
+
 **A pattern's `.` matches only `.`, and `&.` only `&.`.** In 0.7.0 a top-level call matched
 either operator, so `$H.fetch($K, nil)` also reported `h&.fetch(k, nil)`, and a rewrite could
 speak about a call that never runs on nil. A rule or inline pattern that means both now writes

@@ -2477,10 +2477,7 @@ fn cmd_apply(
                 Some(format!("the template is not valid Ruby: {message}"))
             }
             Err(e) => Some(e.to_string()),
-            Ok(p) => ruby_prism::parse(p.source.as_bytes())
-                .errors()
-                .next()
-                .map(|e| format!("the template is not valid Ruby: {}", e.message())),
+            Ok(_) => None,
         });
     let ruby_engine = match ruby_template_error {
         Some(e) => Some(Err(e)),

@@ -59,6 +59,20 @@ impl fmt::Display for PrepareError {
     }
 }
 
+/// The diagnostics that make a pattern or template not Ruby.
+///
+/// Everything but Prism's "Invalid yield": a pattern is a fragment of a method
+/// body, where `yield` is valid. Prism reports it after building the node and
+/// leaves the tree as it is (`parse_yield`, which its `partial_script` option
+/// skips for the same reason), so nothing needs recovering.
+pub(crate) fn syntax_errors<'a>(
+    result: &'a ruby_prism::ParseResult<'_>,
+) -> impl Iterator<Item = ruby_prism::Diagnostic<'a>> {
+    result.errors().filter(|d| d.message() != INVALID_YIELD)
+}
+
+const INVALID_YIELD: &str = "Invalid yield";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Lower,
@@ -157,8 +171,7 @@ fn substitute(pattern: &str, constants: &[String]) -> Result<Prepared, PrepareEr
         // the result dropped before `source` can be moved into `Prepared`.
         let failure = {
             let result = ruby_prism::parse(source.as_bytes());
-            result
-                .errors()
+            syntax_errors(&result)
                 .next()
                 .map(|d| (d.message().to_string(), d.location().start_offset()))
         };
@@ -306,7 +319,7 @@ fn confirm_bare(
     let wrapped_source = format!("{WRAPPER}{source}\nend\n");
     let wrapped = ruby_prism::parse(wrapped_source.as_bytes());
     let first_error = |result: &ruby_prism::ParseResult<'_>, shift: usize| {
-        result.errors().next().map(|d| {
+        syntax_errors(result).next().map(|d| {
             (
                 d.location().start_offset().saturating_sub(shift),
                 d.message().to_string(),
@@ -427,6 +440,33 @@ fn nearest(spans: &[Option<(usize, usize)>], at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins the premise `syntax_errors` rests on: Prism's only complaint about
+    /// a top-level `yield` is this message, and the tree is the one it builds
+    /// inside a method.
+    #[test]
+    fn a_top_level_yield_is_reported_but_built_whole() {
+        let alone = ruby_prism::parse(b"yield(a, *b)");
+        let messages: Vec<String> = alone.errors().map(|d| d.message().to_string()).collect();
+        assert_eq!(messages, [INVALID_YIELD]);
+        assert_eq!(syntax_errors(&alone).count(), 0);
+
+        let inside = ruby_prism::parse(b"def m\nyield(a, *b)\nend\n");
+        assert_eq!(inside.errors().count(), 0);
+        let body = inside
+            .node()
+            .as_program_node()
+            .expect("program")
+            .statements();
+        let def = body.body().iter().next().expect("def");
+        let wrapped = def.as_def_node().expect("def").body().expect("body");
+        let wrapped = wrapped.as_statements_node().expect("statements");
+        let root = crate::pattern::matcher::pattern_root(&alone.node()).expect("one");
+        assert!(crate::pattern::compare::node_eq(
+            &root,
+            &wrapped.body().iter().next().expect("yield"),
+        ));
+    }
 
     fn parses(pattern: &str) -> Prepared {
         prepare(pattern).unwrap_or_else(|e| panic!("{pattern:?} should prepare: {e}"))

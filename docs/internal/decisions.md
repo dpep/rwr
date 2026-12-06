@@ -4716,3 +4716,27 @@ with no consumer.
 *Reverses if:* a rule worth shipping is held back by findings in a syntactic context it cannot
 leave out. Then `scope: { not_inside: <clause> }`, a closed set of clause names starting with
 `ensure`, refused for anything else so it is never read as a class name beside `inside:`.
+
+## DNEXT - A pattern is read as a fragment of a method body, so `yield` is Ruby
+
+**Decided.** `prepare` accepts a pattern or template whose only Prism diagnostic is "Invalid
+yield"; any other diagnostic still refuses it. `prepare::syntax_errors` is the one filter, used by
+every check of a pattern's validity.
+
+**Why tolerate rather than wrap.** Prism emits that error after building the `yield` node and
+leaves the tree untouched (`parse_yield`, which its `partial_script` option skips for the same
+reason), so the tree it returns is the tree inside a method, pinned by
+`a_top_level_yield_is_reported_but_built_whole`. Wrapping the pattern in a `def`, as D142's
+amendment does for templates, would put synthetic text in `Prepared::source`, which is reparsed and
+read by `pattern_root` in many places, and would refuse `class` and constant-write patterns a method
+cannot hold. Tolerating adds no text, so no match can bind to any. The written file is not
+tolerated: `rewrite::check` reparses it as it is, so a template's `yield` outside any method is
+refused there.
+
+**Measured on discourse.** `find 'yield(*$A)'` matches 402 lines; `rg -w yield` over Ruby files
+gives 401. 387 agree. rwr alone finds 15 in the 7 yielding layouts, which `rg -t ruby` does not
+search; `rg` alone finds 14 that are not the keyword: 5 comments, 7 `.yield` calls on a Fiber or
+an Enumerator yielder, one `def yield`, and one JavaScript `yield` in a heredoc.
+
+*Reverses if:* ruby-prism exposes parse options. Then `partial_script` says the same thing without
+matching a message string.
