@@ -5,8 +5,8 @@ normally means one file at a time; scale normally means a regex you hope is
 right. rwr declines the trade: it matches the parse tree, so a rename across ten
 thousand files is as exact as one done by hand.
 
-Ruby structural search and rewrites — `rg`/`sed` for Ruby *programs* rather than
-Ruby *text*.
+Structural search and rewrite for Ruby, and for Python (experimental) — `rg`/`sed`
+for *programs* rather than *text*.
 
 Find code by structure, rewrite only what matches, preserve everything else, and
 refuse when it can't be sure.
@@ -80,8 +80,8 @@ the prose says so.
 **Its diffs are minimal.** Only what changed moves. Layout, block spelling and
 heredocs survive, because an unchanged subtree is never spliced.
 
-**It refuses rather than guesses.** Ambiguity produces a diagnostic and zero
-edits. A comment that cannot be unambiguously attached to a reordered element
+**It refuses rather than guesses.** Ambiguity produces a diagnostic and leaves
+the file untouched. A comment that cannot be unambiguously attached to a reordered element
 declines with the source untouched; a deletion whose match does not occupy whole
 lines is refused, since removing `a.name` from `x = a.name` leaves `x = `, which
 swallows the line below and still parses.
@@ -194,16 +194,26 @@ template is refused and keeps its bytes.
 Haml and Slim are not parsed, nor is ERB whose tags do not stitch into Ruby.
 Every report counts those templates in `templates_skipped`, since no rule
 searched them, and a rename text-searches them at
-whole-identifier boundaries and reported as their own class: grep-grade
+whole-identifier boundaries and reports what it finds as its own class: grep-grade
 evidence, labelled as weaker than anything parsed, because a call site missing
 from the account is the dangerous direction.
+
+## Python (experimental)
+
+`find`, `check` and `rewrite` read `.py` and `.pyi` files too, with the same
+placeholders. A rule runs on Python when its file says `lang: python`; an inline
+pattern and template run on each language they are valid in. Python has no
+receiver narrowing and no residue yet; a Python `find` says so in
+`not_computed`. See [getting started](docs/getting-started.md#python-experimental)
+and [Python rules](docs/writing-rules.md#python-rules-experimental).
 
 ## For agents, hooks and CI
 
 Everything that prints honors `-j`/`--json`, which emits one document —
-`{schema, rwr_version, changed, findings, residue, template_residue, templates_skipped, unparsed, unreadable, suppressed, stale_suppressions, unknown_suppressions, malformed_directives}`,
+`{schema, rwr_version, changed, findings, refused, residue, template_residue, templates_skipped, unparsed, unreadable, suppressed, stale_suppressions, unknown_suppressions, malformed_directives, languages, not_searched, not_computed}`,
 with `find` carrying `matches` and `interpreted` where the writing verbs carry
-`changed` and `findings`. `-J`/`--ndjson` is that same document on one line, for
+`changed` and `findings`. `refused` names every file rwr declined, with the
+reason; read it whenever the exit is 5. `-J`/`--ndjson` is that same document on one line, for
 every verb.
 
 Prefer either over the text output in a script. In text mode the matches and the

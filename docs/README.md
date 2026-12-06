@@ -1,8 +1,8 @@
 # rwr documentation
 
-`rwr` is `rg`/`sed` for Ruby *programs* rather than Ruby *text*. It parses with
-Prism, so a comment, a string literal, or a heredoc body that happens to contain
-your pattern is not a match.
+`rwr` is `rg`/`sed` for Ruby and Python *programs* rather than *text*. It
+parses the source, so a comment, a string literal, or a heredoc body that
+happens to contain your pattern is not a match. Python support is experimental.
 
 - **[Getting started](getting-started.md)** — install it, find something, change
   something.
