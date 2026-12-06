@@ -6932,6 +6932,23 @@ fn a_def_pattern_does_not_match_a_template() {
     assert_eq!(doc["changed"].as_array().map(Vec::len), Some(1), "{doc}");
 }
 
+/// A match inside a rewritten template range waits for a rerun, and says so
+/// with exit 4, as it does in a `.rb` file.
+#[test]
+fn a_deferred_template_match_asks_for_a_rerun() {
+    let dir = files(&[("a.html.erb", "<%= foo(foo(1)) %>\n")]);
+    let out = rwr(&[
+        "rewrite",
+        "foo($X)",
+        "-r",
+        "[$X, 2]",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(stderr(&out).contains("rerun"), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.html.erb"), "<%= [foo(1), 2] %>\n");
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]

@@ -2159,6 +2159,8 @@ struct TemplateOutcome {
     /// do (principle 2, and the failure DESIGN.md names ast-grep for).
     refusal: Option<crate::engine::Refusal>,
     rewritten: Option<Vec<u8>>,
+    /// Matches a wider edit covered, which a rerun reaches (D15).
+    deferred: usize,
     residue: Vec<Residue>,
     flagged: Vec<Finding>,
     widened: Vec<crate::engine::Widened>,
@@ -2766,6 +2768,7 @@ fn cmd_apply(
             let source = source::open(path);
             let mut current = source.bytes().to_vec();
             let mut sites = 0usize;
+            let mut deferred = 0usize;
             // Each beside the stitched offset it was found at, so a site a
             // finding reported can be told from what the rules missed.
             let mut residue: Vec<(usize, Residue)> = Vec::new();
@@ -2999,6 +3002,7 @@ fn cmd_apply(
                 match crate::erb::splice(&translated, &current, &planned.edits) {
                     Some(next) => {
                         sites += planned.sites;
+                        deferred += planned.dropped;
                         current = next;
                         // `splice` placed every edit, so each maps.
                         let mut placed: Vec<rewrite::Edit> = planned
@@ -3062,6 +3066,7 @@ fn cmd_apply(
                 // A refused template keeps its bytes: partial application of a
                 // rule set that could not finish is worse than none.
                 rewritten: (sites > 0 && refusal_free).then(|| current.clone()),
+                deferred: if refusal_free { deferred } else { 0 },
                 residue,
                 // A refused template reports its refusal, as a `.rb` file does.
                 flagged: if refusal_free { flagged } else { Vec::new() },
@@ -3643,7 +3648,8 @@ fn cmd_apply(
     }
 
     profile::report();
-    let deferred: usize = every().map(|o| o.scanned.deferred).sum();
+    let deferred: usize = every().map(|o| o.scanned.deferred).sum::<usize>()
+        + template_outcomes.iter().map(|o| o.deferred).sum::<usize>();
     if deferred > 0 && !blocked {
         eprintln!(
             "rwr: {deferred} further match(es) sat inside a rewritten range; rerun to apply them"
