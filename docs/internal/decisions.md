@@ -4429,7 +4429,7 @@ root, every directory above the file counted as a component.
 engine's `test/dummy/tmp`, say) often enough to matter. Then that path joins the list by name,
 never by widening back to any component.
 
-## DNEXT - Opt-in rule families: an `OPTIONAL` file keeps a family out of `all`
+## D138 - Opt-in rule families: an `OPTIONAL` file keeps a family out of `all`
 
 **Decided.** `all` stays the set anyone can run without choosing (D57). A built-in family whose
 findings are worth having but not worth imposing -- `slop`, the first -- carries an `OPTIONAL` file
@@ -4452,7 +4452,7 @@ everything in it.
 in `all` become something users pick from routinely. Then selection wants a real expression, not a
 marker file.
 
-## DNEXT - `review:` marks a finding worth a look, not necessarily wrong
+## D139 - `review:` marks a finding worth a look, not necessarily wrong
 
 **Decided.** A rule key, modelled on `unsafe:`: present means review, and the value is the reason,
 which must say what makes a finding real. A review rule's findings print in their own block,
