@@ -7338,6 +7338,31 @@ fn a_template_directive_accepts_the_finding_beside_it() {
     );
 }
 
+/// `<%-#` is a comment tag, as in Erubi: its prose is not read as Ruby, and a
+/// directive in it is a directive.
+#[test]
+fn a_trimming_comment_tag_is_a_comment() {
+    let dir = files(&[
+        ("prose.html.erb", "<%-# see foo(1) %>\n<p>hi</p>\n"),
+        ("odd.html.erb", "<%-# don't (show) this %>\n<p>hi</p>\n"),
+        (
+            "directive.html.erb",
+            "<%-# rwr:ignore no-foo %>\n<%= foo(1) %>\n",
+        ),
+        ("r.yml", NO_FOO),
+    ]);
+    let out = check_templates(&dir, true);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["suppressed"].as_array().map(Vec::len), Some(1), "{doc}");
+    assert!(
+        !stderr(&out).contains("could not be parsed"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 /// One line too far is not covered: a directive alone on its line reaches only
 /// the next line, a blank line stops it, and one sharing a line keeps to it.
 #[test]

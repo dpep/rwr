@@ -100,8 +100,7 @@ pub(crate) fn translate(template: &[u8]) -> Option<Translated> {
             continue;
         }
         let close = find(template, after, b"%>")?;
-        // A comment tag holds prose, not Ruby.
-        let comment = template.get(after) == Some(&b'#');
+        let comment = comment_hash(template, after).is_some();
         // `<%=`, `<%==` and `<%-` all introduce Ruby; the sigil is not part of it.
         let mut body = after;
         while matches!(template.get(body), Some(b'=' | b'-' | b'#')) {
@@ -238,8 +237,9 @@ pub(crate) struct Tag {
     pub body: usize,
     pub end: usize,
     pub close: usize,
-    /// A `<%#` tag, which holds prose rather than Ruby.
-    pub comment: bool,
+    /// Where the `#` of a comment tag (`<%#`, `<%-#`) sits: it holds prose
+    /// rather than Ruby.
+    pub comment: Option<usize>,
 }
 
 /// Every tag in a template, read by the rules [`translate`] reads them by.
@@ -269,11 +269,18 @@ pub(crate) fn tags(template: &[u8]) -> Vec<Tag> {
             body,
             end: end.max(body),
             close: close + 2,
-            comment: template.get(after) == Some(&b'#'),
+            comment: comment_hash(template, after),
         });
         at = close + 2;
     }
     out
+}
+
+/// The `#` that makes the tag opened just before `after` a comment. Erubi
+/// reads `<%-` as a trimming code tag, and its body `# ...` as a Ruby comment.
+fn comment_hash(template: &[u8], after: usize) -> Option<usize> {
+    let at = after + usize::from(template.get(after) == Some(&b'-'));
+    (template.get(at) == Some(&b'#')).then_some(at)
 }
 
 fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {

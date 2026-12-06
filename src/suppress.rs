@@ -275,7 +275,7 @@ pub(crate) struct ErbDirectives {
     pub(crate) markers: Vec<usize>,
 }
 
-/// Read the directives in an ERB template: in a `<%#` comment tag, or a Ruby
+/// Read the directives in an ERB template: in a `<%#` or `<%-#` comment tag, or a Ruby
 /// comment inside a tag. `None` when the template does not stitch, so rwr
 /// raises no findings in it and every marker there stays unhonoured.
 pub(crate) fn in_erb(template: &[u8]) -> Option<ErbDirectives> {
@@ -291,9 +291,9 @@ pub(crate) fn in_erb(template: &[u8]) -> Option<ErbDirectives> {
     let mut comments = ruby.clone();
     let mut quiet = ruby;
     for tag in crate::erb::tags(template) {
-        if tag.comment {
-            // From the `#` of `<%#`, so the body reads as a Ruby comment does.
-            comments.push((tag.open + 2, tag.end));
+        if let Some(hash) = tag.comment {
+            // From the `#`, so the body reads as a Ruby comment does.
+            comments.push((hash, tag.end));
             quiet.push((tag.open, tag.close));
         } else {
             quiet.push((tag.open, tag.body));

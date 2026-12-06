@@ -4785,7 +4785,7 @@ way to be accepted where it stands.
 
 **The rule, in template terms:** a directive in an ERB comment covers findings of the rules it
 names that start on its own line when the line holds anything else, and otherwise on the next line
-of code. The carrier is a `<%# %>` comment tag or a Ruby comment inside a tag. "Anything else" is
+of code. The carrier is a `<%# %>` (or `<%-# %>`) comment tag or a Ruby comment inside a tag. "Anything else" is
 HTML or Ruby; tag delimiters and comments are nothing, so `<% # rwr:ignore x` above the Ruby it
 introduces leads, and `<div><%# rwr:ignore x %>` keeps to the `<div>` line. Lines holding only
 comments are skipped and a blank line ends the search, which is D72's attachment, read off the
