@@ -1119,6 +1119,8 @@ struct Matches<'a> {
     /// What this run does not compute for a language it searched -- Python
     /// residue and suppressions, so far. Absent work is named, not implied.
     not_computed: &'a [NotComputed],
+    /// Files rwr declined to read as asked, and why, as on `check`.
+    refused: &'a [Refused],
     /// What the directives in the searched files did, in the same fields
     /// `check` uses.
     #[serde(flatten)]
@@ -1243,6 +1245,40 @@ struct NotSearched {
     lang: &'static str,
     files: usize,
     reason: String,
+}
+
+/// A file rwr declined to change, and why.
+///
+/// The text report names each on stderr; this is the same account for `-j`,
+/// where an empty `changed` and exit 5 alone said nothing about where or why.
+#[derive(Debug, Serialize)]
+struct Refused {
+    file: String,
+    /// Where the refusal names a line. Absent when it names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    reason: String,
+}
+
+impl Refused {
+    fn new(file: &str, reason: &str) -> Self {
+        Refused {
+            file: file.to_string(),
+            line: leading_line(reason),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+/// The line a refusal reason opens with. Both engines put a site's place first
+/// as `line N` or `line N:C` (`rewrite::Position`, Python's `at`); a reason that
+/// names its place mid-sentence gets no line rather than a guessed one.
+fn leading_line(reason: &str) -> Option<usize> {
+    let rest = reason.strip_prefix("line ")?;
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..digits].parse().ok()
 }
 
 /// Something the report would carry for a language and does not compute yet.
@@ -1518,6 +1554,7 @@ fn cmd_find(
                         residue: &ruby.residues,
                         not_searched: &not_searched,
                         not_computed,
+                        refused: &[],
                         // A directive names a rule id and a bare pattern has
                         // none, so this path reads no directives at all.
                         audit: Audit {
@@ -1869,7 +1906,9 @@ struct Changed {
 /// has `not_computed`.
 /// 8 gives `check` and `rewrite` the same three fields, since they run Python
 /// rules and infer an inline pattern's language; findings carry `lang`.
-const REPORT_SCHEMA: u32 = 8;
+/// 9 carries every refusal: `refused` lists `{file, line, reason}` on every
+/// verb, where only stderr named a refused file before.
+const REPORT_SCHEMA: u32 = 9;
 
 /// Everything a `check` or `rewrite` run has to say, for machine consumers.
 ///
@@ -1912,6 +1951,8 @@ struct Report<'a> {
     not_searched: &'a [NotSearched],
     /// What this run does not compute for a language it searched.
     not_computed: &'a [NotComputed],
+    /// Files rwr declined to change, and why. Every one of them sets exit 5.
+    refused: &'a [Refused],
     #[serde(flatten)]
     audit: Audit<'a>,
     #[serde(flatten)]
@@ -2434,6 +2475,11 @@ fn cmd_apply(
     // a per-file `ScanOutcome::Refused`, which declines one file and lets the
     // rest through -- the same broken tree with a louder message. Before the
     // write loop, so nothing has been written when it fires.
+    //
+    // Refused whole, the run still reports: nothing is written, and every file
+    // that caused it is in `refused`, so `-j` names them as stderr does.
+    let mut refusals: Vec<Refused> = Vec::new();
+    let mut blocked = false;
     if engine.renames_a_definition() {
         // The same decision for the other road to a half-applied rename: a
         // per-file refusal. `ScanOutcome::Refused` is exactly the shape the
@@ -2441,6 +2487,10 @@ fn cmd_apply(
         // it -- so a rename onto a name already bound in the definition's file
         // declined that file and wrote every call site anyway (D120).
         let declined: Vec<&Outcome> = outcomes.iter().filter(|o| o.refusal.is_some()).collect();
+        let accepted: Vec<&crate::suppress::Suppressed> = outcomes
+            .iter()
+            .flat_map(|o| o.scanned.suppressed.iter())
+            .collect();
         if !declined.is_empty() {
             eprintln!(
                 "rwr: refused: {} file(s) cannot take this rename. A rename is one edit \
@@ -2457,14 +2507,13 @@ fn cmd_apply(
             if declined.len() > RESIDUE_DETAIL_CAP {
                 eprintln!("  ... and {} more", declined.len() - RESIDUE_DETAIL_CAP);
             }
-            return Exit::Refused.into();
-        }
-
-        let accepted: Vec<&crate::suppress::Suppressed> = outcomes
-            .iter()
-            .flat_map(|o| o.scanned.suppressed.iter())
-            .collect();
-        if !accepted.is_empty() {
+            refusals.extend(
+                declined
+                    .iter()
+                    .filter_map(|o| Some(Refused::new(&o.file, o.refusal.as_deref()?))),
+            );
+            blocked = true;
+        } else if !accepted.is_empty() {
             eprintln!(
                 "rwr: refused: {} rwr:ignore directive(s) accept part of a rename. A rename \
                  is one edit across a definition and every call site, so accepting part of it \
@@ -2484,18 +2533,26 @@ fn cmd_apply(
                 "rwr: delete the directive to rename every site -- or, if that site means a \
                  different method of the same name, name the class it belongs to instead."
             );
-            return Exit::Refused.into();
+            refusals.extend(accepted.iter().map(|s| Refused {
+                file: s.file.clone(),
+                line: Some(s.line),
+                reason: "an rwr:ignore directive accepts part of a rename".to_string(),
+            }));
+            blocked = true;
         }
     }
 
-    let mut refused = false;
     // The `--diff` scope, under a name the report list below does not shadow.
     let scope: Option<&crate::diff::Changed> = changed.as_ref();
     let mut changed: Vec<Changed> = Vec::new();
     for outcome in &outcomes {
+        // A blocked run has already named every file it refused.
+        if blocked {
+            continue;
+        }
         if let Some(reason) = &outcome.refusal {
-            refused = true;
             eprintln!("rwr: refused {}: {reason}", outcome.file);
+            refusals.push(Refused::new(&outcome.file, reason));
             continue;
         }
         if write
@@ -2685,8 +2742,11 @@ fn cmd_apply(
         // Same treatment as a `.rb` refusal: named on stderr, and it sets the
         // exit code. A refusal nobody hears is a silently dropped edit.
         if let Some(reason) = &outcome.refusal {
-            refused = true;
             eprintln!("rwr: refused {}: {reason}", outcome.file);
+            refusals.push(Refused::new(&outcome.file, reason));
+            continue;
+        }
+        if blocked {
             continue;
         }
         if write
@@ -2772,8 +2832,11 @@ fn cmd_apply(
     let python_rules = python_engine.as_ref().map_or(&[][..], |p| p.rules());
     for outcome in &python_outcomes {
         if let Some(reason) = &outcome.refusal {
-            refused = true;
             eprintln!("rwr: refused {}: {reason}", outcome.file);
+            refusals.push(Refused::new(&outcome.file, reason));
+            continue;
+        }
+        if blocked {
             continue;
         }
         if write
@@ -2923,6 +2986,7 @@ fn cmd_apply(
                         residue: &left_over,
                         not_searched: &not_searched,
                         not_computed,
+                        refused: &refusals,
                         audit: Audit {
                             suppressed: &suppressed,
                             stale_suppressions: &stale,
@@ -2958,6 +3022,7 @@ fn cmd_apply(
                 languages: &languages,
                 not_searched: &not_searched,
                 not_computed,
+                refused: &refusals,
                 wrote_beyond_scope: &widened,
                 audit: Audit {
                     suppressed: &suppressed,
@@ -3002,7 +3067,7 @@ fn cmd_apply(
     // one -- the definition, the calls, the dispatchers. Asking per run instead
     // would let one group's call rule vouch for another group's definition.
     let mut half_applied: Vec<&str> = Vec::new();
-    if engine.renames_a_definition() {
+    if engine.renames_a_definition() && !blocked {
         let mut sites: std::collections::HashMap<&str, (usize, usize)> =
             std::collections::HashMap::new();
         for (index, rule) in rules.iter().enumerate() {
@@ -3045,13 +3110,13 @@ fn cmd_apply(
 
     profile::report();
     let deferred: usize = every().map(|o| o.scanned.deferred).sum();
-    if deferred > 0 {
+    if deferred > 0 && !blocked {
         eprintln!(
             "rwr: {deferred} further match(es) sat inside a rewritten range; rerun to apply them"
         );
     }
 
-    if refused {
+    if !refusals.is_empty() {
         return Exit::Refused.into();
     }
     if deferred > 0 && write {
@@ -3135,6 +3200,17 @@ mod tests {
             profile: false,
         };
         assert_eq!(c.output(), Output::Ndjson);
+    }
+
+    /// A refusal's line is the place its reason opens with, in the format the
+    /// Ruby planner writes; a place named mid-sentence is not guessed at.
+    #[test]
+    fn a_refusal_line_is_where_its_reason_opens() {
+        let at = crate::rewrite::Position { line: 7, col: 3 };
+        assert_eq!(leading_line(&format!("{at}: a comment")), Some(7));
+        assert_eq!(leading_line("line 12: `x` is already a local"), Some(12));
+        assert_eq!(leading_line("the hash at line 3:5 lists"), None);
+        assert_eq!(leading_line("lines differ"), None);
     }
 }
 

@@ -44,6 +44,11 @@ rather than a refusal per file (exit 5).
 `not_searched` and `not_computed`, and `findings` rows carry `lang`. `rwr test` can report the
 failure kind `invalid_python`.
 
+**JSON consumers: the report schema is 9, and every refusal is in it.** Each verb's document carries
+`refused`: `{file, line, reason}` for every file rwr declined, in Ruby as in Python, with `line`
+where the reason names one. Before, a refused file was named only on stderr, and `-j` showed an
+empty `changed` with exit 5. A rename refused whole now also prints its document under `-j`.
+
 ## 0.7.0 — 2026-11-22
 
 **Existing rules can match more, and keep more of the source -- re-run your rule fixtures.** Patterns

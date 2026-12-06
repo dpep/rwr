@@ -48,6 +48,10 @@ is the reason to prefer them in any script.
   designator naming a Ruby method), and `not_computed` gives `{lang, what}` for accounting a
   searched language does not have yet (Python `residue` under `find`). A language with no files
   in scope is never mentioned.
+- **Every refusal is in the document** (schema 9): `refused` lists `{file, line?, reason}` for each
+  file rwr declined, on every verb, in both languages. `line` is present when the reason opens with
+  the place it names. A rename refused whole still emits its document, with `changed` empty and the
+  files that caused it in `refused`.
 
 Error messages name the fix, per rq:
 

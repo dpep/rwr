@@ -50,10 +50,13 @@ The document is one shape across the verbs:
  malformed_directives, template_directives?}
   + {matches, interpreted, languages, not_searched, not_computed}   on find
   + {changed, findings}      on check and rewrite
+  + {refused}                on every verb
 ```
 
-Current `schema` is `8`: `check`/`rewrite` carry `languages`, `not_searched`
-and `not_computed` too, and `findings` rows carry `lang`.
+Current `schema` is `9`: `refused` lists `{file, line?, reason}` for every file
+rwr declined -- read it whenever the exit is 5. `check`/`rewrite` carry
+`languages`, `not_searched` and `not_computed` too, and `findings` rows carry
+`lang`.
 
 **`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
 extension; every match row carries `lang`. `not_searched` counts files of a

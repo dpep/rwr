@@ -1763,8 +1763,8 @@ fn structured_output_names_its_own_shape() {
         // context and made `residue` absent when no name moved; 6 gave `find`
         // the accounting `check` had and added `unreadable` and
         // `unknown_suppressions` to both; 7 made `find` multi-language, with
-        // `lang` on every row.
-        assert_eq!(doc["schema"], 8, "{text}");
+        // `lang` on every row; 8 gave `check` the same; 9 added `refused`.
+        assert_eq!(doc["schema"], 9, "{text}");
         assert_eq!(doc["rwr_version"], env!("CARGO_PKG_VERSION"), "{text}");
     }
 }
@@ -5817,7 +5817,7 @@ fn a_python_rule_file_rewrites_with_a_full_report() {
     let out = rwr(&["rewrite", &rule, &app, "-j"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
-    assert_eq!(doc["schema"], 8);
+    assert_eq!(doc["schema"], 9);
     assert_eq!(doc["languages"], serde_json::json!(["python"]));
     assert_eq!(doc["not_computed"], serde_json::json!([]));
     let changed = doc["changed"].as_array().expect("changed");
@@ -6185,5 +6185,86 @@ fn an_unparsed_python_file_is_labelled_python() {
         );
         let out = rwr(&[verb, "old($X)", "-r", "new($X)", path, "-j"]);
         assert_eq!(json(&out)["unparsed"].as_array().unwrap().len(), 2);
+    }
+}
+
+/// Every refused file reaches the document, with its line where the refusal
+/// names one -- in both languages, under `check` and `rewrite` alike. Only
+/// stderr said so, and a script reading `-j` saw a clean partial result.
+#[test]
+fn a_refusal_is_in_the_json_document() {
+    let dir = files(&[
+        ("report.py", "log_warn(\n    \"no rows\"  # nothing\n)\n"),
+        ("ok.py", "log_warn(\"x\")\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    for verb in ["check", "rewrite"] {
+        let out = rwr(&[verb, "log_warn($M)", "-r", "logger.warning($M)", path, "-j"]);
+        assert_eq!(out.status.code(), Some(5), "{verb}: {}", stderr(&out));
+        let doc = json(&out);
+        let refused = doc["refused"].as_array().expect("refused is an array");
+        assert_eq!(refused.len(), 1, "{verb}: {doc}");
+        assert!(refused[0]["file"].as_str().unwrap().ends_with("report.py"));
+        assert_eq!(refused[0]["line"], 2, "{verb}: {doc}");
+        assert!(
+            refused[0]["reason"].as_str().unwrap().contains("comment"),
+            "{verb}: {doc}"
+        );
+    }
+
+    // Ruby has the same account, and a refusal with no place carries no line.
+    let dir = fixture("PERMS = [:zebra, :apple]\n");
+    std::fs::write(
+        dir.path().join("r.yml"),
+        "match: $C = [*$ITEMS]\nwhere:\n  $C: { is: constant }\nrewrite: $C = [*$ITEMS.srot]\n",
+    )
+    .expect("write");
+    let out = rwr(&[
+        "check",
+        dir.path().join("r.yml").to_str().unwrap(),
+        dir.path().join("fixture.rb").to_str().unwrap(),
+        "-J",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"].as_array().unwrap().len(), 1, "{doc}");
+    assert!(doc["refused"][0].get("line").is_none(), "{doc}");
+    assert!(
+        doc["refused"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("srot"),
+        "{doc}"
+    );
+}
+
+/// A rename refused whole still answers `-j` with a document naming every
+/// file it could not take, and writes nothing.
+#[test]
+fn a_whole_rename_refusal_is_in_the_json_document() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let def =
+        "class Widget\n  def tint(text, color, mode: nil)\n    [text, color, mode]\n  end\nend\n";
+    let call = "w = Widget.new\nw.tint('a', 'b')\n";
+    std::fs::write(dir.path().join("a_call.rb"), call).expect("write");
+    std::fs::write(dir.path().join("z_def.rb"), def).expect("write");
+    for verb in ["check", "rewrite"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rwr"))
+            .args([verb, "Widget#tint", "-r", "color", ".", "-j"])
+            .current_dir(dir.path())
+            .output()
+            .expect("binary runs");
+        assert_eq!(out.status.code(), Some(5), "{verb}: {}", stderr(&out));
+        let doc = json(&out);
+        assert_eq!(doc["changed"], serde_json::json!([]), "{verb}: {doc}");
+        assert_eq!(doc["refused"].as_array().unwrap().len(), 1, "{verb}: {doc}");
+        assert!(
+            doc["refused"][0]["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("z_def.rb"),
+            "{verb}: {doc}"
+        );
+        assert_eq!(read(&dir, "a_call.rb"), call, "{verb} wrote nothing");
     }
 }
