@@ -62,8 +62,8 @@ findings are worth a look rather than wrong on sight and do not fail `check`.
 
 **`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
 extension; every match row carries `lang`. `not_searched` counts files of a
-language the pattern is not valid in; `not_computed` lists what a Python run
-does not compute (residue) -- never read its empty `residue` as
+language the pattern is not valid in; on `find`, `not_computed` lists what
+Python does not compute (residue) -- never read its empty `residue` as
 "nothing left over". `f(*_)` is any call in both languages; in Python, naming a
 keyword or adding `**$K` makes `*` positional only. A Python pattern is one
 expression: a statement (`def`, an assignment) searches Ruby only, and exits 3
@@ -100,11 +100,18 @@ What each blind-spot field means:
 changes the exit code: eighty matches plus one unreadable vendored file is a
 successful run with a gap declared in it.
 
+**`residue` is Ruby only, and needs a definition to anchor on.** A `find` that
+names a method computes it, and so does a `check`/`rewrite` that renames or
+deletes a definition (a designator, or a `def` pattern). A rule that rewrites
+only call sites (`$R.display_name` -> `$R.full_name`) does not look, and neither
+does any Python run -- Python `check`/`rewrite` do not list it in `not_computed`
+either. For a Ruby rename use the designator; for a Python one, `rg -w` the old
+name afterwards for the `def`, strings, comments and `getattr` names.
+
 **`residue` has three states.** Present with entries: these need a human. Present
-and empty: rwr moved a name and found nothing left over. **Absent**: the rule
-moves no name, so it has no leftovers by construction. Reading absent as empty
-gives "nothing to review", which is right; only ask the difference when you need
-to know whether a *rename* is complete.
+and empty: rwr looked and found nothing left over. **Absent**: rwr did not look.
+That is right for a `return nil` rule, which has no leftovers by construction,
+and wrong to read as "complete" for a call-site or Python rename.
 
 ## Finding
 
@@ -255,6 +262,22 @@ line, and classification. Those are the sites that will break or go stale, and
 handling them is part of finishing the rename. In text mode it is on **stderr**;
 under `-j` it is the `residue` array. Either way, read it before telling anyone
 the rename is done.
+
+**Unresolved `call` residue is finished with a plain rule** -- only once you have
+read each site and it really is the renamed class. `.` and `&.` are separate
+patterns, so the rule is a two-item list, scoped to the files the residue names:
+
+```yaml
+- match:   $R.display_name
+  rewrite: $R.full_name
+- match:   $R&.display_name
+  rewrite: $R&.full_name
+```
+
+It reaches ERB views too. It has no receiver narrowing, so never run it
+repo-wide on a common name. Where the receivers can be typed, a Sorbet
+`sig { params(account: Account) }` lets the designator resolve and move them
+itself.
 
 **A rename has a prose half, and rwr reports it but never rewrites it.** The
 places a parser must ignore are exactly where a public method documents itself:

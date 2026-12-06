@@ -360,7 +360,18 @@ rwr test my-rules/        # exits 1 with a diff on a failure
 rwr test my-rules/ -j     # for CI
 ```
 
-A finding rule asserts `finds: N` instead of `output:`.
+A finding rule asserts `finds: N` instead of `output:`, and `finds: 0` is its
+negative case:
+
+```yaml
+description: Use the logger.
+match: puts(*$A)
+tests:
+  - input: "puts('hi')\n"
+    finds: 1
+  - input: "log('hi')\n"
+    finds: 0
+```
 
 A rule that moves a *name* can assert `residue: N` — how many occurrences it
 should be unable to account for:

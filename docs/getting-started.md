@@ -57,19 +57,35 @@ rwr find --lang python 'Account.objects' .
 - A pattern is a single expression. A statement (`def`, `class`, an
   assignment) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.
+- A pattern matches what it spells. `get_name` alone is a bare name, so it
+  doesn't match `w.get_name()`; write `$X.get_name()`.
 - `_` is a wildcard, so `_("text")` (gettext) matches every one-argument call.
 - `check` and `rewrite` run Python too: an inline pattern and template run on
   each language they are valid in, and a rule file says `lang: python`
   ([Writing rules](writing-rules.md#python-rules-experimental)).
 - Not built yet for Python: residue. A Python `find` says so in
-  `not_computed` rather than reporting nothing. `# rwr:ignore` reads as in Ruby
-  ([Suppressing findings](suppressing.md#in-python)); `find` honours none in
-  either language, since a bare pattern has no rule id. `Account#name` is a
+  `not_computed`; `check` and `rewrite` don't say it at all. `# rwr:ignore`
+  reads as in Ruby ([Suppressing findings](suppressing.md#in-python)); `find`
+  honours none in either language, since a bare pattern has no rule id. `Account#name` is a
   Ruby method; `--lang python` refuses it.
 - Skipped unless `--include-vendored`: `vendor`, `.venv`, `venv`,
   `site-packages`, `__pycache__`, `.tox`, `node_modules`. Ruby's `tmp` and
   `log` (skipped only at the repository root) are not on the list: in Python
   those are ordinary package names.
+
+**Renaming a Python method is a call-site rewrite.** There is no Python
+designator yet, so `Widget#get_name` refuses, and `def` can't be a pattern:
+
+```sh ignore
+rwr rewrite '$X.get_name()' -r '$X.name()' app/
+rg -w get_name app/      # what rwr didn't see
+```
+
+That moves every `.get_name()` call, on any class: without receiver narrowing, a
+`Gadget.get_name()` moves too, so read the diff. The template is written as
+typed, so `-r '$X.name'` turns a call into an attribute read — a different
+program. The `def`, the docstring, comments and `getattr(w, "get_name")` are
+yours: rwr doesn't report them, so `rg` is how you find them.
 
 ## Find a method
 
@@ -173,9 +189,11 @@ The polarity is what makes `check` usable as a CI gate, and it is the opposite o
 what a shell pipeline reads like.
 
 The `method:` line expands to the whole rename — the definition, subclass
-overrides, explicit-receiver calls, and implicit-self calls inside the class. It
-leaves `Company#display_name` and `Account.display_name` alone, because those are
-different methods.
+overrides, calls on a receiver that resolves to `Account`, and implicit-self
+calls inside the class. It leaves `Company#display_name` and
+`Account.display_name` alone, because those are different methods. A call whose
+receiver doesn't resolve, such as an untyped parameter `account`, comes back as
+residue ([Finish a rename by hand](#finish-a-rename-by-hand)).
 
 ### A definition a concern contributes
 
@@ -260,12 +278,59 @@ testbed's ground truth, `definition` splits evenly between breaking and not, and
 `string`, `text` and `dynamic` have too few samples to support a figure — a score
 derived from that would read like a measurement and be a guess.
 
+**Residue is Ruby only, and needs a definition to anchor on.** A `find` that
+names a method computes it, and so does a `check` or `rewrite` that renames or
+deletes a definition: a designator (`Account#display_name`) or a `def` pattern.
+A rule that rewrites only call sites (`$R.display_name` → `$R.full_name`)
+doesn't look for leftovers, and neither does any Python run. For a rename, use
+the designator in Ruby; in Python, `rg` for the old name.
+
 In `-j`, `residue` has three states rather than two. Present with entries:
-these need a human. Present and empty: rwr moved a name and found nothing left
-over. **Absent**: this rule moves no name, so there is nothing it could be
-incomplete about — a `return nil` → `return` rule has no leftovers by
-construction. Reading absent as empty gives "nothing to review", which is right;
-only a consumer asking whether a *rename* is complete needs the difference.
+these need a human. Present and empty: rwr looked and found nothing left over.
+**Absent**: rwr didn't look. That is right for a `return nil` → `return` rule,
+which has no leftovers by construction, and wrong to read as "complete" for a
+call-site or Python rename, where the leftovers are there and unreported.
+
+### Finish a rename by hand
+
+A rename whose receivers don't resolve moves the definition and the
+implicit-self calls, lists the rest as residue, and exits 0:
+
+```
+app/models/account.rb: rewrote 2 site(s)
+
+4 occurrence(s) `Account#display_name` could not account for (3 call, 1 comment):
+  app/models/account.rb:2:17: Comment:   # Returns the display_name
+  app/services/greeter.rb:3:11: Call:     "Hi #{account.display_name}"
+  app/services/greeter.rb:7:5: Call:     account&.display_name
+  app/views/accounts/show.html.erb:1:9: Call: <h1><%= account.display_name %></h1>
+```
+
+The comment is yours to edit. If every call really is on an `Account`, finish
+with a rule that names the calls without a receiver type. `.` and `&.` are
+separate patterns ([`.` and `&.`](writing-rules.md#-and-)), so it is two:
+
+```yaml
+# finish.yml
+- match:   $R.display_name
+  rewrite: $R.full_name
+- match:   $R&.display_name
+  rewrite: $R&.full_name
+```
+
+```sh ignore
+rwr check finish.yml app/       # greeter.rb: 2 sites, show.html.erb: 1
+rwr rewrite finish.yml app/
+rwr find '#display_name' app/   # exit 1 once no call is left
+```
+
+The ERB view moves with the rest, and its HTML keeps every byte. This rule has
+no receiver narrowing, so it would also rename a `Company#display_name` call:
+run it only after reading the residue list, and scope it to the paths that list
+names. If the receivers can be typed, a Sorbet `sig { params(account: Account) }`
+lets the designator resolve them itself. Residue never moves the exit code, so
+a `check` of the designator exits 0 once nothing is left to rewrite, even with
+a stale comment still listed.
 
 ## The rest of the blind spots
 

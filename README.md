@@ -40,9 +40,10 @@ method: Account#display_name
 rename: full_name
 ```
 
-That reaches the definition, an override in a subclass, explicit-receiver calls,
-and implicit-self calls — and nothing else. All three verbs read that notation
-and name the same sites, so a preview cannot cover less than the apply;
+That reaches the definition, an override in a subclass, calls on a receiver that
+resolves to `Account`, and implicit-self calls — and nothing else. A call whose
+receiver doesn't resolve is listed as residue, not renamed. All three verbs read
+that notation and name the same sites, so a preview cannot cover less than the apply;
 `rwr rewrite 'Account#display_name' -r full_name app/` is the whole rename with
 no file at all. Where a repository has Sorbet signatures, `sig { returns(X) }` is
 read as a return type, so a chain like `parser.document.name` resolves too — no
@@ -204,7 +205,10 @@ from the account is the dangerous direction.
 placeholders. A rule runs on Python when its file says `lang: python`; an inline
 pattern and template run on each language they are valid in. Python has no
 receiver narrowing and no residue yet; a Python `find` says so in
-`not_computed`. See [getting started](docs/getting-started.md#python-experimental)
+`not_computed`, and `check` and `rewrite` don't say it at all. So a Python rename
+is a call-site rewrite (`$X.get_name()` → `$X.name()`): the `def` is yours to
+edit, and strings, comments and `getattr` names go unreported — `rg` for the old
+name afterwards. See [getting started](docs/getting-started.md#python-experimental)
 and [Python rules](docs/writing-rules.md#python-rules-experimental).
 
 ## For agents, hooks and CI
@@ -215,6 +219,13 @@ with `find` carrying `matches` and `interpreted` where the writing verbs carry
 `changed` and `findings`. `refused` names every file rwr declined, with the
 reason; read it whenever the exit is 5. `-J`/`--ndjson` is that same document on one line, for
 every verb.
+
+`residue` is Ruby only. A `find` that names a method fills it, and so does a
+`check` or `rewrite` that renames or deletes a definition — a designator like
+`Account#display_name`, or a `def` pattern. A rule that rewrites only call sites
+(`$R.display_name` → `$R.full_name`) doesn't look for leftovers, and neither
+does Python: in `check` and `rewrite` the key is absent. Absent means "not
+looked", never "nothing left".
 
 Prefer either over the text output in a script. In text mode the matches and the
 per-file counts go to stdout and the account of what rwr could *not* see goes to
