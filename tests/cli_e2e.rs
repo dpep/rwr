@@ -8068,6 +8068,64 @@ fn a_patterns_dot_and_safe_navigation_find_only_themselves() {
     }
 }
 
+/// A template's operator is what gets written (D143): adding or dropping `&.`
+/// is an edit, alone or beside a rename, never a silent no-op.
+#[test]
+fn a_template_writes_its_own_call_operator() {
+    for (pattern, template, want) in [
+        ("$X&.foo", "$X.foo", "a.foo\nb.foo\n"),
+        ("$X.foo", "$X&.foo", "a&.foo\nb&.foo\n"),
+        ("$X&.foo", "$X.bar", "a.foo\nb.bar\n"),
+        ("$X.foo", "$X&.bar", "a&.bar\nb&.foo\n"),
+    ] {
+        let dir = files(&[("t.rb", "a.foo\nb&.foo\n")]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "t.rb")]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let after = std::fs::read_to_string(dir.path().join("t.rb")).expect("read");
+        assert_eq!(after, want, "{pattern} -> {template}");
+    }
+}
+
+/// An endless `def` and its `end` form are different code: a template that
+/// changes one into the other is an edit.
+#[test]
+fn a_template_changes_the_form_of_a_definition() {
+    for (pattern, template, src, want) in [
+        (
+            "def $M; $B; end",
+            "def $M = $B",
+            "def foo\n  1\nend\n",
+            "def foo = 1\n",
+        ),
+        (
+            "def $M = $B",
+            "def $M; $B; end",
+            "def foo = 1\n",
+            "def foo; 1; end\n",
+        ),
+    ] {
+        let dir = files(&[("t.rb", src)]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "t.rb")]);
+        assert_eq!(out.status.code(), Some(0), "{pattern}: {}", stderr(&out));
+        let after = std::fs::read_to_string(dir.path().join("t.rb")).expect("read");
+        assert_eq!(after, want, "{pattern} -> {template}");
+    }
+
+    // An endless body holds one expression; the second would fall out of it.
+    let src = "def foo\n  a\n  b\nend\n";
+    let dir = files(&[("t.rb", src)]);
+    let out = rwr(&[
+        "rewrite",
+        "def $M; $B; end",
+        "-r",
+        "def $M = $B",
+        &arg(&dir, "t.rb"),
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    let after = std::fs::read_to_string(dir.path().join("t.rb")).expect("read");
+    assert_eq!(after, src);
+}
+
 /// `possible-n-plus-one` is a review rule: `check all` runs it without
 /// `--unsafe`, reports it with its reason, and does not fail on it.
 #[test]

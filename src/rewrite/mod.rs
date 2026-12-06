@@ -1410,6 +1410,11 @@ fn structural_diff(
         }
     }
 
+    // An endless `def` is a different form, not a different atom.
+    if endless(pattern) != endless(template) {
+        return None;
+    }
+
     let (p_kids, t_kids, x_kids) = (
         generated::children(pattern),
         generated::children(template),
@@ -1482,6 +1487,25 @@ fn structural_diff(
             end: from.1,
             text: to,
         });
+    }
+
+    // Not an atom, so the comparison above cannot see it.
+    let operator = |n: &Node<'_>| {
+        n.as_call_node()
+            .and_then(|c| c.call_operator_loc())
+            .map(|l| l.as_slice().to_vec())
+    };
+    match (operator(pattern), operator(template)) {
+        (Some(p), Some(t)) if p != t => {
+            let x = target.as_call_node()?.call_operator_loc()?;
+            edits.push(Edit {
+                start: x.start_offset(),
+                end: x.end_offset(),
+                text: String::from_utf8_lossy(&t).into_owned(),
+            });
+        }
+        (p, t) if p.is_some() != t.is_some() => return None,
+        _ => {}
     }
 
     for (p, t, x) in aligned {
@@ -2255,6 +2279,11 @@ enum Slot {
     BeforeReceiver,
     /// `x.any?`, `a + b`, `xs[0]`
     AfterReceiver,
+}
+
+/// Whether a definition is written `def m = body`; `None` for anything else.
+fn endless(node: &Node<'_>) -> Option<bool> {
+    Some(node.as_def_node()?.equal_loc().is_some())
 }
 
 /// The identifier the template calls for.
