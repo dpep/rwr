@@ -68,6 +68,23 @@ fn required_of(prepared: &Prepared) -> Vec<String> {
         .collect()
 }
 
+/// The operator of an operator assignment at the pattern's root.
+///
+/// Read off the node, because the operator is one of its atoms, and Ruby lexes
+/// `+=` or `||=` as one token, so every match spells it. A designator expands to
+/// a rule per operator, and most files mentioning the name use few of them.
+fn assignment_operator(root: &Node<'_>) -> Option<String> {
+    let at = match root {
+        Node::CallOperatorWriteNode { .. } => {
+            root.as_call_operator_write_node()?.binary_operator_loc()
+        }
+        Node::CallOrWriteNode { .. } => root.as_call_or_write_node()?.operator_loc(),
+        Node::CallAndWriteNode { .. } => root.as_call_and_write_node()?.operator_loc(),
+        _ => return None,
+    };
+    String::from_utf8(at.as_slice().to_vec()).ok()
+}
+
 /// Keywords whose node can match source that never spells them: a def or
 /// block body with `rescue` is a `begin` node, a brace block has no `do` or
 /// `end`, and `then` is optional wherever it appears.
@@ -106,10 +123,9 @@ impl Filter {
         prepared: &Prepared,
         constraints: &std::collections::HashMap<String, crate::rule::Constraint>,
     ) -> Self {
-        Filter::new(
-            &required_of(prepared),
-            &residue::reach(root, prepared, constraints),
-        )
+        let mut required = required_of(prepared);
+        required.extend(assignment_operator(root));
+        Filter::new(&required, &residue::reach(root, prepared, constraints))
     }
 
     /// The two sets supplied separately, which is how the residue side came to
@@ -259,5 +275,24 @@ mod tests {
         let filter = Filter::new(&required("$R.display_name"), &[b"display_name".to_vec()]);
         // No call, but the name appears -- residue territory.
         assert!(filter.may_contribute(b"class A; attr_reader :display_name; end"));
+    }
+
+    /// An operator assignment requires its operator, which every match spells
+    /// as one token however it is spaced.
+    #[test]
+    fn an_operator_assignment_requires_its_operator() {
+        for (pattern, matching, other) in [
+            ("$R.size += $V", "w.size+=1", "w.size -= 1"),
+            ("$R.size ||= $V", "w&.size ||=\n  1", "w.size += 1"),
+            ("$R.size &&= $V", "w.size &&= 1", "w.size ||= 1"),
+        ] {
+            let prepared = super::super::prepare::prepare(pattern).expect("prepares");
+            let parsed = ruby_prism::parse(prepared.source.as_bytes());
+            let node = parsed.node();
+            let root = super::super::matcher::pattern_root(&node).expect("one expression");
+            let filter = Filter::for_pattern(&root, &prepared, &Default::default());
+            assert!(filter.may_contribute(matching.as_bytes()), "{pattern}");
+            assert!(!filter.may_contribute(other.as_bytes()), "{pattern}");
+        }
     }
 }
