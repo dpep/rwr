@@ -170,6 +170,7 @@ pub(crate) fn refusal(
         Refusal::Reordered { what, at } => place(at).map(|at| Refusal::Reordered { what, at }),
         Refusal::Commented { at } => place(at).map(|at| Refusal::Commented { at }),
         Refusal::HeredocBeside { at } => place(at).map(|at| Refusal::HeredocBeside { at }),
+        Refusal::Disturbed { at } => place(at).map(|at| Refusal::Disturbed { at }),
         Refusal::DiscontiguousCapture { at } => {
             byte(at).map(|at| Refusal::DiscontiguousCapture { at })
         }

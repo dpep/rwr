@@ -131,9 +131,12 @@ if your data flow genuinely differs (the ERB pass), take `Engine::prepared()` +
 **`effective_range` is the only splice-able range (D14).** A heredoc body sits
 far past its node's own `location()`, and detaching one *still parses* — no
 downstream check catches it. `captured_text` splices through `effective_range`
-exclusively and refuses a discontiguous capture. `verify` (reparse after apply)
-backstops the invalid-output half only; it cannot catch a wrong-but-valid splice,
-which is why the range discipline exists rather than relying on it.
+exclusively and refuses a discontiguous capture. `rewrite::check` backstops it
+after apply: the result must reparse, each site must match its template, and the
+tree outside the sites must be the original's, compared structurally with
+`compare`. A splice that disturbs its neighbours fails the last; a
+wrong-but-valid splice *inside* a site can pass all three, which is why the range
+discipline exists rather than relying on the check.
 
 **The prefilter is conservative by construction.** A file is skipped only when it
 *provably* cannot contribute. The subtle half: a **match** needs every required
@@ -195,7 +198,8 @@ bytes ([scaling.md](scaling.md)).
 
 - Splicing goes through `effective_range`; the capture API exposes no raw
   location (D14).
-- Rewritten output reparses or the whole transformation is discarded (`verify`).
+- Rewritten output reparses to the original tree with only the matched sites
+  changed, or the whole transformation is discarded (`rewrite::check`).
 - Overlapping edits abort; contained matches are dropped *and counted* → exit 4.
 - Unknown rule keys are load errors; constraints naming uncaptured metavariables
   fail in `Rule::validate` before any file is read.

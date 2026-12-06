@@ -912,19 +912,14 @@ impl Engine {
                                         Err(r) => Err(r.into()),
                                         Ok(planned) => {
                                             let text = rewrite::apply(&current, &planned.edits);
-                                            // Parses, *and* says what the rule
-                                            // said it would. The first alone
-                                            // passed `any?xs`.
-                                            match rewrite::verify(&text).and_then(|()| {
-                                                rewrite::verify_template(
-                                                    &text,
-                                                    &planned.matched,
-                                                    &planned.captures,
-                                                    &planned.edits,
-                                                    template,
-                                                    &rule.constant_captures(),
-                                                )
-                                            }) {
+                                            match rewrite::check(
+                                                &parsed.node(),
+                                                &current,
+                                                &text,
+                                                &planned,
+                                                template,
+                                                &rule.constant_captures(),
+                                            ) {
                                                 Err(r) => Err(r.into()),
                                                 Ok(()) => Ok(Some((
                                                     text,

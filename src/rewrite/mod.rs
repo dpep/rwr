@@ -51,7 +51,7 @@ pub(crate) enum Refusal {
     /// The rewritten site does not match the template it was written from.
     ///
     /// The splice produced valid Ruby that means something other than the rule
-    /// asked for, which [`verify`] cannot see.
+    /// asked for, which a reparse alone cannot see.
     TemplateMismatch { text: String, template: String },
     /// A metavariable holds different source text after the rewrite than it did
     /// before. The shape is right and the wrong bytes are inside it.
@@ -89,6 +89,9 @@ pub(crate) enum Refusal {
     /// to write: it keeps what it matched only where the pattern has `_` in the
     /// same place.
     AnonymousRendered,
+    /// Every site is what the template describes, but the rewritten file
+    /// changed code outside them, starting at `at`.
+    Disturbed { at: Position },
 }
 
 /// Where a refusal points, as the one-based line and column a reader looks up.
@@ -110,7 +113,8 @@ impl From<Refusal> for crate::engine::Refusal {
         let line = match &r {
             Refusal::Reordered { at, .. }
             | Refusal::Commented { at }
-            | Refusal::HeredocBeside { at } => Some(at.line),
+            | Refusal::HeredocBeside { at }
+            | Refusal::Disturbed { at } => Some(at.line),
             // No place, or only a byte offset: a guessed line is worse than none.
             Refusal::PartialDeletion { .. }
             | Refusal::Overlap { .. }
@@ -206,6 +210,11 @@ impl std::fmt::Display for Refusal {
                  to write -- it keeps what it matched only where the pattern has `_` in the \
                  same place; name it (`$B`) on both sides instead"
             ),
+            Refusal::Disturbed { at } => write!(
+                f,
+                "{at}: the rewritten file does not read as the original with only the matched \
+                 sites changed"
+            ),
             Refusal::Malformed { edit } => write!(
                 f,
                 "rwr computed an edit it cannot apply (bytes {}..{}) -- a bug in rwr; the \
@@ -290,8 +299,8 @@ fn own_range(node: &Node<'_>) -> (usize, usize) {
 /// Whether a heredoc *opens* anywhere in `[start, end)`.
 ///
 /// Deleting such a region strands the body further down the file as bare
-/// statements -- text that usually still parses, so neither [`verify`] nor
-/// [`verify_template`] would see it.
+/// statements -- text that usually still parses, so neither a reparse nor
+/// [`template_holds`] would see it.
 fn heredoc_opens_within(node: &Node<'_>, start: usize, end: usize) -> bool {
     let mut stack = vec![generated::dup(node)];
     while let Some(current) = stack.pop() {
@@ -855,21 +864,131 @@ pub(crate) fn apply(source: &[u8], edits: &[Edit]) -> String {
     out
 }
 
-/// Reparse the rewritten source and discard the whole transformation if it no
-/// longer parses (DESIGN.md §7).
+/// Every check a rule's rewritten text must pass before it replaces
+/// `original`'s source, or the whole transformation is discarded (DESIGN.md
+/// §7): it parses, each site is what the template describes, and nothing
+/// outside the sites changed. One parse serves all three.
 ///
-/// This is the backstop for range arithmetic: a mistake that produces invalid
-/// Ruby is caught before it reaches a file. It cannot catch a mistake that
-/// happens to stay valid -- which is why `effective_range` exists rather than
-/// relying on this.
-pub(crate) fn verify(rewritten: &str) -> Result<(), Refusal> {
+/// The site check cannot see a splice that disturbs its neighbours, and the
+/// outside check cannot see a wrong-but-valid splice inside a site, which is
+/// what `effective_range` and [`template_holds`] are for.
+pub(crate) fn check(
+    original: &Node<'_>,
+    source: &[u8],
+    rewritten: &str,
+    planned: &Planned,
+    template: &str,
+    constants: &[String],
+) -> Result<(), Refusal> {
     let parsed = ruby_prism::parse(rewritten.as_bytes());
-    match parsed.errors().next() {
-        None => Ok(()),
-        Some(e) => Err(Refusal::VerifyFailed {
+    if let Some(e) = parsed.errors().next() {
+        return Err(Refusal::VerifyFailed {
             message: e.message().to_string(),
+        });
+    }
+    let tree = parsed.node();
+    template_holds(
+        &tree,
+        rewritten,
+        &planned.matched,
+        &planned.captures,
+        &planned.edits,
+        template,
+        constants,
+    )?;
+    let sites = Sites {
+        spans: &planned.matched,
+        deleted: template.trim().is_empty(),
+    };
+    match sites.first_difference(original, &tree) {
+        None => Ok(()),
+        Some(at) => Err(Refusal::Disturbed {
+            at: Position::of(source, at),
         }),
     }
+}
+
+/// The matched sites of one rule, as spans of the source it read. The only
+/// places the rewritten tree may differ from the original.
+struct Sites<'a> {
+    /// Sorted by start, as [`Planned::matched`] is.
+    spans: &'a [(usize, usize)],
+    /// The template is empty, so each site is gone rather than replaced.
+    deleted: bool,
+}
+
+impl Sites<'_> {
+    fn holds(&self, node: &Node<'_>) -> bool {
+        let start = node.location().start_offset();
+        let from = self.spans.partition_point(|(s, _)| *s < start);
+        let mut here = self.spans[from..].iter().take_while(|(s, _)| *s == start);
+        // `effective_range` walks the subtree, so only for a node that starts
+        // where a site does.
+        here.next().is_some_and(|first| {
+            let span = effective_range(node);
+            *first == span || here.any(|s| *s == span)
+        })
+    }
+
+    /// Whether a deletion leaves no trace of `node` in the rewritten tree:
+    /// it is a site, or a list every element of which is.
+    fn vanishes(&self, node: &Node<'_>) -> bool {
+        self.deleted
+            && (self.holds(node)
+                || (is_list(node) && {
+                    let children = generated::children(node);
+                    !children.is_empty() && children.iter().all(|c| self.vanishes(c))
+                }))
+    }
+
+    /// Where `original` first differs from `rewritten` outside the sites, as
+    /// an offset into the original source: structural equality ([`compare`],
+    /// locations ignored) with each site a hole. A site's own content is
+    /// [`template_holds`]'s to judge.
+    ///
+    /// This is what catches an edit that is right where it lands and wrong
+    /// beside it -- a template comment swallowing the rest of its line, an
+    /// operator rebinding its neighbour -- whatever the cause.
+    fn first_difference(&self, original: &Node<'_>, rewritten: &Node<'_>) -> Option<usize> {
+        // Iterative: a tree nested deeper than the stack is valid input.
+        let mut stack = vec![(generated::dup(original), generated::dup(rewritten))];
+        while let Some((o, r)) = stack.pop() {
+            if self.holds(&o) {
+                continue;
+            }
+            let oc: Vec<Node<'_>> = generated::children(&o)
+                .into_iter()
+                .filter(|c| !is_empty_list(c) && !self.vanishes(c))
+                .collect();
+            let rc: Vec<Node<'_>> = generated::children(&r)
+                .into_iter()
+                .filter(|c| !is_empty_list(c))
+                .collect();
+            if std::mem::discriminant(&o) != std::mem::discriminant(&r)
+                || generated::atoms(&o) != generated::atoms(&r)
+                || oc.len() != rc.len()
+            {
+                return Some(o.location().start_offset());
+            }
+            stack.extend(oc.into_iter().zip(rc).rev());
+        }
+        None
+    }
+}
+
+/// A node that only holds a list, and is left out of the tree once the list
+/// is empty: `foo(\n  x\n)` without `x` has no arguments node at all.
+fn is_list(node: &Node<'_>) -> bool {
+    matches!(
+        node,
+        Node::StatementsNode { .. } | Node::ArgumentsNode { .. } | Node::KeywordHashNode { .. }
+    )
+}
+
+/// An empty list, which some places keep (a program's statements) and others
+/// drop: either way it holds no code.
+fn is_empty_list(node: &Node<'_>) -> bool {
+    is_list(node) && generated::children(node).is_empty()
 }
 
 /// One site's matched span paired with what its metavariables captured.
@@ -921,7 +1040,7 @@ fn captured_texts(env: &Env<'_>, source: &[u8]) -> Vec<Capture> {
 
 /// Check that each rewritten site is now what the template said it would be.
 ///
-/// [`verify`] reparses and catches a splice that produces invalid Ruby. It
+/// A reparse catches a splice that produces invalid Ruby. It
 /// cannot catch one that produces *valid* Ruby meaning something else, and its
 /// own comment says so: `!$X.empty?` -> `$X.any?` once wrote `any?xs`, which
 /// Ruby reads as `any?(xs)`, and every check passed. This is the one that
@@ -939,7 +1058,8 @@ fn captured_texts(env: &Env<'_>, source: &[u8]) -> Vec<Capture> {
 /// Only the *shape* is checked, not the bindings: metavariables match freely
 /// here. A splice that puts the right shape around the wrong capture is a
 /// narrower bug than one that mangles the shape, and this is the cheap half.
-pub(crate) fn verify_template(
+fn template_holds(
+    tree: &Node<'_>,
     rewritten: &str,
     matched: &[(usize, usize)],
     captures: &[Vec<Capture>],
@@ -963,11 +1083,9 @@ pub(crate) fn verify_template(
         return Ok(());
     };
 
-    let parsed = ruby_prism::parse(rewritten.as_bytes());
-    let tree = parsed.node();
     for (index, (start, end)) in matched.iter().enumerate() {
         let (from, to) = (shifted(edits, *start), shifted(edits, *end));
-        let Some(node) = node_at(&tree, from, to) else {
+        let Some(node) = node_at(tree, from, to) else {
             continue;
         };
         let found = matcher::search(&root, &node, &prepared, &matcher::Criteria::none());
@@ -2102,6 +2220,31 @@ mod tests {
     use super::*;
     use crate::pattern::{matcher, prepare};
 
+    /// Whether `rewritten` parses.
+    fn verify(rewritten: &str) -> Result<(), Refusal> {
+        match ruby_prism::parse(rewritten.as_bytes()).errors().next() {
+            None => Ok(()),
+            Some(e) => Err(Refusal::VerifyFailed {
+                message: e.message().to_string(),
+            }),
+        }
+    }
+
+    fn verify_template(
+        rewritten: &str,
+        matched: &[(usize, usize)],
+        captures: &[Vec<Capture>],
+        edits: &[Edit],
+        template: &str,
+        constants: &[String],
+    ) -> Result<(), Refusal> {
+        let parsed = ruby_prism::parse(rewritten.as_bytes());
+        let tree = parsed.node();
+        template_holds(
+            &tree, rewritten, matched, captures, edits, template, constants,
+        )
+    }
+
     /// Rewrite `source` with `pattern` -> `template`, or report the refusal.
     fn rewrite(pattern: &str, template: &str, source: &str) -> Result<String, Refusal> {
         let prepared = prepare::prepare(pattern).expect("pattern prepares");
@@ -2120,8 +2263,61 @@ mod tests {
 
         let planned = plan(&hits, &p_root, &prepared, template, source.as_bytes(), &[])?;
         let out = apply(source.as_bytes(), &planned.edits);
-        verify(&out)?;
+        check(
+            &parsed.node(),
+            source.as_bytes(),
+            &out,
+            &planned,
+            template,
+            &[],
+        )?;
         Ok(out)
+    }
+
+    /// Whatever an edit's text holds, the file must read back as the original
+    /// with only the matched sites changed. A template's trailing comment
+    /// stands where it lands and comments out the code after it.
+    #[test]
+    fn code_outside_the_sites_must_survive() {
+        for src in [
+            "resp = old(url).json\n",
+            "old(url).each { |x| x }\n",
+            "old(url); cleanup\n",
+            "x = c ? old(url) : d\n",
+            "old(url) && go\n",
+            "if ok then old(url); cleanup end\n",
+        ] {
+            let got = rewrite("old($U)", "http.get($U)  # note", src);
+            assert!(got.is_err(), "{src:?} -> {got:?}");
+        }
+        // Nothing after the site on its line: the comment disturbs nothing.
+        assert_eq!(
+            rewrite("old($U)", "http.get($U)  # note", "x = old(url)\n").as_deref(),
+            Ok("x = http.get(url)  # note\n")
+        );
+    }
+
+    /// A deletion removes its site and nothing else, wherever the site sits.
+    #[test]
+    fn a_deletion_leaves_the_rest_of_the_tree_alone() {
+        for (src, want) in [
+            ("debug(1)\nputs(2)\n", "puts(2)\n"),
+            ("debug(1)\n", ""),
+            ("def f\n  debug(1)\nend\n", "def f\nend\n"),
+            ("foo(\n  a,\n  debug(1)\n)\n", "foo(\n  a,\n)\n"),
+            ("foo(\n  debug(1)\n)\n", "foo()\n"),
+            ("x = [\n  debug(1)\n]\n", "x = []\n"),
+            (
+                "if x\n  y\nelse\n  debug(1)\nend\n",
+                "if x\n  y\nelse\nend\n",
+            ),
+        ] {
+            assert_eq!(
+                rewrite("debug($X)", "", src).as_deref(),
+                Ok(want),
+                "{src:?}"
+            );
+        }
     }
 
     /// The Prism fact the heredoc arithmetic rests on: a heredoc's terminator
