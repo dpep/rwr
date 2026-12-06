@@ -325,6 +325,13 @@ as first written, sampled at 30; "after" is every finding.
 | `rescue-nil` | 151; 2, 28, 0 | dropped (24 when narrowed; 0, 24, 0) |
 | `fetch-nil-default` | 37; 3, 23, 4 | dropped (16 if narrowable; 0, 11, 5) |
 
+Re-measured after `.` stopped matching `&.`, every finding hand-checked, 2026-12-05:
+
+| rule | outside tests and `ensure` | everywhere |
+|---|---|---|
+| `rescue-nil` | 24; 0 real, 24 defensible, 0 false | 151 (125 in test files) |
+| `fetch-nil-default`, `.fetch` only | 16 excluding `ENV`; 0, 11, 5 | 63; 0, 58, 5 |
+
 `swallowed-rescue`'s five real findings are one mistake, `file.unlind` pasted
 into five import scripts, each inside `rescue StandardError; nil`. The rule as
 first written found them among 199; narrowing to a single no-argument call on a
@@ -338,22 +345,25 @@ I/O, which the reason tells a reader how to recognise.
 
 **`slop/rescue-nil` (`x rescue nil`).** All 151 findings were in rails:
 discourse and mastodon run RuboCop's `Style/RescueModifier`, which already
-rejects every rescue modifier. Most were test teardown in an `ensure`, and rwr
-cannot scope a rule away from tests or `ensure` clauses: a rule constrains the
-tree, never the path, and there is no negative scope. Narrowed to the shape
-`swallowed-rescue` keeps (`$R.$M rescue nil`, not a cleanup), 24 remain, none
-real, 13 of them test teardown.
+rejects every rescue modifier. 125 are in test files, and leaving those out is
+the caller's scope (`rwr check slop app/ lib/`), since a rule constrains the
+tree, never the path. Of the 26 left, 2 sit in an `ensure`; the other 24 are
+all deliberate: parse-or-nil (`Time.httpdate(since)`, `DateTime.parse(value)`),
+coercion (`value.to_i`) and releasing a resource (`@raw_connection&.close`,
+`Dir.delete(dir)`). A negative scope (`not_inside: ensure`) would remove 2 of
+26 findings and none of the noise, so it was not added.
 
 **`slop/fetch-nil-default` (`h.fetch(k, nil)`).** The advice, "drop the default
-if the key is required, use `[]` if it is optional", is wrong in two places it
-fires: behind `&.`, where `fetch(k, nil)` is the readable spelling of
-`&.[](k)` (21 of the 37), and on a hash with a default or default proc,
-where `[]` returns the default and changes the result. The second cannot be
-seen syntactically. The first could, but a pattern's `.` matches `&.` too, so
-the rule cannot leave them out. Without them, 16 findings remain: none shows a
-required key, 11 are the optional-key convention, and 5 are false (four
-tests exercising `fetch` itself, one default-proc hash). A rewrite to
-`key?(k) ? h[k] : nil` is equivalent but longer and evaluates the receiver
+if the key is required, use `[]` if it is optional", is wrong on a hash with a
+default or default proc, where `[]` returns the default and changes the result,
+and that cannot be seen syntactically. Behind `&.`, `fetch(k, nil)` is the
+readable spelling of `&.[](k)`; a pattern's `.` no longer matches `&.`, so the
+rule can leave those out. What remains is still not worth reading: 63 findings,
+none with a required key. 47 are mastodon's `ENV.fetch(k, nil)`, which RuboCop's
+`Style/FetchEnvVar` asks for. Of the other 16, 11 are optional keys
+(`options.fetch(:separator, nil)`) and 5 are false (four tests of `fetch`
+itself, and `attribute_types`, a hash with a default proc). A rewrite to
+`key?(k) ? h[k] : nil` means the same but is longer and evaluates the receiver
 twice, so there is nothing to propose either.
 
 **`if !x` → `unless x`.** An `IfNode` and an `UnlessNode` are different kinds,

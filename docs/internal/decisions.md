@@ -4677,3 +4677,23 @@ one already reported is one finding, not two; the engine skips the repeat.
 
 *Reverses if:* rules routinely need both operators and the twin count grows past a handful. Then
 "either" earns a spelling of its own, which today would be a new concept serving three rules.
+
+## DNEXT - No negative scope yet; test files stay with the caller
+
+**Decided.** `scope:` gains no `not_inside:`, and rules gain no path key. Both were proposed to bring
+back `slop/rescue-nil`, and measured first.
+
+**Test files are a path concern, and paths belong to the caller.** A rule constrains the tree, never
+the path (the rspec family already says so), and where tests live is a project convention --
+`spec/`, `test/`, rails' per-component `*/test/`, `*_test.rb`. A rule-level filter would be a guess
+at those conventions or a glob list every rule copies; `rwr check slop app/ lib/` already says it
+exactly. On discourse, mastodon and rails that scoping removes 125 of `x rescue nil`'s 151 findings.
+
+**`not_inside: ensure` would remove 2 of the remaining 26** (both in one `ensure` in
+`File.atomic_write`). The other 24 are deliberate parse-or-nil, coercion and cleanup, 0 real on a
+full hand-check, so the rule stays dropped -- and a scope key with no rule using it is a concept
+with no consumer.
+
+*Reverses if:* a rule worth shipping is held back by findings in a syntactic context it cannot
+leave out. Then `scope: { not_inside: <clause> }`, a closed set of clause names starting with
+`ensure`, refused for anything else so it is never read as a class name beside `inside:`.
