@@ -7223,6 +7223,20 @@ fn a_rewrite_writing_tag_syntax_refuses_the_template() {
     assert_eq!(read(&dir, "a.html.erb"), original);
 }
 
+/// Deleting a tag's only statement empties the tag; the newline that ends the
+/// statement in the stitched Ruby is no template text.
+#[test]
+fn delete_empties_a_one_statement_tag() {
+    let dir = files(&[
+        ("a.html.erb", "<% debug(1) %>\n<%= y %>\n"),
+        ("b.html.erb", "<%= y %>\n<% debug(2) %>\n"),
+    ]);
+    let out = rwr(&["rewrite", "debug($A)", "-d", dir.path().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.html.erb"), "<%  %>\n<%= y %>\n");
+    assert_eq!(read(&dir, "b.html.erb"), "<%= y %>\n<%  %>\n");
+}
+
 /// A rewrite that changes its tag's indicator is refused at the template line
 /// it lands on, for what it did rather than for a `%>` it never wrote.
 #[test]

@@ -52,6 +52,14 @@ impl Translated {
                 .find(|f| at >= f.ruby && at <= f.ruby + f.len)
         };
         let first = holding(start)?;
+        // The newline after a fragment is the stitch's, not the template's: a
+        // range ending just past it, as a deleted statement takes its line's
+        // newline, ends with the fragment.
+        let end = if end == first.ruby + first.len + 1 {
+            end - 1
+        } else {
+            end
+        };
         let last = holding(end.max(start))?;
         if first.ruby != last.ruby {
             return None;

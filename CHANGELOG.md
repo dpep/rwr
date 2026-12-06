@@ -127,6 +127,8 @@ checks every Ruby rewrite against the whole file before writing it.
   there could change precedence at exit 0, and writing a leading `-` after `<%=` was refused.
 - **A template site a rule rewrote is not residue when its output keeps the name**, as in a `.rb`
   file.
+- **`-d` deletes a tag's only statement**, leaving the tag empty. It was refused as an edit spanning
+  two ERB tags.
 
 ## 0.7.0 — 2026-11-22
 
