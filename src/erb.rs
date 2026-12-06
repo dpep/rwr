@@ -14,7 +14,8 @@
 //! **The program is a method body**, as ActionView compiles it: wrapped in a
 //! `def` and an `end`, so a layout's top-level `yield` parses. The wrapper sits
 //! outside every fragment, so nothing in it maps back to the template -- a
-//! match, finding or edit that reaches it is refused rather than placed.
+//! match, finding or edit that reaches it is refused rather than placed. The
+//! wrapper itself is never a match ([`is_wrapper`]).
 //!
 //! A template that does not parse is reported and left alone, exactly as an
 //! unparseable `.rb` file is. So is one with a tag left open, whose Ruby would
@@ -67,6 +68,13 @@ impl Translated {
     pub(crate) fn place(&self, start: usize, end: usize) -> Option<(usize, usize)> {
         Some((template_offset(self, start)?, template_offset(self, end)?))
     }
+}
+
+/// Whether `node` is the method wrapped around the template's Ruby. It is no
+/// code of the template's, so a pattern must never match it; the tag bodies
+/// inside it are searched as usual.
+pub(crate) fn is_wrapper(node: &ruby_prism::Node<'_>) -> bool {
+    node.as_def_node().is_some() && node.location().start_offset() == 0
 }
 
 /// Whether a template is ERB, the one dialect whose Ruby rwr reads. Haml and
@@ -300,6 +308,24 @@ mod tests {
     /// Where a byte of the body sits in the whole program.
     fn at(offset: usize) -> usize {
         PREFIX.len() + offset
+    }
+
+    /// Only the wrapper starts where the program does.
+    #[test]
+    fn only_the_wrapper_is_the_wrapper() {
+        let t = translate(b"<% def m; end %>").expect("ruby");
+        let parsed = ruby_prism::parse(&t.ruby);
+        let program = parsed.node();
+        let statements = program.as_program_node().expect("program").statements();
+        let wrapper = statements.body().iter().next().expect("wrapper");
+        assert!(is_wrapper(&wrapper));
+        let inner = wrapper
+            .as_def_node()
+            .and_then(|d| d.body())
+            .and_then(|b| b.as_statements_node())
+            .and_then(|s| s.body().iter().next())
+            .expect("inner def");
+        assert!(!is_wrapper(&inner));
     }
 
     #[test]

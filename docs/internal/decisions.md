@@ -4646,7 +4646,9 @@ template's Ruby between `def <name>(local_assigns, output_buffer, &_)` and `end`
 now does the same, without the parameters (they would make `local_assigns` a local where it is a
 call today). That makes a top-level `yield` valid, as it is when Rails runs the template. The
 wrapper sits outside every fragment, so no range touching it maps: a match, finding or edit that
-reaches it is refused, never placed. Prism's `partial_script` option is the other way to the same
+reaches it is refused, never placed. The wrapper itself is never a match (`erb::is_wrapper`): a
+`def` pattern is about the template's methods, and matching the wrapper refused every template
+under a finding rule and blocked a definition rewrite on a view with no Ruby in it. Prism's `partial_script` option is the other way to the same
 tree, but ruby-prism 1.9 does not expose options, and every reparse of the stitched program -- the
 whole-file check among them -- would need it; tolerating the "Invalid yield" diagnostic alone fails
 the same way. The wrap needs no caller to know. A stray `end` cannot close the wrapper and pass:

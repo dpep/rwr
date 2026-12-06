@@ -2811,9 +2811,12 @@ fn cmd_apply(
                 };
                 let (mut hits, declined) =
                     matcher::search_explaining(&p_root, &ruby.node(), prepared, &criteria);
+                hits.retain(|hit| !crate::erb::is_wrapper(&hit.node));
                 for r in declined {
-                    // A candidate starts inside a tag, so its start maps.
-                    let at = crate::erb::template_offset(&translated, r.start).unwrap_or(0);
+                    // Every candidate but the wrapper starts inside a tag.
+                    let Some(at) = crate::erb::template_offset(&translated, r.start) else {
+                        continue;
+                    };
                     let (line, col) = source::line_col(&current, at);
                     rejections.push(crate::engine::Rejection {
                         file: path.display().to_string(),

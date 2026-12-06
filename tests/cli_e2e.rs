@@ -6899,6 +6899,39 @@ fn a_template_refusal_names_the_template_line() {
     assert!(reason.contains("line 4:7"), "{reason}");
 }
 
+/// The method a template is read inside is not the template's own code: a
+/// `def` pattern finds the `.rb` definitions and nothing in a view.
+#[test]
+fn a_def_pattern_does_not_match_a_template() {
+    let dir = files(&[
+        ("app/views/a.html.erb", "<%= foo %>\n"),
+        ("app/views/b.html.erb", "<p>hi</p>\n"),
+        ("app/a.rb", "def m\n  foo\nend\n"),
+        ("app/e.rb", "def e; end\n"),
+        ("r/d.yml", "id: d1\nmatch: def $M; $B; end\n"),
+    ]);
+    let root = dir.path().to_str().unwrap();
+    let rules = dir.path().join("r");
+    let out = rwr(&["check", rules.to_str().unwrap(), root, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"].as_array().map(Vec::len), Some(0), "{doc}");
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 2, "{doc}");
+    assert!(
+        findings
+            .iter()
+            .all(|f| f["file"].as_str().unwrap().ends_with(".rb")),
+        "{doc}"
+    );
+
+    let out = rwr(&["check", "def $M; end", "-r", "nil", root, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["refused"].as_array().map(Vec::len), Some(0), "{doc}");
+    assert_eq!(doc["changed"].as_array().map(Vec::len), Some(1), "{doc}");
+}
+
 /// An inline rule's messages name the flag the user typed, not a rule file's
 /// keys -- in Ruby and in Python.
 #[test]
