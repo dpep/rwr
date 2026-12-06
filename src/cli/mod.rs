@@ -1136,7 +1136,9 @@ struct Matches<'a> {
     /// `find` used to collect these, print them, and drop them from `-j`
     /// entirely -- so the account of what a search could not see was text-only,
     /// which is principle 3's failure in the plane where an agent acts (D95).
-    residue: &'a [Residue],
+    /// Absent when no Ruby was searched: empty would say rwr looked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    residue: Option<&'a [Residue]>,
     /// Files of a language present in scope that were not searched, because
     /// the pattern is not valid in it or names a Ruby method.
     not_searched: &'a [NotSearched],
@@ -1600,7 +1602,7 @@ fn cmd_find(
                         rwr_version: env!("CARGO_PKG_VERSION"),
                         languages: &languages,
                         matches: &found,
-                        residue: &ruby.residues,
+                        residue: run_ruby.then_some(ruby.residues.as_slice()),
                         not_searched: &not_searched,
                         not_computed,
                         refused: &[],
@@ -3573,7 +3575,7 @@ fn cmd_apply(
                         rwr_version: env!("CARGO_PKG_VERSION"),
                         languages: &languages,
                         matches: &rows,
-                        residue: &left_over,
+                        residue: run_ruby.then_some(left_over.as_slice()),
                         not_searched: &not_searched,
                         not_computed,
                         refused: &refusals,

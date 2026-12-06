@@ -224,8 +224,8 @@ every verb.
 `check` or `rewrite` that renames or deletes a definition — a designator like
 `Account#display_name`, or a `def` pattern. A rule that rewrites only call sites
 (`$R.display_name` → `$R.full_name`) doesn't look for leftovers, and neither
-does Python: in `check` and `rewrite` the key is absent. Absent means "not
-looked", never "nothing left".
+does Python: a run over Python alone leaves the key out, and a mixed run lists
+Ruby's alone. Absent means "not looked", never "nothing left".
 
 Prefer either over the text output in a script. In text mode the matches and the
 per-file counts go to stdout and the account of what rwr could *not* see goes to

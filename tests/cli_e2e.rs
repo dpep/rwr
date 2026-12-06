@@ -5515,6 +5515,8 @@ fn python_find_reports_matches_and_what_it_does_not_compute() {
         .filter_map(|n| n["what"].as_str())
         .collect();
     assert_eq!(not_computed, ["residue"]);
+    // Absent, not empty: empty would claim rwr looked and found nothing.
+    assert!(doc.get("residue").is_none(), "{doc}");
     // A Python-only repo says nothing about Ruby.
     assert_eq!(doc["not_searched"], serde_json::json!([]));
 
@@ -5695,7 +5697,7 @@ fn a_ruby_only_repo_is_unchanged_by_python_support() {
 /// One pattern, both languages, each match labelled.
 #[test]
 fn a_mixed_repo_searches_both_languages() {
-    let dir = files(&[("a.rb", "foo(1)\n"), ("b.py", "foo(2)\n")]);
+    let dir = files(&[("a.rb", "def foo(x); end\nfoo(1)\n"), ("b.py", "foo(2)\n")]);
     let path = dir.path().to_str().unwrap();
     let out = rwr(&["find", "foo($X)", path, "-j"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -5708,9 +5710,12 @@ fn a_mixed_repo_searches_both_languages() {
         .collect();
     assert_eq!(langs, ["ruby", "python"], "{doc}");
     assert_eq!(doc["languages"], serde_json::json!(["ruby", "python"]));
+    // Ruby's residue stands; `not_computed` says Python's was not looked for.
+    assert_eq!(doc["residue"].as_array().map(Vec::len), Some(1), "{doc}");
 
-    let only = rwr(&["find", "--lang", "python", "foo($X)", path, "-j"]);
-    assert_eq!(json(&only)["matches"].as_array().map(Vec::len), Some(1));
+    let only = json(&rwr(&["find", "--lang", "python", "foo($X)", path, "-j"]));
+    assert_eq!(only["matches"].as_array().map(Vec::len), Some(1));
+    assert!(only.get("residue").is_none(), "{only}");
 }
 
 /// A pattern valid in only one language searches that one, and counts the

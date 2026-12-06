@@ -45,7 +45,7 @@ there is no event stream and no terminator record.
 The document is one shape across the verbs:
 
 ```
-{schema, rwr_version, residue, template_residue, templates_skipped,
+{schema, rwr_version, residue?, template_residue, templates_skipped,
  unparsed, unreadable, suppressed, stale_suppressions, unknown_suppressions,
  malformed_directives, template_directives?}
   + {matches, interpreted, languages, not_searched, not_computed}   on find
@@ -63,8 +63,8 @@ findings are worth a look rather than wrong on sight and do not fail `check`.
 **`find` searches Python too (experimental).** `.py`/`.pyi` files are parsed by
 extension; every match row carries `lang`. `not_searched` counts files of a
 language the pattern is not valid in; on `find`, `not_computed` lists what
-Python does not compute (residue) -- never read its empty `residue` as
-"nothing left over". `f(*_)` is any call in both languages; in Python, naming a
+Python does not compute (residue) -- a Python-only `find` leaves `residue` out,
+and a mixed one lists Ruby's alone, so never read it as covering Python. `f(*_)` is any call in both languages; in Python, naming a
 keyword or adding `**$K` makes `*` positional only. A Python pattern is one
 expression: a statement (`def`, an assignment) searches Ruby only, and exits 3
 under `--lang python`. `--lang ruby|python`
