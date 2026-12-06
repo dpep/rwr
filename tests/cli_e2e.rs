@@ -6024,3 +6024,101 @@ fn python_directives_suppress_and_are_audited() {
     );
     assert_eq!(doc["not_computed"], serde_json::json!([]));
 }
+
+/// A multi-rule Python run scopes and reports in the file's own lines, even
+/// after an earlier rule changed the line count: a later rule's site on a
+/// changed line is rewritten, one on an unchanged line is not, and every
+/// reported line is a line of the file on disk.
+#[test]
+fn python_multi_rule_runs_use_the_files_own_lines() {
+    let rules = [
+        (
+            "rules/a.yml",
+            "lang: python\nid: a1\nmatch: f($X)\nrewrite: g($X)\n",
+        ),
+        ("rules/b.yml", "lang: python\nid: b2\nmatch: print($X)\n"),
+        (
+            "rules/c.yml",
+            "lang: python\nid: c3\nmatch: sleep($X)\nrewrite: nap($X)\n",
+        ),
+    ];
+    let committed = |base: &str, change: &str| {
+        let dir = files(&rules);
+        let path = dir.path();
+        std::fs::create_dir_all(path.join("src")).expect("mkdir");
+        std::fs::write(path.join("src/t.py"), base).expect("write");
+        git(path, &["init", "-q", "--initial-branch=main", "."]);
+        git(path, &["config", "user.email", "t@e.st"]);
+        git(path, &["config", "user.name", "t"]);
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-qm", "base"]);
+        std::fs::write(path.join("src/t.py"), change).expect("write");
+        dir
+    };
+
+    // Lines 2 and 6 changed: `sleep(5)` is in scope, `sleep(3)` is not.
+    let dir = committed(
+        "f(\n    0\n)\nx = 1\nsleep(3)\nsleep(4)\n",
+        "f(\n    1\n)\nx = 1\nsleep(3)\nsleep(5)\n",
+    );
+    let out = run_in(dir.path(), &["rewrite", "rules", "src", "--diff", "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "src/t.py"), "g(1)\nx = 1\nsleep(3)\nnap(5)\n");
+
+    // Only line 2 changed: `sleep(1)` on line 4 is out of scope.
+    let dir = committed(
+        "f(\n    0\n)\nsleep(1)\nsleep(2)\n",
+        "f(\n    1\n)\nsleep(1)\nsleep(2)\n",
+    );
+    let out = run_in(dir.path(), &["rewrite", "rules", "src", "--diff", "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "src/t.py"), "g(1)\nsleep(1)\nsleep(2)\n");
+    assert_eq!(json(&out)["wrote_beyond_scope"][0]["line"], 1);
+
+    // Reported lines are the file's.
+    let dir = files(&rules);
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("src/t.py"),
+        "f(\n    1\n)\nprint(2)\nsleep(3)\n",
+    )
+    .expect("write");
+    let out = run_in(dir.path(), &["check", "rules", "src", "-j"]);
+    let doc = json(&out);
+    assert_eq!(doc["findings"][0]["line"], 4, "{doc}");
+    let at = doc["changed"][0]["at"].as_array().expect("at");
+    assert_eq!(
+        (at[0]["line"].clone(), at[0]["end_line"].clone()),
+        (1.into(), 3.into()),
+        "{doc}"
+    );
+    assert_eq!(at[1]["line"], 5, "{doc}");
+}
+
+/// A directive keeps its identity across a run's rewrites: a template that
+/// writes a comment-bearing capture twice does not make a later directive
+/// both accept a finding and report stale.
+#[test]
+fn python_directives_keep_their_identity_across_rewrites() {
+    let dir = files(&[
+        (
+            "rules/a.yml",
+            "lang: python\nid: r1\nmatch: sleep($X)\nrewrite: nap($X)\n",
+        ),
+        (
+            "rules/b.yml",
+            "lang: python\nid: r2\nmatch: dup($X)\nrewrite: pair($X, $X)\n",
+        ),
+        (
+            "src/t.py",
+            "dup([\n    1,  # rwr:ignore zz -- why\n])\nsleep(1)  # rwr:ignore r1\n",
+        ),
+    ]);
+    let out = run_in(dir.path(), &["check", "rules", "src", "-j"]);
+    let doc = json(&out);
+    assert_eq!(doc["suppressed"][0]["line"], 4, "{doc}");
+    assert_eq!(doc["stale_suppressions"], serde_json::json!([]), "{doc}");
+    let unknown = doc["unknown_suppressions"].as_array().expect("unknown");
+    assert_eq!(unknown.len(), 1, "{doc}");
+    assert_eq!(unknown[0]["line"], 2, "{doc}");
+}

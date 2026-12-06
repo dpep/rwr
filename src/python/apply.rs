@@ -215,6 +215,43 @@ fn line_sites(src: &str, edits: &[rewrite::Edit]) -> Vec<(usize, usize, String)>
         .collect()
 }
 
+/// Maps offsets in the text a run has rewritten back to the file it read, so
+/// every rule scopes, accepts and reports in the file's own coordinates.
+#[derive(Default)]
+struct Origin {
+    /// Each rewriting rule's edits, in the coordinates of the text it saw.
+    layers: Vec<Vec<rewrite::Edit>>,
+}
+
+impl Origin {
+    /// Where `offset` was in the file. Text an earlier rule wrote has no
+    /// position of its own, so it maps to the span it replaced: its start, or
+    /// for an exclusive `end`, its end.
+    fn map(&self, offset: usize, end: bool) -> usize {
+        self.layers
+            .iter()
+            .rev()
+            .fold(offset, |offset, edits| unshift(edits, offset, end))
+    }
+}
+
+/// [`Origin::map`] through one rule's edits (disjoint, sorted).
+fn unshift(edits: &[rewrite::Edit], offset: usize, end: bool) -> usize {
+    let mut delta: isize = 0;
+    for e in edits {
+        let start = e.start.saturating_add_signed(delta);
+        let stop = start + e.text.len();
+        if offset < start || (end && offset == start) {
+            break;
+        }
+        if offset < stop || (end && offset == stop) {
+            return if end { e.end } else { e.start };
+        }
+        delta += e.text.len() as isize - (e.end - e.start) as isize;
+    }
+    offset.saturating_add_signed(-delta)
+}
+
 impl Engine {
     pub(crate) fn new(rules: Vec<rule::Rule>) -> Result<Engine, String> {
         let compiled = rules.iter().map(compile).collect::<Result<_, _>>()?;
@@ -237,10 +274,14 @@ impl Engine {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return ScanOutcome::Unparseable;
         };
-        let mut current = text.to_string();
-        let Ok(mut parsed) = ruff_python_parser::parse_module(&current) else {
+        let Ok(mut parsed) = ruff_python_parser::parse_module(text) else {
             return ScanOutcome::Unparseable;
         };
+        let mut current = text.to_string();
+        // Rules see each other's output; scope, directives and every reported
+        // line stay in the file's own coordinates, as on disk.
+        let mut origin = Origin::default();
+        let line_col = |o: usize| source::line_col(text.as_bytes(), o);
         let mut total = 0usize;
         let mut deferred = 0usize;
         let mut by_rule = vec![0usize; self.rules.len()];
@@ -249,29 +290,25 @@ impl Engine {
         let mut rejections: Vec<Rejection> = Vec::new();
         let mut widened: Vec<Widened> = Vec::new();
         let mut suppressed: Vec<suppress::Suppressed> = Vec::new();
-        // Keyed by document order, which survives the rewrites of a run where
-        // a line number does not.
+        // Read once, from the file: a rewrite can copy a directive's comment,
+        // and a copy is not another directive.
+        let (directives, bad) = super::directives::directives(&parsed, text.as_bytes());
+        let malformed: Vec<suppress::Malformed> = bad
+            .into_iter()
+            .map(|(line, why)| suppress::Malformed {
+                file: label.to_string(),
+                line,
+                why,
+            })
+            .collect();
         let mut used: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
-        let read_directives = |parsed: &ruff_python_parser::Parsed<_>, text: &str| {
-            let (here, bad) = super::directives::directives(parsed, text.as_bytes());
-            let malformed: Vec<suppress::Malformed> = bad
-                .into_iter()
-                .map(|(line, why)| suppress::Malformed {
-                    file: label.to_string(),
-                    line,
-                    why,
-                })
-                .collect();
-            (here, malformed)
-        };
-        let (mut directives, mut malformed) = read_directives(&parsed, &current);
 
         for (index, (rule, c)) in self.rules.iter().zip(&self.compiled).enumerate() {
             let step: Result<Option<rewrite::Planned>, rewrite::Refusal> = {
                 let src = current.as_str();
                 let (hits, declined) = matcher::hits(&c.pattern, &parsed, &c.checks, explain);
                 for r in declined {
-                    let (line, col) = source::line_col(src.as_bytes(), r.range.start().to_usize());
+                    let (line, col) = line_col(origin.map(r.range.start().to_usize(), false));
                     rejections.push(Rejection {
                         file: label.to_string(),
                         line,
@@ -297,31 +334,28 @@ impl Engine {
                 let mut kept: Vec<Hit<'_>> = Vec::with_capacity(hits.len());
                 for hit in hits {
                     let range = hit.node.range();
-                    let start = range.start().to_usize();
+                    let start = origin.map(range.start().to_usize(), false);
+                    let (first, _) = line_col(start);
+                    let (last, _) = line_col(origin.map(range.end().to_usize(), true));
                     let covering = suppress::covering(&directives, id, start);
                     if let Some(d) = covering {
                         used.insert((d.index, id.unwrap_or_default().to_string()));
                     }
-                    if let Some(o) = only {
-                        let (first, _) = source::line_col(src.as_bytes(), start);
-                        let (last, _) = source::line_col(src.as_bytes(), range.end().to_usize());
-                        if !o.changed.touches(o.absolute, first, last) {
-                            continue;
-                        }
+                    if let Some(o) = only
+                        && !o.changed.touches(o.absolute, first, last)
+                    {
+                        continue;
                     }
                     if covering.is_some() {
-                        let (line, _) = source::line_col(src.as_bytes(), start);
                         suppressed.push(suppress::Suppressed {
                             file: label.to_string(),
-                            line,
+                            line: first,
                             rule: rule.id.clone(),
                             source: "directive",
                         });
                         continue;
                     }
                     if let Some(o) = only {
-                        let (first, _) = source::line_col(src.as_bytes(), start);
-                        let (last, _) = source::line_col(src.as_bytes(), range.end().to_usize());
                         // Every site re-renders whole, so its write reaches
                         // every line it spans.
                         if c.template.is_some() && !o.changed.holds(o.absolute, first, last) {
@@ -340,13 +374,14 @@ impl Engine {
                         for hit in &kept {
                             let (start, end) =
                                 (hit.node.start().to_usize(), hit.node.end().to_usize());
-                            let (line, col) = source::line_col(src.as_bytes(), start);
+                            let byte_start = origin.map(start, false);
+                            let (line, col) = line_col(byte_start);
                             flagged.push(Finding {
                                 file: label.to_string(),
                                 line,
                                 col,
-                                byte_start: start,
-                                byte_end: end,
+                                byte_start,
+                                byte_end: origin.map(end, true),
                                 rule: rule.id.clone().unwrap_or_default(),
                                 note: rule.description.clone().unwrap_or_default(),
                                 text: source::span_text(src.as_bytes(), start, end),
@@ -370,8 +405,8 @@ impl Engine {
                 continue;
             }
             for (start, end, replacement) in line_sites(&current, &planned.edits) {
-                let (line, col) = source::line_col(current.as_bytes(), start);
-                let (end_line, _) = source::line_col(current.as_bytes(), end);
+                let (line, col) = line_col(origin.map(start, false));
+                let (end_line, _) = line_col(origin.map(end, true));
                 rewrites.push(Rewrite {
                     file: label.to_string(),
                     line,
@@ -384,6 +419,7 @@ impl Engine {
             }
             total += planned.edits.len();
             by_rule[index] += planned.edits.len();
+            origin.layers.push(planned.edits);
             current = planned.text;
             parsed = match ruff_python_parser::parse_module(&current) {
                 Ok(p) => p,
@@ -395,7 +431,6 @@ impl Engine {
                     ));
                 }
             };
-            (directives, malformed) = read_directives(&parsed, &current);
         }
 
         // A directive that accepted nothing is stale -- only for rules this
@@ -529,6 +564,27 @@ mod tests {
                 ScanOutcome::Quiet
             ));
         }
+    }
+
+    /// Offsets map back through every rule's edits; text a rule wrote maps to
+    /// the span it replaced.
+    #[test]
+    fn origin_maps_through_each_rules_edits() {
+        let edit = |start, end, text: &str| rewrite::Edit {
+            start,
+            end,
+            text: text.to_string(),
+        };
+        // "f(\n 1\n)\nx" -> "g(1)\nx" -> "g(1)\nyy"
+        let origin = Origin {
+            layers: vec![vec![edit(0, 7, "g(1)")], vec![edit(5, 6, "yy")]],
+        };
+        assert_eq!(origin.map(5, false), 8, "after the first edit");
+        assert_eq!(origin.map(7, true), 9, "the end of the second");
+        assert_eq!(origin.map(2, false), 0, "inside written text: its start");
+        assert_eq!(origin.map(2, true), 7, "inside written text: its end");
+        assert_eq!(origin.map(4, true), 7);
+        assert_eq!(origin.map(0, true), 0);
     }
 
     #[test]

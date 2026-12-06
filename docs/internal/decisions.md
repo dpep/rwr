@@ -4305,7 +4305,12 @@ only overstate what a rerun has left.
 **The account.** `python::Engine::scan` returns the Ruby engine's `ScanOutcome`/`Scanned`, so
 refusals, deferred matches, rejections under `-e`, `wrote_beyond_scope` and the `# rwr:ignore` audit
 (D134's directives, in Ruby's scope-then-directive order) reach the fields Ruby fills, in both output
-planes. Residue does not apply, because a Python rule moves no name (D7). Schema 8: `check` and
+planes. Each rule sees the text earlier rules wrote, but scopes, accepts and reports in the file's
+own coordinates: an offset maps back through every earlier rule's edits, and text a rule wrote maps
+to the span it replaced. Otherwise, once a rule changes the line count, `--diff` skips or
+over-applies later rules' sites and the report names lines the file does not have. Directives are
+read once, from the file, so a template that writes a comment-bearing capture twice does not make a
+second directive, nor shift the identity of the ones after it. Residue does not apply, because a Python rule moves no name (D7). Schema 8: `check` and
 `rewrite` gain `languages`, `not_searched` and `not_computed`, and `findings` rows carry `lang`.
 `rwr test` routes each fixture to its language's engine (`invalid_python` when the snippet does not
 parse) and maps attribution back to the file's rule order, so D130 holds.
