@@ -4971,7 +4971,7 @@ That volume is why the template is documented, not shipped: it is policy, not sl
 *Reverses if:* rules turn up that need a prefix inside interpolated strings, or a suffix/contains
 form, often enough to justify a general string-matching predicate instead.
 
-## DNEXT - Python statement patterns: one simple statement first; compound statements wait for a consumer
+## D151 - Python statement patterns: one simple statement first; compound statements wait for a consumer
 
 **Decided.** A Python pattern or template may be one *simple*
 statement -- `return`, `raise`, `assert`, `del`, an assignment, an import, an expression statement
