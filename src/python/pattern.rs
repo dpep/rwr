@@ -6,7 +6,9 @@
 //! each metavariable becomes a placeholder identifier before ruff sees the
 //! pattern, and the placeholder is recognised in the tree afterwards.
 
+use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::token::TokenKind;
+use ruff_python_ast::visitor::source_order::SourceOrderVisitor;
 use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::{Mode, ParseOptions, parse_expression, parse_module, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange};
@@ -58,10 +60,10 @@ struct Scanned {
 /// Why a pattern cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PatternError {
-    /// Not a Python expression at all.
+    /// Neither a Python expression nor a statement.
     Syntax(String),
-    /// A statement -- `def`, `class`, an assignment. Not silently read as
-    /// something else: only expressions are matched in this step.
+    /// A statement where only an expression is taken. Not silently read as
+    /// something else.
     Statement,
     /// Well-formed, but a metavariable sits where the matcher cannot honour it.
     Unsupported(String),
@@ -70,7 +72,7 @@ pub(crate) enum PatternError {
 impl std::fmt::Display for PatternError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PatternError::Syntax(e) => write!(f, "not a Python expression: {e}"),
+            PatternError::Syntax(e) => write!(f, "not valid Python: {e}"),
             PatternError::Statement => write!(
                 f,
                 "a Python pattern must be a single expression -- statements (`def`, `class`, \
@@ -81,13 +83,39 @@ impl std::fmt::Display for PatternError {
     }
 }
 
+/// What a pattern is: an expression, or one simple statement.
+#[derive(Debug)]
+pub(crate) enum Root {
+    Expr(Expr),
+    Stmt(Stmt),
+}
+
+impl Root {
+    /// Walk the root with `visitor`, whichever kind it is.
+    pub(crate) fn walk<'a>(&'a self, visitor: &mut impl SourceOrderVisitor<'a>) {
+        match self {
+            Root::Expr(e) => visitor.visit_expr(e),
+            Root::Stmt(s) => visitor.visit_stmt(s),
+        }
+    }
+
+    /// Location-free structural equality.
+    pub(crate) fn same(&self, other: &Root) -> bool {
+        match (self, other) {
+            (Root::Expr(a), Root::Expr(b)) => ComparableExpr::from(a) == ComparableExpr::from(b),
+            (Root::Stmt(a), Root::Stmt(b)) => ComparableStmt::from(a) == ComparableStmt::from(b),
+            _ => false,
+        }
+    }
+}
+
 /// A prepared pattern: placeholder-substituted source and its parsed root.
 ///
 /// Owned and `Sync`, so one prepared pattern serves every worker thread.
 #[derive(Debug)]
 pub(crate) struct Pattern {
     source: String,
-    root: Expr,
+    root: Root,
     vars: Vec<Var>,
     slots: usize,
 }
@@ -110,16 +138,41 @@ impl Pattern {
             (source, ranges) = substitute(pattern, &scanned);
         }
 
+        // An expression first, so every expression pattern means what it did.
         let root = match parse_expression(&source) {
-            Ok(parsed) => *parsed.into_syntax().body,
+            Ok(parsed) => Root::Expr(*parsed.into_syntax().body),
             Err(e) => {
-                let statement = parse_module(&source)
-                    .is_ok_and(|m| !matches!(m.syntax().body.as_slice(), [Stmt::Expr(_)]));
-                return Err(if statement {
-                    PatternError::Statement
-                } else {
-                    PatternError::Syntax(e.error.to_string())
-                });
+                let syntax = || PatternError::Syntax(e.error.to_string());
+                // The module's error: an expression's complaint about a
+                // statement keyword would miss the point.
+                let module =
+                    parse_module(&source).map_err(|m| PatternError::Syntax(m.error.to_string()))?;
+                let mut body = module.into_syntax().body;
+                match body.len() {
+                    0 => return Err(syntax()),
+                    1 => {}
+                    _ => {
+                        return Err(PatternError::Unsupported(
+                            "a Python pattern must be one statement -- a sequence of statements \
+                             is not supported"
+                                .to_string(),
+                        ));
+                    }
+                }
+                let stmt = body.remove(0);
+                if matches!(stmt, Stmt::Expr(_)) {
+                    // Not an expression alone (`yield x`), so not one here.
+                    return Err(syntax());
+                }
+                if is_compound(&stmt) {
+                    return Err(PatternError::Unsupported(
+                        "compound statements (`def`, `class`, `if`, `try`, `with`, `for` ...) are \
+                         not supported in Python patterns yet -- a pattern is one expression or \
+                         one simple statement"
+                            .to_string(),
+                    ));
+                }
+                Root::Stmt(stmt)
             }
         };
 
@@ -153,8 +206,24 @@ impl Pattern {
         Ok(pattern)
     }
 
-    pub(crate) fn root(&self) -> &Expr {
+    pub(crate) fn root(&self) -> &Root {
         &self.root
+    }
+
+    /// The root statement, for a statement pattern.
+    pub(crate) fn stmt(&self) -> Option<&Stmt> {
+        match &self.root {
+            Root::Stmt(s) => Some(s),
+            Root::Expr(_) => None,
+        }
+    }
+
+    /// This pattern, where the caller takes only an expression.
+    pub(crate) fn require_expression(self) -> Result<Pattern, PatternError> {
+        match self.root {
+            Root::Expr(_) => Ok(self),
+            Root::Stmt(_) => Err(PatternError::Statement),
+        }
     }
 
     /// The pattern with every metavariable replaced by its placeholder.
@@ -212,11 +281,14 @@ impl Pattern {
     /// Refuse, up front, a metavariable the matcher would not honour exactly.
     fn validate(&self) -> Result<(), PatternError> {
         let mut seen = vec![false; self.vars.len()];
-        Validator {
+        let mut validator = Validator {
             pattern: self,
             seen: &mut seen,
+        };
+        match &self.root {
+            Root::Expr(e) => validator.expr(e)?,
+            Root::Stmt(s) => validator.stmt(s)?,
         }
-        .expr(&self.root)?;
         if let Some(i) = seen.iter().position(|s| !s) {
             return Err(PatternError::Unsupported(format!(
                 "`{}` sits where a Python pattern cannot match a metavariable yet -- a keyword \
@@ -286,6 +358,51 @@ impl Validator<'_> {
         if self.pattern.has_meta(e.range()) {
             return Err(PatternError::Unsupported(format!(
                 "a metavariable inside {what} is not supported in Python patterns yet"
+            )));
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> Result<(), PatternError> {
+        match s {
+            Stmt::Assign(a) => {
+                a.targets.iter().try_for_each(|t| self.expr(t))?;
+                self.expr(&a.value)
+            }
+            Stmt::AugAssign(a) => {
+                self.expr(&a.target)?;
+                self.expr(&a.value)
+            }
+            Stmt::AnnAssign(a) => {
+                self.expr(&a.target)?;
+                self.expr(&a.annotation)?;
+                self.opt(a.value.as_deref())
+            }
+            Stmt::Return(r) => self.opt(r.value.as_deref()),
+            Stmt::Raise(r) => {
+                self.opt(r.exc.as_deref())?;
+                self.opt(r.cause.as_deref())
+            }
+            Stmt::Assert(a) => {
+                self.expr(&a.test)?;
+                self.opt(a.msg.as_deref())
+            }
+            Stmt::Delete(d) => d.targets.iter().try_for_each(|t| self.expr(t)),
+            Stmt::Pass(_) | Stmt::Break(_) | Stmt::Continue(_) => Ok(()),
+            Stmt::Import(_) | Stmt::ImportFrom(_) => self.literal_only(s, "an `import` statement"),
+            Stmt::Global(_) => self.literal_only(s, "a `global` statement"),
+            Stmt::Nonlocal(_) => self.literal_only(s, "a `nonlocal` statement"),
+            Stmt::TypeAlias(_) => self.literal_only(s, "a `type` statement"),
+            _ => self.literal_only(s, "this statement"),
+        }
+    }
+
+    /// A statement matched only as written, compared with `ComparableStmt`.
+    fn literal_only(&self, s: &Stmt, what: &str) -> Result<(), PatternError> {
+        if self.pattern.has_meta(s.range()) {
+            return Err(PatternError::Unsupported(format!(
+                "a metavariable inside {what} is not supported in Python patterns yet -- write it \
+                 out literally"
             )));
         }
         Ok(())
@@ -385,6 +502,21 @@ impl Validator<'_> {
     }
 }
 
+/// A statement with a body of statements.
+fn is_compound(s: &Stmt) -> bool {
+    matches!(
+        s,
+        Stmt::FunctionDef(_)
+            | Stmt::ClassDef(_)
+            | Stmt::If(_)
+            | Stmt::While(_)
+            | Stmt::For(_)
+            | Stmt::With(_)
+            | Stmt::Try(_)
+            | Stmt::Match(_)
+    )
+}
+
 fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
 }
@@ -469,7 +601,7 @@ fn substitute(pattern: &str, scanned: &[Scanned]) -> (String, Vec<TextRange>) {
 /// Tokenised leniently, so a pattern that does not parse still gets its
 /// strings recognised and fails later with ruff's own message.
 fn outside_strings(source: &str, ranges: &[TextRange]) -> Vec<bool> {
-    let parsed = parse_unchecked(source, ParseOptions::from(Mode::Expression));
+    let parsed = parse_unchecked(source, ParseOptions::from(Mode::Module));
     let tokens = parsed.tokens();
     ranges
         .iter()
@@ -535,10 +667,49 @@ mod tests {
     }
 
     #[test]
+    fn one_simple_statement_is_a_pattern() {
+        for p in [
+            "return None",
+            "$V = None",
+            "$A, *$B = $X",
+            "$X += 1",
+            "x: $T = $V",
+            "raise $E from None",
+            "assert $X == $Y, $M",
+            "del $X[$K]",
+            "pass",
+            "break",
+            "from widgets.old import Widget",
+            "global x",
+        ] {
+            assert!(prepared(p).stmt().is_some(), "{p}");
+        }
+        // An expression stays an expression, so every existing pattern means
+        // what it did.
+        assert!(prepared("f($X)").stmt().is_none());
+    }
+
+    #[test]
+    fn a_statement_pattern_is_not_an_expression_pattern() {
+        assert_eq!(
+            prepared("x = $V").require_expression().err(),
+            Some(PatternError::Statement)
+        );
+        assert!(prepared("f($X)").require_expression().is_ok());
+    }
+
+    #[test]
     fn refusals_name_the_problem() {
         let cases: &[(&str, &str)] = &[
-            ("def f(): pass", "statements"),
-            ("x = 1", "statements"),
+            ("def f(): pass", "compound statements"),
+            ("if $X:\n    pass", "compound statements"),
+            ("x = 1\ny = 2", "one statement"),
+            ("x = 1; y = 2", "one statement"),
+            ("from $M import x", "`import` statement"),
+            ("import $M", "`import` statement"),
+            ("global $X", "`global` statement"),
+            ("type $T = int", "`type` statement"),
+            ("del *$X", "not valid Python"),
             ("[$X for y in z]", "comprehension"),
             ("f\"{$X}\"", "f-string"),
             ("lambda $X: 1", "lambda's parameters"),

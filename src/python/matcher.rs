@@ -5,11 +5,13 @@
 //! field by field; `Pattern::prepare` has already refused any metavariable
 //! inside a construct this module does not descend into.
 
-use super::pattern::{Arity, Pattern, Var};
-use ruff_python_ast::comparable::{ComparableExpr, ComparableKeyword};
+use super::pattern::{Arity, Pattern, Root, Var};
+use ruff_python_ast::comparable::{ComparableExpr, ComparableKeyword, ComparableStmt};
 use ruff_python_ast::token::{Tokens, parentheses_iterator, parenthesized_range};
-use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr};
-use ruff_python_ast::{AnyNodeRef, Arguments, Expr, ExprLambda, Identifier, Keyword, ModModule};
+use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr, walk_stmt};
+use ruff_python_ast::{
+    AnyNodeRef, Arguments, Expr, ExprLambda, Identifier, Keyword, ModModule, Stmt,
+};
 use ruff_python_parser::Parsed;
 use ruff_text_size::{Ranged, TextRange};
 
@@ -269,10 +271,27 @@ impl<'t> Bindings<'t> {
     }
 }
 
-/// A match: the expression, and what each capture bound in it.
+/// What a pattern matched: an expression, or a statement for a statement
+/// pattern.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Node<'t> {
+    Expr(&'t Expr),
+    Stmt(&'t Stmt),
+}
+
+impl Ranged for Node<'_> {
+    fn range(&self) -> TextRange {
+        match self {
+            Node::Expr(e) => e.range(),
+            Node::Stmt(s) => s.range(),
+        }
+    }
+}
+
+/// A match: the node, and what each capture bound in it.
 #[derive(Debug)]
 pub(crate) struct Hit<'t> {
-    pub(crate) node: &'t Expr,
+    pub(crate) node: Node<'t>,
     pub(crate) bindings: Bindings<'t>,
 }
 
@@ -285,8 +304,8 @@ pub(crate) struct Rejected {
     pub(crate) why: Declined,
 }
 
-/// The range of every expression in `parsed` the pattern matches, nested
-/// matches included (D15), in source order.
+/// The range of every node in `parsed` the pattern matches, nested matches
+/// included (D15), in source order.
 pub(crate) fn search(pattern: &Pattern, parsed: &Parsed<ModModule>) -> Vec<TextRange> {
     hits(pattern, parsed, &[], false)
         .0
@@ -334,19 +353,16 @@ struct Search<'p, 't> {
     rejected: Vec<Rejected>,
 }
 
-impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
-    fn visit_expr(&mut self, expr: &'t Expr) {
-        match self.constrained.matches(expr) {
-            Some(bindings) => self.hits.push(Hit {
-                node: expr,
-                bindings,
-            }),
+impl<'t> Search<'_, 't> {
+    fn consider(&mut self, node: Node<'t>) {
+        match self.constrained.matches_node(node) {
+            Some(bindings) => self.hits.push(Hit { node, bindings }),
             None if self.explain && !self.constrained.checks.is_empty() => {
                 let free = Matcher {
                     pattern: self.constrained.pattern,
                     checks: &[],
                 };
-                if let Some(b) = free.matches(expr) {
+                if let Some(b) = free.matches_node(node) {
                     let declined =
                         self.constrained
                             .checks
@@ -359,7 +375,7 @@ impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
                             });
                     if let Some((slot, bound, why)) = declined {
                         self.rejected.push(Rejected {
-                            range: expr.range(),
+                            range: node.range(),
                             slot,
                             bound: match bound.span(self.tokens) {
                                 Span::At(r) => Some(r),
@@ -371,6 +387,21 @@ impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
                 }
             }
             None => {}
+        }
+    }
+}
+
+impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
+    fn visit_stmt(&mut self, stmt: &'t Stmt) {
+        if self.constrained.pattern.stmt().is_some() {
+            self.consider(Node::Stmt(stmt));
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'t Expr) {
+        if self.constrained.pattern.stmt().is_none() {
+            self.consider(Node::Expr(expr));
         }
         walk_expr(self, expr);
     }
@@ -385,7 +416,57 @@ struct Matcher<'p> {
 impl Matcher<'_> {
     fn matches<'t>(&self, target: &'t Expr) -> Option<Bindings<'t>> {
         let mut b = Bindings::new(self.pattern.slots());
-        self.expr(self.pattern.root(), target, &mut b).then_some(b)
+        let Root::Expr(root) = self.pattern.root() else {
+            return None;
+        };
+        self.expr(root, target, &mut b).then_some(b)
+    }
+
+    fn matches_node<'t>(&self, target: Node<'t>) -> Option<Bindings<'t>> {
+        match target {
+            Node::Expr(e) => self.matches(e),
+            Node::Stmt(s) => {
+                let root = self.pattern.stmt()?;
+                let mut b = Bindings::new(self.pattern.slots());
+                self.stmt(root, s, &mut b).then_some(b)
+            }
+        }
+    }
+
+    /// The simple statements `Pattern::prepare` takes with a metavariable in
+    /// them; any other kind it took holds none, and compares whole.
+    fn stmt<'t>(&self, p: &Stmt, t: &'t Stmt, b: &mut Bindings<'t>) -> bool {
+        if !self.pattern.has_meta(p.range()) {
+            return ComparableStmt::from(p) == ComparableStmt::from(t);
+        }
+        match (p, t) {
+            (Stmt::Assign(p), Stmt::Assign(t)) => {
+                self.all(&p.targets, &t.targets, b) && self.expr(&p.value, &t.value, b)
+            }
+            (Stmt::AugAssign(p), Stmt::AugAssign(t)) => {
+                p.op == t.op
+                    && self.expr(&p.target, &t.target, b)
+                    && self.expr(&p.value, &t.value, b)
+            }
+            (Stmt::AnnAssign(p), Stmt::AnnAssign(t)) => {
+                p.simple == t.simple
+                    && self.expr(&p.target, &t.target, b)
+                    && self.expr(&p.annotation, &t.annotation, b)
+                    && self.opt(p.value.as_deref(), t.value.as_deref(), b)
+            }
+            (Stmt::Return(p), Stmt::Return(t)) => {
+                self.opt(p.value.as_deref(), t.value.as_deref(), b)
+            }
+            (Stmt::Raise(p), Stmt::Raise(t)) => {
+                self.opt(p.exc.as_deref(), t.exc.as_deref(), b)
+                    && self.opt(p.cause.as_deref(), t.cause.as_deref(), b)
+            }
+            (Stmt::Assert(p), Stmt::Assert(t)) => {
+                self.expr(&p.test, &t.test, b) && self.opt(p.msg.as_deref(), t.msg.as_deref(), b)
+            }
+            (Stmt::Delete(p), Stmt::Delete(t)) => self.all(&p.targets, &t.targets, b),
+            _ => false,
+        }
     }
 
     fn bind<'t>(&self, b: &mut Bindings<'t>, var: &Var, value: Bound<'t>) -> bool {

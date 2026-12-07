@@ -87,6 +87,50 @@ mod tests {
     }
 
     #[test]
+    fn statement_matching_cases() {
+        let src = "def f(xs):\n    if xs:\n        return None\n    for x in xs:\n        y = None; z = 1  # note\n    return\n";
+        let cases: &[(&str, &str, &[&str])] = &[
+            // Any depth, and only the statement: a `;` sibling and a trailing
+            // comment are not part of it.
+            ("$V = None", src, &["y = None"]),
+            // `return` and `return None` are different statements.
+            ("return None", src, &["return None"]),
+            ("return", src, &["return"]),
+            ("return $X", src, &["return None"]),
+            // Fields match exactly: one target is not two.
+            ("$V = 1", "a = b = 1\na = 1\n", &["a = 1"]),
+            ("$A = $B = 1", "a = b = 1\na = 1\n", &["a = b = 1"]),
+            ("$X += 1", "a += 1\na -= 1\na = a + 1\n", &["a += 1"]),
+            // A repeat binds across a target and a value: `a` stored is `a` read.
+            ("$V = $V + 1", "a = a + 1\na = b + 1\n", &["a = a + 1"]),
+            (
+                "assert $X == $Y",
+                "assert a == b\nassert a == b, 'm'\n",
+                &["assert a == b"],
+            ),
+            (
+                "raise $E from None",
+                "raise A from None\nraise A\n",
+                &["raise A from None"],
+            ),
+            ("del $D[$K]", "del d[k]\ndel d\n", &["del d[k]"]),
+            ("$A, *$R = $X", "a, b, c = t\na = t\n", &["a, b, c = t"]),
+            // A literal statement compares whole.
+            (
+                "from a.b import X",
+                "from a.b import X\nfrom a.b import X, Y\nfrom a.c import X\n",
+                &["from a.b import X"],
+            ),
+            ("pass", "if x:\n    pass\n", &["pass"]),
+            // A statement pattern matches statements, never an expression.
+            ("$V = None", "f(v := None)\n", &[]),
+        ];
+        for (pattern, src, want) in cases {
+            assert_eq!(texts(pattern, src), *want, "{pattern} in {src:?}");
+        }
+    }
+
+    #[test]
     fn matching_cases() {
         let cases: &[(&str, &str, &[&str])] = &[
             // Runs take any number of positional elements.

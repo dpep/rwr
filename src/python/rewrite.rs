@@ -25,7 +25,7 @@
 //! reparse to the original module with only the sites replaced by their
 //! renderings. Anything else refuses the file, and the refusal is reported.
 
-use super::matcher::{self, Bound, Hit, Span};
+use super::matcher::{self, Bound, Hit, Node, Span};
 use super::pattern::{Arity, Pattern};
 use crate::splat::{self, Slot, Splat};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
@@ -273,7 +273,9 @@ impl Template {
                     .to_string(),
             );
         }
-        let pattern = Pattern::prepare(text).map_err(|e| format!("`rewrite:` {e}"))?;
+        let pattern = Pattern::prepare(text)
+            .and_then(Pattern::require_expression)
+            .map_err(|e| format!("`rewrite:` {e}"))?;
         if comments_outside_brackets(pattern.source()) {
             return Err(
                 "`rewrite:` has a comment outside its brackets, which would comment out the \
@@ -318,7 +320,7 @@ impl Template {
                 .iter()
                 .zip(matched.vars())
                 .all(|(t, m)| t.name == m.name && t.arity == m.arity)
-            && ComparableExpr::from(pattern.root()) == ComparableExpr::from(matched.root());
+            && pattern.root().same(matched.root());
         let source = pattern.source();
         let mut cursor = 0;
         let mut written = String::with_capacity(source.len());
@@ -330,7 +332,10 @@ impl Template {
         let unsafe_in_fstring = written.contains(['\'', '"', '\\', '#', '\n']);
         let crlf = text
             .contains('\n')
-            .then(|| Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
+            .then(|| {
+                Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
+                    .and_then(Pattern::require_expression)
+            })
             .transpose()
             .map_err(|e| format!("`rewrite:` {e}"))?;
         let slots = slots(&pattern);
@@ -371,7 +376,7 @@ fn slots(template: &Pattern) -> Vec<(String, Slot)> {
         }
     }
     let mut spreading = Spreading::default();
-    spreading.visit_expr(template.root());
+    template.root().walk(&mut spreading);
     template
         .vars()
         .iter()
@@ -780,7 +785,8 @@ pub(crate) fn plan(
             template,
         };
         let rendered = site.rendered(indentation(src, start))?;
-        if ComparableExpr::from(&rendered.root) == ComparableExpr::from(hit.node) {
+        if matches!(hit.node, Node::Expr(e) if ComparableExpr::from(&rendered.root) == ComparableExpr::from(e))
+        {
             continue;
         }
         let written = site.written_back();

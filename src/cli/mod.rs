@@ -1328,10 +1328,12 @@ const PYTHON_NOT_COMPUTED: [NotComputed; 1] = [NotComputed {
 /// Why a pattern does not run in Python. Syntax that is not Python names the
 /// language; a construct the matcher does not take names itself.
 fn python_pattern(pattern: &str, what: &str) -> Result<python::Pattern, String> {
-    python::Pattern::prepare(pattern).map_err(|e| match e {
-        python::PatternError::Syntax(why) => format!("the {what} is not valid Python: {why}"),
-        other => other.to_string(),
-    })
+    python::Pattern::prepare(pattern)
+        .and_then(python::Pattern::require_expression)
+        .map_err(|e| match e {
+            python::PatternError::Syntax(why) => format!("the {what} is not valid Python: {why}"),
+            other => other.to_string(),
+        })
 }
 
 /// Why an inline pattern and template do not run in Python, given the error
