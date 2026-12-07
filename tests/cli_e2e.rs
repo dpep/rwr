@@ -6392,6 +6392,32 @@ fn a_python_rule_file_rewrites_with_a_full_report() {
     assert_eq!(read(&dir, "app/widget.rb"), "d.has_key(k)\n");
 }
 
+/// A statement rule checks, honours `where:` and directives, and runs its
+/// fixtures, as an expression rule does.
+#[test]
+fn a_python_statement_rule_checks() {
+    let rule = "lang: python\nid: py/swallow\nmatch: $V = $R.$M()\nwhere:\n  $M: { name_not: [close] }\ntests:\n  - input: \"x = a.go()\\n\"\n    finds: 1\n  - input: \"f(a.go())\\n\"\n    finds: 0\n";
+    let dir = files(&[
+        ("rule.yml", rule),
+        (
+            "app/widget.py",
+            "def go(a):\n    x = a.run()\n    y = a.close()\n    z = a.run()  # rwr:ignore py/swallow\n",
+        ),
+    ]);
+    let (rule, app) = (arg(&dir, "rule.yml"), arg(&dir, "app"));
+    let out = rwr(&["check", &rule, &app, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let findings = doc["findings"].as_array().expect("findings");
+    assert_eq!(findings.len(), 1, "{doc}");
+    assert_eq!(findings[0]["line"], 2, "{doc}");
+    assert_eq!(findings[0]["col"], 5, "{doc}");
+    assert_eq!(doc["suppressed"].as_array().unwrap().len(), 1, "{doc}");
+
+    let out = rwr(&["test", &rule, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
 /// An inline pattern runs on each language it is valid in, and names the
 /// files of a language it is not valid in.
 #[test]
@@ -6958,15 +6984,15 @@ fn a_refused_python_half_reaches_the_exit_code() {
     ]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
 
-    // A statement is a pattern Python cannot match: counted, with a reason
-    // that names the construct, and the verb's own exit.
-    let out = rwr(&["check", "x = $V", "-r", "x = [$V]", path, "-j"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    // A pattern Python cannot match -- a placeholder in an `import` -- is
+    // counted, with a reason that names the construct, and the verb's own exit.
+    let out = rwr(&["check", "import $M", "-r", "import [$M]", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
     assert_eq!(doc["not_searched"][0]["lang"], "python", "{doc}");
     let reason = doc["not_searched"][0]["reason"].as_str().unwrap();
     assert!(
-        reason.contains("single expression") && !reason.contains("not a rule"),
+        reason.contains("`import` statement") && !reason.contains("not a rule"),
         "{reason}"
     );
 }
@@ -6975,17 +7001,17 @@ fn a_refused_python_half_reaches_the_exit_code() {
 /// the construct, not "rule is not a rule".
 #[test]
 fn an_inline_python_refusal_names_the_construct() {
-    let dir = files(&[("b.py", "raise E from None\n")]);
+    let dir = files(&[("b.py", "import os\n")]);
     let out = rwr(&[
         "rewrite",
-        "raise $E from None",
+        "import $M",
         "-r",
         "x",
         dir.path().to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
     let err = stderr(&out);
-    assert!(err.contains("single expression"), "{err}");
+    assert!(err.contains("`import` statement"), "{err}");
     assert!(!err.contains("not a rule"), "{err}");
 }
 

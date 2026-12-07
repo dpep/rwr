@@ -165,9 +165,12 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
             "`{key}` is not available for a `lang: python` rule"
         )));
     }
-    let pattern = Pattern::prepare(&rule.pattern)
-        .and_then(Pattern::require_expression)
-        .map_err(|e| complain(e.to_string()))?;
+    let pattern = Pattern::prepare(&rule.pattern).map_err(|e| complain(e.to_string()))?;
+    if pattern.stmt().is_some() && rule.rewrite.is_some() {
+        return Err(complain(
+            "a statement pattern cannot take a `rewrite:` in Python yet".to_string(),
+        ));
+    }
     let mut checks: Vec<Option<Check>> = (0..pattern.slots()).map(|_| None).collect();
     for (key, c) in &rule.constraints {
         let Some(slot) = pattern.slot(key.trim_start_matches('$')) else {

@@ -1340,9 +1340,7 @@ fn python_pattern(pattern: &str, what: &str) -> Result<python::Pattern, String> 
 /// then are there Python sites rwr found and will not change; otherwise Python
 /// files were never matched.
 fn python_inline_problem(pattern: &str, template: &str, engine: &str) -> (String, bool) {
-    if let Err(why) = python_pattern(pattern, "pattern")
-        .and_then(|p| p.require_expression().map_err(|e| e.to_string()))
-    {
+    if let Err(why) = python_pattern(pattern, "pattern") {
         return (why, false);
     }
     if !template.trim().is_empty()
