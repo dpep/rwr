@@ -4933,7 +4933,7 @@ wherever it sits.
 class-body-block residue becomes renames -- or attr renames turn out to hit the refusals often
 enough on real code that a per-site report serves better than a whole-run refusal.
 
-## DNEXT - `prefix:` reads a string literal's value, or does not match
+## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,
 `stub_const("OurPkg::Thing")`, `require "our_pkg/x"` -- in Ruby and Python, one key, one meaning.
