@@ -62,9 +62,6 @@ struct Scanned {
 pub(crate) enum PatternError {
     /// Neither a Python expression nor a statement.
     Syntax(String),
-    /// A statement where only an expression is taken. Not silently read as
-    /// something else.
-    Statement,
     /// Well-formed, but a metavariable sits where the matcher cannot honour it.
     Unsupported(String),
 }
@@ -73,11 +70,6 @@ impl std::fmt::Display for PatternError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PatternError::Syntax(e) => write!(f, "not valid Python: {e}"),
-            PatternError::Statement => write!(
-                f,
-                "a Python pattern must be a single expression -- statements (`def`, `class`, \
-                 assignments, `import` ...) are not supported yet"
-            ),
             PatternError::Unsupported(why) => write!(f, "{why}"),
         }
     }
@@ -215,14 +207,6 @@ impl Pattern {
         match &self.root {
             Root::Stmt(s) => Some(s),
             Root::Expr(_) => None,
-        }
-    }
-
-    /// This pattern, where the caller takes only an expression.
-    pub(crate) fn require_expression(self) -> Result<Pattern, PatternError> {
-        match self.root {
-            Root::Expr(_) => Ok(self),
-            Root::Stmt(_) => Err(PatternError::Statement),
         }
     }
 
@@ -687,15 +671,6 @@ mod tests {
         // An expression stays an expression, so every existing pattern means
         // what it did.
         assert!(prepared("f($X)").stmt().is_none());
-    }
-
-    #[test]
-    fn a_statement_pattern_is_not_an_expression_pattern() {
-        assert_eq!(
-            prepared("x = $V").require_expression().err(),
-            Some(PatternError::Statement)
-        );
-        assert!(prepared("f($X)").require_expression().is_ok());
     }
 
     #[test]

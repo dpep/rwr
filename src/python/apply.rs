@@ -166,11 +166,6 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
         )));
     }
     let pattern = Pattern::prepare(&rule.pattern).map_err(|e| complain(e.to_string()))?;
-    if pattern.stmt().is_some() && rule.rewrite.is_some() {
-        return Err(complain(
-            "a statement pattern cannot take a `rewrite:` in Python yet".to_string(),
-        ));
-    }
     let mut checks: Vec<Option<Check>> = (0..pattern.slots()).map(|_| None).collect();
     for (key, c) in &rule.constraints {
         let Some(slot) = pattern.slot(key.trim_start_matches('$')) else {

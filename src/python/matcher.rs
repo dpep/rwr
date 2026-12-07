@@ -337,12 +337,12 @@ pub(crate) fn hits<'t>(
 
 /// The bindings `pattern` makes at `target` itself, or `None` when it does
 /// not match there. No checks: this answers what a template rendered to.
-pub(crate) fn match_at<'t>(pattern: &Pattern, target: &'t Expr) -> Option<Bindings<'t>> {
+pub(crate) fn match_at<'t>(pattern: &Pattern, target: Node<'t>) -> Option<Bindings<'t>> {
     Matcher {
         pattern,
         checks: &[],
     }
-    .matches(target)
+    .matches_node(target)
 }
 
 struct Search<'p, 't> {
@@ -748,7 +748,7 @@ mod tests {
     fn captured(pattern: &str, src: &str, slot: usize) -> String {
         let pattern = Pattern::prepare(pattern).expect("valid");
         let parsed = ruff_python_parser::parse_module(src).expect("parses");
-        let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
+        let b = match_at(&pattern, Node::Expr(first_expr(&parsed))).expect("matches");
         let Span::At(span) = b.get(slot).expect("bound").span(parsed.tokens()) else {
             panic!("a span")
         };
@@ -783,7 +783,7 @@ mod tests {
         ];
         for (src, want) in cases {
             let parsed = ruff_python_parser::parse_module(src).expect("parses");
-            let b = match_at(&pattern, first_expr(&parsed)).expect("matches");
+            let b = match_at(&pattern, Node::Expr(first_expr(&parsed))).expect("matches");
             let got = match b.get(1).expect("bound").span(parsed.tokens()) {
                 Span::At(r) => Some(&src[r]),
                 Span::Empty => Some(""),
@@ -808,7 +808,7 @@ mod tests {
         for (pattern, src, want) in cases {
             let p = Pattern::prepare(pattern).expect("valid");
             let parsed = ruff_python_parser::parse_module(src).expect("parses");
-            let b = match_at(&p, first_expr(&parsed)).expect("matches");
+            let b = match_at(&p, Node::Expr(first_expr(&parsed))).expect("matches");
             assert_eq!(b.reordered(), want, "{pattern} over {src}");
         }
     }

@@ -1,7 +1,10 @@
 //! Python rewrites: rendering a template at a match, and splicing it in.
 //!
-//! **The splice range is the matched expression's own range** (D132's effective
-//! range for expressions). ruff's expression range excludes enclosing
+//! **The splice range is the matched node's own range** (D132's effective
+//! range). A statement's runs from its first token to its last, so a `;`
+//! sibling and a trailing comment stay. A statement template replaces an
+//! expression only where it is a whole statement, and then replaces that
+//! statement. ruff's expression range excludes enclosing
 //! parentheses, so `(a + b)` keeps its parentheses whatever replaces `a + b`,
 //! and no splice can unbalance or double them. rwr adds parentheses of its own
 //! in exactly one case: when a reparse proves the bare text binds differently
@@ -26,20 +29,25 @@
 //! renderings. Anything else refuses the file, and the refusal is reported.
 
 use super::matcher::{self, Bound, Hit, Node, Span};
-use super::pattern::{Arity, Pattern};
+use super::pattern::{Arity, Pattern, Root};
 use crate::splat::{self, Slot, Splat};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::token::{TokenKind, Tokens};
 use ruff_python_ast::visitor::source_order::{
-    SourceOrderVisitor, walk_expr, walk_interpolated_string_element,
+    SourceOrderVisitor, walk_expr, walk_interpolated_string_element, walk_stmt,
 };
 use ruff_python_ast::visitor::transformer::{
-    Transformer, walk_body as walk_body_mut, walk_expr as walk_expr_mut,
+    Transformer, walk_body as walk_body_mut, walk_expr as walk_expr_mut, walk_stmt as walk_stmt_mut,
 };
-use ruff_python_ast::{Expr, ExprList, ExprSet, ExprTuple, InterpolatedStringElement, ModModule};
-use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_expression, parse_unchecked};
+use ruff_python_ast::{
+    Expr, ExprList, ExprSet, ExprTuple, InterpolatedStringElement, ModModule, Stmt,
+};
+use ruff_python_parser::{
+    Mode, ParseOptions, Parsed, parse_expression, parse_module, parse_unchecked,
+};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use std::cell::Cell;
+use std::collections::HashMap;
 
 /// A `rewrite:` template, prepared against the pattern it rewrites.
 #[derive(Debug)]
@@ -103,6 +111,9 @@ pub(crate) enum Refusal {
     /// The rewritten source parses, but an edit put `yield` or `await` where
     /// CPython will not compile it.
     Uncompilable { message: &'static str, at: usize },
+    /// A statement template, at a match that is part of a larger expression
+    /// rather than a whole statement.
+    NotAStatement { at: usize },
     /// Two edits overlap partially (D15). Unreachable for expression ranges,
     /// which nest or are disjoint; kept so a bug refuses rather than corrupts.
     Overlap { at: usize },
@@ -127,6 +138,7 @@ impl Refusal {
             | Refusal::DoesNotStand { at, .. }
             | Refusal::Disturbed { at }
             | Refusal::Overlap { at }
+            | Refusal::NotAStatement { at }
             | Refusal::Uncompilable { at, .. }
             | Refusal::Splat { at, .. } => Some(*at),
             Refusal::VerifyFailed { .. } => None,
@@ -226,6 +238,11 @@ impl std::fmt::Display for Reason<'_> {
                 write!(f, "the rewritten source did not verify: {message}")
             }
             Refusal::Overlap { .. } => write!(f, "two edits overlap"),
+            Refusal::NotAStatement { .. } => write!(
+                f,
+                "the template is a statement, and this match is not a whole statement -- it sits \
+                 inside a larger expression, where no statement can go; rewrite this site by hand"
+            ),
             Refusal::Splat { capture, text, .. } => {
                 f.write_str(&splat::refusal(capture, text, Splat::Positional))
             }
@@ -273,9 +290,18 @@ impl Template {
                     .to_string(),
             );
         }
-        let pattern = Pattern::prepare(text)
-            .and_then(Pattern::require_expression)
-            .map_err(|e| format!("`rewrite:` {e}"))?;
+        let pattern = Pattern::prepare(text).map_err(|e| format!("`rewrite:` {e}"))?;
+        let keyword = match pattern.stmt() {
+            Some(Stmt::Global(_)) => Some("global"),
+            Some(Stmt::Nonlocal(_)) => Some("nonlocal"),
+            _ => None,
+        };
+        if let Some(keyword) = keyword {
+            return Err(format!(
+                "`rewrite:` writes a `{keyword}` statement, which changes what a name means \
+                 throughout its scope -- rwr does not write one"
+            ));
+        }
         if comments_outside_brackets(pattern.source()) {
             return Err(
                 "`rewrite:` has a comment outside its brackets, which would comment out the \
@@ -332,10 +358,7 @@ impl Template {
         let unsafe_in_fstring = written.contains(['\'', '"', '\\', '#', '\n']);
         let crlf = text
             .contains('\n')
-            .then(|| {
-                Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
-                    .and_then(Pattern::require_expression)
-            })
+            .then(|| Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
             .transpose()
             .map_err(|e| format!("`rewrite:` {e}"))?;
         let slots = slots(&pattern);
@@ -392,10 +415,10 @@ fn slots(template: &Pattern) -> Vec<(String, Slot)> {
         .collect()
 }
 
-/// Whether `src`, an expression, has a comment no bracket of its own closes
-/// off: spliced mid-line, everything after it on the line becomes comment.
+/// Whether `src`, a template, has a comment no bracket of its own closes off:
+/// spliced mid-line, everything after it on the line becomes comment.
 fn comments_outside_brackets(src: &str) -> bool {
-    let parsed = parse_unchecked(src, ParseOptions::from(Mode::Expression));
+    let parsed = parse_unchecked(src, ParseOptions::from(Mode::Module));
     let mut depth = 0usize;
     parsed.tokens().iter().any(|t| {
         match t.kind() {
@@ -480,7 +503,7 @@ fn string_spans(src: &str, mode: Mode) -> Vec<TextRange> {
 /// The offsets of every line start in `src` after the first that does not
 /// begin inside a string literal: where a re-indenter may insert.
 fn indentable_line_starts(src: &str) -> Vec<usize> {
-    let spans = string_spans(src, Mode::Expression);
+    let spans = string_spans(src, Mode::Module);
     src.match_indices('\n')
         .map(|(i, _)| i + 1)
         .filter(|&o| {
@@ -520,10 +543,22 @@ fn equivalent(a: &Bound<'_>, b: &Bound<'_>) -> bool {
         ) && a.identifier() == b.identifier()
 }
 
-/// A template rendered at one match, and the expression it parses to alone.
+/// A template rendered at one match, and what it parses to alone: an
+/// expression, or a statement where the site is one.
 struct Rendered {
     text: String,
-    root: Expr,
+    root: Root,
+}
+
+impl Rendered {
+    /// Whether the rendering is AST-equal to what the site already holds.
+    fn same_as(&self, node: Node<'_>) -> bool {
+        match (&self.root, node) {
+            (Root::Expr(r), Node::Expr(e)) => ComparableExpr::from(r) == ComparableExpr::from(e),
+            (Root::Stmt(r), Node::Stmt(s)) => ComparableStmt::from(r) == ComparableStmt::from(s),
+            _ => false,
+        }
+    }
 }
 
 struct Site<'a, 't> {
@@ -532,6 +567,9 @@ struct Site<'a, 't> {
     eol: &'static str,
     tokens: &'a Tokens,
     hit: &'a Hit<'t>,
+    /// What the edit replaces: the match, or the expression statement a
+    /// statement template replaces it with.
+    node: Node<'t>,
     matched: &'a Pattern,
     template: &'a Template,
 }
@@ -572,7 +610,7 @@ impl Site<'_, '_> {
                 Span::Scattered => {
                     return Err(Refusal::Scattered {
                         capture: format!("${name}"),
-                        at: self.hit.node.start().to_usize(),
+                        at: self.node.start().to_usize(),
                     });
                 }
                 // An empty run must not leave a separator dangling on either
@@ -624,12 +662,29 @@ impl Site<'_, '_> {
     }
 
     /// Whether `text` parses alone to the template with every capture
-    /// AST-equal to what it captured here.
-    fn reads_back(&self, text: &str) -> Option<Expr> {
-        let root = *parse_expression(text).ok()?.into_syntax().body;
+    /// AST-equal to what it captured here: as an expression, or as one
+    /// statement where the site is one.
+    fn reads_back(&self, text: &str) -> Option<Root> {
+        let root = match self.node {
+            Node::Expr(_) => Root::Expr(*parse_expression(text).ok()?.into_syntax().body),
+            Node::Stmt(_) => {
+                let mut body = parse_module(text).ok()?.into_syntax().body;
+                if body.len() != 1 {
+                    return None;
+                }
+                Root::Stmt(body.remove(0))
+            }
+        };
         let ok = {
             let template = self.template.spelled(self.eol);
-            let b = matcher::match_at(template, &root)?;
+            let node = match (&root, template.root()) {
+                (Root::Expr(e), _) => Node::Expr(e),
+                // An expression template at a statement site is that
+                // expression, standing as a statement.
+                (Root::Stmt(Stmt::Expr(s)), Root::Expr(_)) => Node::Expr(&s.value),
+                (Root::Stmt(s), _) => Node::Stmt(s),
+            };
+            let b = matcher::match_at(template, node)?;
             template.vars().iter().all(|v| {
                 let name = v.name.as_deref().unwrap_or_default();
                 let got = v.slot.and_then(|s| b.get(s));
@@ -654,8 +709,11 @@ impl Site<'_, '_> {
                 root,
             }),
             None => Err(Refusal::TemplateMismatch {
-                at: self.hit.node.start().to_usize(),
-                error: parse_expression(&bare).err().map(|e| e.error.to_string()),
+                at: self.node.start().to_usize(),
+                error: match self.node {
+                    Node::Expr(_) => parse_expression(&bare).err().map(|e| e.error.to_string()),
+                    Node::Stmt(_) => parse_module(&bare).err().map(|e| e.error.to_string()),
+                },
                 text: bare,
             }),
         }
@@ -712,19 +770,34 @@ impl<'a> SourceOrderVisitor<'a> for Literals {
     }
 }
 
-/// One proposed edit and the expression it must read back as in place.
+/// One proposed edit and what it must read back as in place.
 struct Proposed {
     edit: Edit,
-    expected: Expr,
+    expected: Root,
+}
+
+/// Every expression statement, by its expression's range: where a statement
+/// template may replace an expression match. The statement's own range takes
+/// in any parentheses around the expression.
+#[derive(Default)]
+struct ExpressionStatements<'t>(HashMap<TextRange, &'t Stmt>);
+
+impl<'t> SourceOrderVisitor<'t> for ExpressionStatements<'t> {
+    fn visit_stmt(&mut self, stmt: &'t Stmt) {
+        if let Stmt::Expr(e) = stmt {
+            self.0.insert(e.value.range(), stmt);
+        }
+        walk_stmt(self, stmt);
+    }
 }
 
 /// Turn a rule's matches in `src` into verified edits, or `None` when none
 /// changes anything. Outermost wins on nesting; a contained match is dropped
 /// and counted (D15).
-pub(crate) fn plan(
+pub(crate) fn plan<'t>(
     src: &str,
-    parsed: &Parsed<ModModule>,
-    hits: &[Hit<'_>],
+    parsed: &'t Parsed<ModModule>,
+    hits: &[Hit<'t>],
     matched: &Pattern,
     template: &Template,
 ) -> Result<Option<Planned>, Refusal> {
@@ -745,12 +818,31 @@ pub(crate) fn plan(
     // nested match would cost the square of its depth. It counts whether or
     // not it would have changed anything, which can only overstate the work
     // a rerun has left.
-    let mut order: Vec<&Hit<'_>> = hits.iter().collect();
-    order.sort_by_key(|h| (h.node.start(), std::cmp::Reverse(h.node.end())));
+    let statements = template.pattern.stmt().is_some().then(|| {
+        let mut s = ExpressionStatements::default();
+        s.visit_body(&parsed.syntax().body);
+        s.0
+    });
+    let mut order: Vec<(Node<'t>, &Hit<'t>)> = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let node = match (hit.node, &statements) {
+            (Node::Expr(e), Some(statements)) => match statements.get(&e.range()) {
+                Some(s) => Node::Stmt(s),
+                None => {
+                    return Err(Refusal::NotAStatement {
+                        at: e.start().to_usize(),
+                    });
+                }
+            },
+            (node, _) => node,
+        };
+        order.push((node, hit));
+    }
+    order.sort_by_key(|(n, _)| (n.start(), std::cmp::Reverse(n.end())));
     let mut kept: Vec<Proposed> = Vec::new();
     let mut dropped = 0;
-    for hit in order {
-        let range = hit.node.range();
+    for (node, hit) in order {
+        let range = node.range();
         let start = range.start().to_usize();
         if let Some(prev) = kept.last()
             && start < prev.edit.end
@@ -781,12 +873,12 @@ pub(crate) fn plan(
             eol: line_ending(src, start),
             tokens: parsed.tokens(),
             hit,
+            node,
             matched,
             template,
         };
         let rendered = site.rendered(indentation(src, start))?;
-        if matches!(hit.node, Node::Expr(e) if ComparableExpr::from(&rendered.root) == ComparableExpr::from(e))
-        {
+        if rendered.same_as(node) {
             continue;
         }
         let written = site.written_back();
@@ -900,15 +992,34 @@ struct Substitute<'a> {
     replaced: Cell<usize>,
 }
 
+impl Substitute<'_> {
+    /// The site spanning exactly `range`, if any.
+    fn at(&self, range: TextRange) -> Option<&Proposed> {
+        let (start, end) = (range.start().to_usize(), range.end().to_usize());
+        let i = self
+            .sites
+            .binary_search_by_key(&start, |p| p.edit.start)
+            .ok()?;
+        (self.sites[i].edit.end == end).then_some(self.sites[i])
+    }
+}
+
 impl Transformer for Substitute<'_> {
+    fn visit_stmt(&self, stmt: &mut Stmt) {
+        if let Some(Root::Stmt(expected)) = self.at(stmt.range()).map(|p| &p.expected) {
+            *stmt = expected.clone();
+            self.replaced.set(self.replaced.get() + 1);
+        } else {
+            walk_stmt_mut(self, stmt);
+        }
+    }
+
     fn visit_expr(&self, expr: &mut Expr) {
-        let (start, end) = (expr.start().to_usize(), expr.end().to_usize());
-        match self.sites.binary_search_by_key(&start, |p| p.edit.start) {
-            Ok(i) if self.sites[i].edit.end == end => {
-                *expr = self.sites[i].expected.clone();
-                self.replaced.set(self.replaced.get() + 1);
-            }
-            _ => walk_expr_mut(self, expr),
+        if let Some(Root::Expr(expected)) = self.at(expr.range()).map(|p| &p.expected) {
+            *expr = expected.clone();
+            self.replaced.set(self.replaced.get() + 1);
+        } else {
+            walk_expr_mut(self, expr);
         }
     }
 }
@@ -985,6 +1096,10 @@ fn splice_verified(
         if reread(original, &apply(src, &alone, &[false]), &alone) == Reread::Same {
             wrap.push(false);
             continue;
+        }
+        // A statement cannot be parenthesized; it stands bare or not at all.
+        if matches!(p.expected, Root::Stmt(_)) {
+            return Err(Refusal::Disturbed { at: p.edit.start });
         }
         match reread(original, &apply(src, &alone, &[true]), &alone) {
             Reread::Same => wrap.push(true),
@@ -1189,6 +1304,91 @@ mod tests {
     /// A template equal to its pattern leaves every byte alone, layout and
     /// keyword order included.
     #[test]
+    fn statement_rewrites() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            // A statement for a statement, at any depth; a `;` sibling and a
+            // trailing comment stay.
+            (
+                "assert $X == None",
+                "assert $X is None",
+                "def f():\n    assert a == None; g()  # note\n",
+                "def f():\n    assert a is None; g()  # note\n",
+            ),
+            ("$V = $V + 1", "$V += 1", "x = x + 1\n", "x += 1\n"),
+            (
+                "from a.old import X",
+                "from a.new import X",
+                "if t:\n    from a.old import X\n",
+                "if t:\n    from a.new import X\n",
+            ),
+            // An expression template where a statement stood.
+            (
+                "raise $E from None",
+                "fail($E)",
+                "raise E from None\n",
+                "fail(E)\n",
+            ),
+            // A statement template at an expression that is a whole statement,
+            // its parentheses included.
+            (
+                "eq_($A, $B)",
+                "assert $A == $B",
+                "def t():\n    eq_(a, b)\n    (eq_(c, d))\n",
+                "def t():\n    assert a == b\n    assert c == d\n",
+            ),
+            // Captures land at their own precedence.
+            (
+                "eq_($A, $B)",
+                "assert $A == $B",
+                "eq_(a or b, c)\n",
+                "assert (a or b) == c\n",
+            ),
+            // Continuation lines inside brackets are indented to the site.
+            (
+                "eq_($A, $B)",
+                "assert $A == [\n    $B,\n]",
+                "def t():\n    eq_(a, b)\n",
+                "def t():\n    assert a == [\n        b,\n    ]\n",
+            ),
+        ];
+        for (pattern, template, src, want) in cases {
+            assert_eq!(
+                rewrite(pattern, template, src).as_deref(),
+                Ok(*want),
+                "{pattern} -> {template}"
+            );
+        }
+        // The identity rewrite of a statement writes nothing.
+        let src = "x  =  None\n";
+        assert_eq!(rewrite("$V = None", "$V = None", src).as_deref(), Ok(src));
+    }
+
+    #[test]
+    fn statement_refusals() {
+        for (pattern, template, src, needle) in [
+            // Only a whole statement can become one.
+            (
+                "eq_($A, $B)",
+                "assert $A == $B",
+                "x = eq_(a, b)\n",
+                "not a whole statement",
+            ),
+            // Verification cannot see these: ruff parses them anywhere.
+            ("fail()", "return", "fail()\n", "'return' outside function"),
+            (
+                "stop()",
+                "break",
+                "def f():\n    stop()\n",
+                "'break' outside loop",
+            ),
+        ] {
+            let e = rewrite(pattern, template, src).expect_err(pattern);
+            let e = e.describe(|_| (1, 1));
+            assert!(e.contains(needle), "{pattern} -> {template}: {e}");
+        }
+    }
+
+    #[test]
     fn identity_is_byte_identical() {
         for (pattern, src) in [
             ("f($X)", "f( 1 )\n"),
@@ -1367,7 +1567,7 @@ mod tests {
                     end,
                     text: "new(url)  # note".to_string(),
                 },
-                expected,
+                expected: Root::Expr(expected),
             };
             let got = splice_verified(src, parsed.syntax(), &[proposed]);
             assert!(got.is_err(), "{src:?} -> {:?}", got.map(|(_, t)| t));
@@ -1382,7 +1582,10 @@ mod tests {
             ("g(_)", "`_`"),
             ("g($Y)", "never captures"),
             ("g($A)", "binds *$A"),
-            ("x = $X", "single expression"),
+            ("if $X:\n    pass", "compound statements"),
+            ("x = $X\ny = 1", "one statement"),
+            ("global x", "`global`"),
+            ("nonlocal x", "`nonlocal`"),
             // A comment outside every bracket would swallow the rest of
             // each site's line.
             ("g($X)  # note", "comment"),

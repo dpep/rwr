@@ -6418,6 +6418,41 @@ fn a_python_statement_rule_checks() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
+/// A statement template rewrites a whole statement; where the match is part
+/// of a larger expression, the file is refused and named.
+#[test]
+fn a_python_statement_template_rewrites_whole_statements() {
+    let dir = files(&[
+        ("t/test_a.py", "def test():\n    eq_(a, b)  # why\n"),
+        ("t/test_b.py", "x = eq_(a, b)\n"),
+    ]);
+    let path = arg(&dir, "t");
+    let out = rwr(&[
+        "rewrite",
+        "eq_($A, $B)",
+        "-r",
+        "assert $A == $B",
+        &path,
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(
+        read(&dir, "t/test_a.py"),
+        "def test():\n    assert a == b  # why\n"
+    );
+    assert_eq!(read(&dir, "t/test_b.py"), "x = eq_(a, b)\n");
+    let doc = json(&out);
+    let refused = doc["refused"].as_array().expect("refused");
+    assert_eq!(refused.len(), 1, "{doc}");
+    assert!(
+        refused[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not a whole statement"),
+        "{doc}"
+    );
+}
+
 /// An inline pattern runs on each language it is valid in, and names the
 /// files of a language it is not valid in.
 #[test]
