@@ -4973,7 +4973,7 @@ form, often enough to justify a general string-matching predicate instead.
 
 ## DNEXT - Python statement patterns: one simple statement first; compound statements wait for a consumer
 
-**Proposed** (design round; nothing built). A Python pattern or template may be one *simple*
+**Decided.** A Python pattern or template may be one *simple*
 statement -- `return`, `raise`, `assert`, `del`, an assignment, an import, an expression statement
 -- as well as an expression. Compound statements (`try`, `if`, `with`, `for`, `while`, `def`,
 `class`, `match`) and sequences of statements stay refused. Their semantics are fixed here, so the
@@ -5083,11 +5083,11 @@ statement matching its template, captures AST-equal, and the module must reread 
 with that statement replaced, compared with `ComparableStmt`.
 
 **`scope.rs` grows, because verification cannot see this class.** `ast.parse` and ruff both accept
-`return` outside a function, `break`/`continue` outside a loop and `async for`/`async with` outside
-`async def`. Only `compile()` refuses them. So a written `return` that lands in a module or class
-body, a written `break`/`continue` with no loop before the nearest `def`/`class`, a written
-`return <value>` in an async generator (the reverse of the existing `yield` check), and a written
-`async for`/`async with` outside `async def` are each refused with CPython's message.
+`return` outside a function and `break`/`continue` outside a loop; only `compile()` refuses them.
+So a written `return` that lands in a module or class body, and a written `break`/`continue` with
+no loop body before the nearest `def`/`class` (a loop's `else` is not its body), are each refused
+with CPython's message. A written `return <value>` in an async generator was already caught.
+`async for`/`async with` need no check: they are compound, so no template writes one.
 
 **Everything else is unchanged, and each was checked.** `# rwr:ignore`: a statement finding starts
 where its statement does, and `suppress::Units` already offers every statement (D134). Residue:
@@ -5098,6 +5098,11 @@ second concept with no consumer. `lang:`: unchanged. An inline
 statement pattern now searches Python where D136 counted it under `not_searched`, so `rwr 'return
 nil'` searches the `.py` files and finds nothing, which is the truer account; the e2e tests pinning
 the old entry change in the same commit. Prefilter: none, per D133, so nothing restates the matcher.
+
+**On real code.** `rwr rewrite 'eq_($A, $B)' -r 'assert $A == $B'` over a copy of sqlalchemy's
+`test/` rewrote 5,483 sites in 139 files, and every changed file compiles under CPython 3.15. It
+refused 11 files: 9 for a comment inside a match that no capture writes back, and 2 where the call
+is a lambda's body (`lambda: eq_(h1.hoho, hohoval)`), which no statement can replace.
 
 **Ruby parity.**
 

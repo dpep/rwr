@@ -39,13 +39,16 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`find` searches `.py` and `.pyi` files** alongside Ruby, parsed by extension, with the same
   placeholders plus `**$NAME` for a call's remaining keyword arguments. A pattern valid in only one
   language searches that one and counts the other's files under `not_searched`. `--lang ruby|python`
-  restricts a run. Statement patterns are refused. See
+  restricts a run. A pattern is one expression or one simple statement (`return None`,
+  `$V = None`); compound statements are refused. See
   [Getting started](docs/getting-started.md#python-experimental).
 - **`check` and `rewrite` run Python rules.** A rule file says `lang: python`; without it a rule is
   Ruby and never touches a `.py` file. An inline `-r` runs on each language where pattern and
   template are both valid. Where a template cannot be written in Python (a deletion, a Ruby-only
   form), each Python file holding a match is refused, exit 5, and the Ruby half is still written.
-  Templates are one expression. Keys that read Ruby semantics are refused at load. A rewrite keeps
+  A template is one expression or one simple statement; a statement template replaces a whole
+  statement, and where an expression match is only part of one the file is refused, exit 5. Keys
+  that read Ruby semantics are refused at load. A rewrite keeps
   each capture's own text, adds parentheses only where the result would bind differently, and
   refuses rather than drop a comment, reorder keyword arguments or change an f-string's `{expr=}`.
   See [Python rules](docs/writing-rules.md#python-rules-experimental).
@@ -85,8 +88,8 @@ checks every Ruby rewrite against the whole file before writing it.
   `x = $A`, refuses the file and names the capture. See
   [A capture that holds a splat](docs/writing-rules.md#a-capture-that-holds-a-splat).
 - **Patterns and templates can hold `yield`, `next`, `break` and `redo`.** A rewrite that writes one
-  where Ruby rejects it, such as `yield` outside any method, is refused. In Python, so is a `yield`
-  or `await` written where CPython will not compile it.
+  where Ruby rejects it, such as `yield` outside any method, is refused. In Python, so is a `yield`,
+  `await`, `return`, `break` or `continue` written where CPython will not compile it.
 - **`prefix:` matches a string by how it starts.** `$T: { prefix: [our_pkg., 'our_pkg:'] }`
   matches a string literal without interpolation whose value starts with one of those, in Ruby
   and Python rules alike. Interpolation and f-strings never match. See

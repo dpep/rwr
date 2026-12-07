@@ -500,10 +500,32 @@ scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
   `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
   `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`
   and `same_name_as:`.
-- **Templates are one expression.** Deletion is not supported in Python. A
-  comment must sit inside the template's own brackets, such as after an
-  argument in a multi-line call: a trailing `# TODO` would comment out the rest
-  of each site's line, so it is refused at load.
+- **A pattern or template is one expression or one simple statement**:
+  `return`, `raise`, `assert`, `del`, an assignment, an import, or an
+  expression. A compound statement (`if`, `try`, `def` ...) or several
+  statements are refused, and so is a placeholder inside an `import`, `global`,
+  `nonlocal` or `type` statement: write those out literally. A statement
+  pattern matches that statement at any depth, field for field: `$V = 1` does
+  not match `a = b = 1`, and `return` is not `return None`.
+- **A statement template replaces a whole statement.** At a statement
+  pattern's match it replaces the statement, leaving a `;` sibling and a
+  trailing comment where they were. At an expression pattern's match it is
+  written only where that expression is the whole statement:
+
+  ```yaml
+  lang: python
+  match: eq_($A, $B)
+  rewrite: assert $A == $B
+  ```
+
+  rewrites `eq_(a, b)` on its own line and refuses the file holding
+  `x = eq_(a, b)` or `lambda: eq_(a, b)`, exit 5. A template that writes
+  `return`, `break` or `continue` where CPython will not compile it is refused
+  too, and one that writes `global` or `nonlocal` is refused at load.
+- **Deletion is not supported in Python.** A comment must sit inside the
+  template's own brackets, such as after an argument in a multi-line call: a
+  trailing `# TODO` would comment out the rest of each site's line, so it is
+  refused at load.
 - **Each capture keeps its own text.** The rest of the match is written as the
   template spells it, so `f( a )` rewritten to `g($X)` becomes `g(a)`.
 - **Parentheses.** A match never includes the parentheses around it, so they

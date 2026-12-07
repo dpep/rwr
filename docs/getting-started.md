@@ -54,8 +54,9 @@ rwr find --lang python 'Account.objects' .
   element as it does in Ruby: `f($A)` matches `f(*xs)`, and a template may
   write it back only where it spreads
   ([A capture that holds a splat](writing-rules.md#a-capture-that-holds-a-splat)).
-- A pattern is a single expression. A statement (`def`, `class`, an
-  assignment) is refused, and so is a placeholder inside a comprehension, an
+- A pattern is one expression or one simple statement (`return None`,
+  `$V = None`, `assert $X`). A compound statement (`def`, `class`, `if`,
+  `try`) is refused, and so is a placeholder inside a comprehension, an
   f-string, a lambda's parameters or a keyword argument's name.
 - A pattern matches what it spells. `get_name` alone is a bare name, so it
   doesn't match `w.get_name()`; write `$X.get_name()`.

@@ -66,8 +66,9 @@ language the pattern is not valid in; on `find`, `not_computed` lists what
 Python does not compute (residue) -- a Python-only `find` leaves `residue` out,
 and a mixed one lists Ruby's alone, so never read it as covering Python. `f(*_)` is any call in both languages; in Python, naming a
 keyword or adding `**$K` makes `*` positional only. A Python pattern is one
-expression: a statement (`def`, an assignment) searches Ruby only, and exits 3
-under `--lang python`. `--lang ruby|python`
+expression or one simple statement (`return None`, `$V = None`, an import),
+matched field for field at any depth; a compound statement (`def`, `if`, `try`)
+searches Ruby only, and exits 3 under `--lang python`. `--lang ruby|python`
 restricts a run.
 
 **Python `check`/`rewrite` (experimental).** An inline `rwr check '<pattern>' -r
