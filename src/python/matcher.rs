@@ -165,6 +165,7 @@ pub(crate) struct Check {
     /// Literals, each compared as `match:` compares a literal written in the
     /// capture's place (D131).
     pub(crate) value: Option<Vec<Expr>>,
+    pub(crate) prefix: Option<Vec<String>>,
 }
 
 /// Which predicate declined a binding, and why.
@@ -211,6 +212,28 @@ impl Check {
                 return Err(Declined {
                     constraint: "value",
                     detail: "not one of the listed literals".to_string(),
+                });
+            }
+        }
+        if let Some(prefixes) = &self.prefix {
+            // `"a" "b"` is one `StringLiteral`; an f-string or bytes is another
+            // node.
+            let value = match bound {
+                Bound::Node(Expr::StringLiteral(s)) => Some(s.value.to_str()),
+                _ => None,
+            };
+            if !value.is_some_and(|v| prefixes.iter().any(|p| v.starts_with(p.as_str()))) {
+                return Err(Declined {
+                    constraint: "prefix",
+                    detail: match value {
+                        Some(v) => format!(
+                            "`{v}` starts with none of `prefix: [{}]`",
+                            prefixes.join(", ")
+                        ),
+                        None => "not a string literal without interpolation, so `prefix:` \
+                                 cannot apply"
+                            .to_string(),
+                    },
                 });
             }
         }

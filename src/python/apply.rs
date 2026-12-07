@@ -91,19 +91,8 @@ fn literal(text: &str) -> Option<Expr> {
     ok.then_some(e)
 }
 
-/// The literals a `value:` list names, or why it cannot mean "one of these".
-fn values(
-    key: &str,
-    c: &rule::Constraint,
-    values: &[String],
-    pattern: &Pattern,
-) -> Result<Vec<Expr>, String> {
-    if c.name.is_some() || c.name_not.is_some() {
-        return Err("stands alone: the listed literals already say what this capture is".into());
-    }
-    if values.is_empty() {
-        return Err("is empty, so the rule could never match".into());
-    }
+/// Why `key` cannot hold one value -- a literal, as `value:` and `prefix:` ask.
+fn binds_one_value(key: &str, pattern: &Pattern) -> Result<(), String> {
     let name = key.trim_start_matches('$');
     if pattern
         .vars()
@@ -117,6 +106,31 @@ fn values(
             "needs a value position, and {key} only ever binds an attribute's name"
         ));
     }
+    Ok(())
+}
+
+/// Why a `prefix:` list cannot apply to `key`, if it cannot.
+fn prefixes(key: &str, prefixes: &[String], pattern: &Pattern) -> Result<(), String> {
+    if prefixes.is_empty() {
+        return Err("is empty, so the rule could never match".into());
+    }
+    binds_one_value(key, pattern)
+}
+
+/// The literals a `value:` list names, or why it cannot mean "one of these".
+fn values(
+    key: &str,
+    c: &rule::Constraint,
+    values: &[String],
+    pattern: &Pattern,
+) -> Result<Vec<Expr>, String> {
+    if c.name.is_some() || c.name_not.is_some() || c.prefix.is_some() {
+        return Err("stands alone: the listed literals already say what this capture is".into());
+    }
+    if values.is_empty() {
+        return Err("is empty, so the rule could never match".into());
+    }
+    binds_one_value(key, pattern)?;
     let mut out: Vec<Expr> = Vec::with_capacity(values.len());
     for (i, text) in values.iter().enumerate() {
         let Some(e) = literal(text) else {
@@ -170,10 +184,14 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
             .map(|v| values(key, c, v, &pattern))
             .transpose()
             .map_err(|why| complain(format!("{key} `value:` {why}")))?;
+        if let Some(p) = &c.prefix {
+            prefixes(key, p, &pattern).map_err(|why| complain(format!("{key} `prefix:` {why}")))?;
+        }
         checks[slot] = Some(Check {
             name: c.name.clone(),
             name_not: c.name_not.clone(),
             value,
+            prefix: c.prefix.clone(),
         });
     }
     let template = rule
@@ -536,6 +554,36 @@ mod tests {
         );
     }
 
+    /// `prefix:` reads a string literal's value: escapes decoded, adjacent
+    /// literals joined. An f-string, bytes, or anything not a `str` is a
+    /// non-match.
+    #[test]
+    fn a_prefix_reads_one_string_literal() {
+        let e = engine(
+            "lang: python\nmatch: patch($T)\nrewrite: hit($T)\nwhere:\n  $T: { prefix: [our_pkg., 'our_pkg:'] }\n",
+        )
+        .expect("compiles");
+        for (src, want) in [
+            ("patch('our_pkg.x')", true),
+            ("patch(\"our_pkg:x\")", true),
+            ("patch(r'our_pkg.x')", true),
+            ("patch('''our_pkg.x''')", true),
+            // The value, not the spelling: `\x5f` is `_` except in a raw string.
+            ("patch('our\\x5fpkg.x')", true),
+            ("patch(r'our\\x5fpkg.x')", false),
+            ("patch(f'our_pkg.{x}')", false),
+            ("patch(f'our_pkg.x')", false),
+            ("patch(b'our_pkg.x')", false),
+            ("patch('our_' \"pkg.x\")", true),
+            ("patch('our_' f'pkg.{x}')", false),
+            ("patch('vendor.our_pkg.x')", false),
+            ("patch(target)", false),
+        ] {
+            let got = rewritten(&e, &format!("{src}\n")).is_some();
+            assert_eq!(got, want, "{src}");
+        }
+    }
+
     #[test]
     fn rules_that_cannot_mean_what_they_say_are_refused() {
         let cases = [
@@ -562,6 +610,16 @@ mod tests {
                 "attribute's name",
             ),
             ("match: f($X)\nrewrite: g(_)\n", "`_`"),
+            ("match: f($X)\nwhere:\n  $X: { prefix: [] }\n", "empty"),
+            ("match: f(*$X)\nwhere:\n  $X: { prefix: [a] }\n", "run"),
+            (
+                "match: $O.$M()\nwhere:\n  $M: { prefix: [a] }\n",
+                "attribute's name",
+            ),
+            (
+                "match: f($X)\nwhere:\n  $X: { prefix: [a], value: ['\"a\"'] }\n",
+                "stands alone",
+            ),
         ];
         for (yaml, needle) in cases {
             let e = engine(&format!("lang: python\n{yaml}"))

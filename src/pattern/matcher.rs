@@ -993,6 +993,12 @@ pub(crate) enum ConstraintMiss {
     Value {
         allowed: Vec<String>,
     },
+    /// `value: None` means the capture is not a string literal without
+    /// interpolation.
+    Prefix {
+        value: Option<String>,
+        prefixes: Vec<String>,
+    },
     Contains {
         pattern: String,
     },
@@ -1171,6 +1177,25 @@ pub(crate) fn verdict(
                     capture: short,
                     miss: ConstraintMiss::Value {
                         allowed: allowed.clone(),
+                    },
+                };
+            }
+        }
+
+        if let Some(prefixes) = &constraint.prefix {
+            let value = match bound {
+                Bound::One(node) => string_value(node),
+                _ => None,
+            };
+            let hit = value
+                .as_deref()
+                .is_some_and(|v| prefixes.iter().any(|p| v.starts_with(p.as_bytes())));
+            if !hit {
+                return Verdict::BadBinding {
+                    capture: short,
+                    miss: ConstraintMiss::Prefix {
+                        value: value.map(|v| String::from_utf8_lossy(&v).into_owned()),
+                        prefixes: prefixes.clone(),
                     },
                 };
             }
@@ -1434,6 +1459,19 @@ pub(crate) fn binds_a_node(prepared: &Prepared, name: &str) -> bool {
     }
     let parsed = ruby_prism::parse(prepared.source.as_bytes());
     walk(&parsed.node(), prepared, name)
+}
+
+/// A string literal's value, escapes decoded and `"a" "b"` joined -- `None`
+/// where any part is interpolated, so the value needs evaluating.
+fn string_value(node: &Node<'_>) -> Option<Vec<u8>> {
+    if let Some(s) = node.as_string_node() {
+        return Some(s.unescaped().to_vec());
+    }
+    let mut out = Vec::new();
+    for part in node.as_interpolated_string_node()?.parts().iter() {
+        out.extend(string_value(&part)?);
+    }
+    Some(out)
 }
 
 /// The text a literal carries, for the bindings where that question has an
@@ -2183,6 +2221,7 @@ impl Verdict {
                 ConstraintMiss::TypeNot { .. } => "type_not",
                 ConstraintMiss::Is { .. } => "is",
                 ConstraintMiss::Value { .. } => "value",
+                ConstraintMiss::Prefix { .. } => "prefix",
                 ConstraintMiss::Contains { .. } => "contains",
                 ConstraintMiss::Length { .. } => "length",
                 ConstraintMiss::SameNameAs { .. } => "same_name_as",
@@ -2293,6 +2332,17 @@ impl Verdict {
                 ConstraintMiss::Is { wanted } => format!("not {wanted:?}"),
                 ConstraintMiss::Value { allowed } => {
                     format!("not one of `value: [{}]`", allowed.join(", "))
+                }
+                ConstraintMiss::Prefix {
+                    value: Some(v),
+                    prefixes,
+                } => format!(
+                    "`{v}` starts with none of `prefix: [{}]`",
+                    prefixes.join(", ")
+                ),
+                ConstraintMiss::Prefix { value: None, .. } => {
+                    "not a string literal without interpolation, so `prefix:` cannot apply"
+                        .to_string()
                 }
                 ConstraintMiss::Contains { pattern } => {
                     format!("does not contain `{pattern}`")
@@ -2668,6 +2718,32 @@ mod tests {
             ("stub.to_return(status: 201)", 0),
             ("stub.to_return(status: \"#{code}\")", 0),
             ("stub.to_return(status: code)", 0),
+        ] {
+            assert_eq!(applied(rule, source), want, "{source}");
+        }
+    }
+
+    /// `prefix:` reads a string literal's value: escapes decoded, adjacent
+    /// literals joined. Interpolation, or anything not a string, is a
+    /// non-match.
+    #[test]
+    fn a_prefix_constraint_reads_one_string_literal() {
+        let rule = "match: require $P\nwhere:\n  $P: { prefix: [our_pkg/, 'our_pkg:'] }\n";
+        for (source, want) in [
+            ("require \"our_pkg/x\"", 1),
+            ("require 'our_pkg:x'", 1),
+            ("require %q(our_pkg/x)", 1),
+            ("require <<~S\n  our_pkg/x\nS\n", 1),
+            // The value, not the spelling: `\x5F` is `_` in double quotes only.
+            ("require \"our\\x5Fpkg/x\"", 1),
+            ("require 'our\\x5Fpkg/x'", 0),
+            ("require \"our_pkg/#{x}\"", 0),
+            ("require \"our_\" 'pkg/x'", 1),
+            ("require \"our_\" \"pkg/#{x}\"", 0),
+            ("require <<~S\n  our_pkg/#{x}\nS\n", 0),
+            ("require :\"our_pkg/x\"", 0),
+            ("require \"vendor/our_pkg/x\"", 0),
+            ("require path", 0),
         ] {
             assert_eq!(applied(rule, source), want, "{source}");
         }

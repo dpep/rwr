@@ -322,6 +322,15 @@ pub(crate) struct Constraint {
     #[serde(default)]
     pub value: Option<Vec<String>>,
 
+    /// The capture must be a string literal without interpolation whose value
+    /// starts with one of these.
+    ///
+    /// The value is what the program sees: escapes decoded, `"a" "b"` joined.
+    /// A string that needs evaluating -- interpolation, an f-string -- does not
+    /// match: a narrowing predicate that cannot tell narrows.
+    #[serde(default)]
+    pub prefix: Option<Vec<String>>,
+
     /// The capture's subtree must contain a match of this pattern.
     ///
     /// A pattern matches a *shape*, and until now there was no way to say "and
@@ -429,7 +438,8 @@ impl Constraint {
             || self.is.is_some()
             || self.length.is_some()
             || self.contains.is_some()
-            || self.same_name_as.is_some();
+            || self.same_name_as.is_some()
+            || self.prefix.is_some();
         if others {
             return Err(
                 "stands alone: the listed literals already say what this capture is".into(),
@@ -438,18 +448,7 @@ impl Constraint {
         if values.is_empty() {
             return Err("is empty, so the rule could never match".into());
         }
-        let short = key.trim_start_matches('$');
-        let many = prepared.bindings.values().any(|b| {
-            b.name.as_deref() == Some(short) && b.arity == crate::pattern::metavar::Arity::Many
-        });
-        if many {
-            return Err(format!("needs one node, and *{key} binds a run of them"));
-        }
-        if !matcher::binds_a_node(prepared, short) {
-            return Err(format!(
-                "needs a value position, and {key} only ever binds a name (a method, parameter or variable)"
-            ));
-        }
+        binds_one_value(key, prepared)?;
         for (i, value) in values.iter().enumerate() {
             if !matcher::is_literal_source(value) {
                 return Err(format!(
@@ -483,6 +482,36 @@ impl Constraint {
         out.extend(self.type_not.iter().flatten().cloned());
         out
     }
+}
+
+/// Why a `prefix:` list cannot mean "a string starting with one of these" on
+/// this capture, if it cannot.
+fn check_prefixes(
+    key: &str,
+    prefixes: &[String],
+    prepared: &crate::pattern::prepare::Prepared,
+) -> Result<(), String> {
+    if prefixes.is_empty() {
+        return Err("is empty, so the rule could never match".into());
+    }
+    binds_one_value(key, prepared)
+}
+
+/// Why `key` cannot hold one value -- a literal, as `value:` and `prefix:` ask.
+fn binds_one_value(key: &str, prepared: &crate::pattern::prepare::Prepared) -> Result<(), String> {
+    let short = key.trim_start_matches('$');
+    let many = prepared.bindings.values().any(|b| {
+        b.name.as_deref() == Some(short) && b.arity == crate::pattern::metavar::Arity::Many
+    });
+    if many {
+        return Err(format!("needs one node, and *{key} binds a run of them"));
+    }
+    if !crate::pattern::matcher::binds_a_node(prepared, short) {
+        return Err(format!(
+            "needs a value position, and {key} only ever binds a name (a method, parameter or variable)"
+        ));
+    }
+    Ok(())
 }
 
 /// Constraints on the match as a whole rather than on one capture.
@@ -1329,6 +1358,10 @@ impl Rule {
                     .check_values(key, values, prepared)
                     .map_err(|why| complain(format!("{key} `value:` {why}")))?;
             }
+            if let Some(prefixes) = &constraint.prefix {
+                check_prefixes(key, prefixes, prepared)
+                    .map_err(|why| complain(format!("{key} `prefix:` {why}")))?;
+            }
             // `type:` takes a class name and will accept any string, so a value
             // that cannot be a Ruby constant resolves to nothing and the rule
             // matches nothing, silently. `is:` has a closed set and says so
@@ -1890,6 +1923,36 @@ mod tests {
 
         // Another predicate beside `value:` can only repeat or contradict it.
         assert!(refuse("match: foo($V)\nwhere:\n  $V: { value: ['1'], is: integer }\n").is_some());
+    }
+
+    /// `prefix:` reads a string's value, so a capture that can never hold one,
+    /// or a list that can never match, is a rule bug.
+    #[test]
+    fn a_prefix_that_cannot_apply_is_refused() {
+        let refuse = |yaml: &str| {
+            let rules = parse(yaml, "t", "t").expect("parses as YAML");
+            let prepared = crate::pattern::prepare::prepare(&rules[0].pattern).expect("prepares");
+            rules[0].validate(&prepared).err().map(|e| e.to_string())
+        };
+        for (yaml, needle) in [
+            ("match: $R.$M\nwhere:\n  $M: { prefix: [a] }\n", "name"),
+            ("match: foo(*$A)\nwhere:\n  $A: { prefix: [a] }\n", "run"),
+            ("match: foo($V)\nwhere:\n  $V: { prefix: [] }\n", "empty"),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a], value: ['\"a\"'] }\n",
+                "stands alone",
+            ),
+        ] {
+            let err = refuse(yaml).unwrap_or_else(|| panic!("{yaml} should refuse"));
+            assert!(err.contains(needle), "{yaml}: {err}");
+        }
+        assert!(refuse("match: foo($V)\nwhere:\n  $V: { prefix: [a] }\n").is_none());
+        let typo = parse(
+            "match: foo($V)\nwhere:\n  $V: { prefixes: [a] }\n",
+            "t",
+            "t",
+        );
+        assert!(typo.is_err(), "an unknown key is refused");
     }
 
     /// A template that ends in a comment would comment out whatever follows

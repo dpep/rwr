@@ -5776,6 +5776,99 @@ tests:
     assert!(stderr(&out).contains("`value:`"), "{}", stderr(&out));
 }
 
+/// The `prefix:` template from docs/writing-rules.md: it flags a patch of the
+/// package's own modules, and a target whose value needs evaluating is declined
+/// by name.
+#[test]
+fn a_prefix_rule_flags_patching_your_own_package() {
+    let rule = "\
+- lang: python
+  description: Patches a module of this package; inject the dependency instead.
+  match: $M.patch($T, *$A)
+  where:
+    $T: { prefix: [our_pkg., 'our_pkg:'] }
+- lang: python
+  description: Patches a module of this package; inject the dependency instead.
+  match: patch($T, *$A)
+  where:
+    $T: { prefix: [our_pkg., 'our_pkg:'] }
+";
+    let dir = files(&[
+        ("own-patch.yml", rule),
+        (
+            "test_widget.py",
+            "@mock.patch('our_pkg.billing.charge')\n\
+             def test_a(charge): pass\n\
+             with patch(\"our_pkg:clock\", now): pass\n\
+             mock.patch('os.environ')\n\
+             mock.patch(f'our_pkg.{name}')\n\
+             mock.patch('our_pkg.'\n    'clock')\n\
+             client.patch('/our_pkg/widgets')\n\
+             mock.patch(b'our_pkg.clock')\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "own-patch.yml"),
+        &arg(&dir, "test_widget.py"),
+        "-e",
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    let lines: Vec<_> = doc["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| f["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [1, 3, 6], "{doc}");
+    let declined: Vec<_> = doc["rejections"]
+        .as_array()
+        .expect("rejections")
+        .iter()
+        .filter(|r| r["constraint"] == "prefix")
+        .map(|r| r["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(declined, [4, 5, 8, 9], "{doc}");
+}
+
+/// Ruby reads `prefix:` the same way, and refuses it on a capture that can only
+/// ever hold a name.
+#[test]
+fn a_ruby_prefix_reads_the_value_and_refuses_a_name_slot() {
+    let dir = files(&[
+        (
+            "stub.yml",
+            "match: stub_const($C, *$A)\nwhere:\n  $C: { prefix: ['OurPkg::'] }\n",
+        ),
+        (
+            "widget_spec.rb",
+            "stub_const(\"OurPkg::Widget\", 1)\n\
+             stub_const('Other::Widget', 1)\n\
+             stub_const(\"OurPkg::#{name}\", 1)\n",
+        ),
+        (
+            "bad.yml",
+            "match: $R.$M(*$A)\nwhere:\n  $M: { prefix: [stub] }\n",
+        ),
+    ]);
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "stub.yml"),
+        &arg(&dir, "widget_spec.rb"),
+        "-j",
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(doc["findings"].as_array().map(Vec::len), Some(1), "{doc}");
+    assert_eq!(doc["findings"][0]["line"], 1);
+
+    let out = rwr(&["check", &arg(&dir, "bad.yml"), &arg(&dir, "widget_spec.rb")]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("`prefix:`"), "{}", stderr(&out));
+}
+
 /// A `def` the rule just rewrote is accounted for: residue lists only what it
 /// left alone, here the call site.
 #[test]
