@@ -199,6 +199,7 @@ is unaffected.
 | `is: constant\|symbol\|string\|integer\|array\|hash` | the capture's node kind |
 | `length: N` | a string/symbol literal's content, in characters |
 | `value: [200, '"200"']` | the capture is one of these literals, each written as Ruby |
+| `prefix: [our_pkg., 'our_pkg:']` | the capture is a string literal without interpolation whose value starts with one of these |
 | `contains: <pattern>` | a sub-pattern holds somewhere inside the capture |
 
 `scope:` constrains the match as a whole — `inside: Account`, `singleton: true`,
@@ -255,6 +256,41 @@ list naming one value twice is refused, which is how that slip shows up.
 
 Entries are integers, floats, strings, symbols, `nil`, `true` or `false`. Anything
 else is refused, as is `value:` beside another predicate, or on a capture that
+binds a name (`$M` in `$R.$M`) or a run (`*$A`) rather than one value.
+
+## `prefix:`
+
+A capture matches when it is a string literal without interpolation whose value
+starts with one of the listed strings. The key means the same in Python rules.
+
+The value is what the program sees: escapes are decoded, so `"our\x5Fpkg.x"`
+starts with `our_pkg.`, and adjacent literals are joined, so `"our_pkg." "clock"`
+does too. A string whose value needs evaluating -- Ruby's `"#{x}"`, a Python
+f-string -- does not match, and neither does a symbol, a Python bytes literal or
+a variable. `-e` says which of those a declined site was.
+
+A template, not a shipped rule: some projects patch their own modules on
+purpose. Copy it and replace `our_pkg`:
+
+```yaml
+# patch-own-package.yml
+- lang: python
+  description: Patches a module of this package.
+  match: $M.patch($T, *$A)
+  where:
+    $T: { prefix: [our_pkg., 'our_pkg:'] }
+- lang: python
+  description: Patches a module of this package.
+  match: patch($T, *$A)
+  where:
+    $T: { prefix: [our_pkg., 'our_pkg:'] }
+```
+
+Two rules, because `mock.patch(...)` and an imported `patch(...)` are different
+shapes; `$M` covers `mock`, `unittest.mock` and `mocker`. In Ruby the same idea
+reads `match: stub_const($C, *$A)` with `$C: { prefix: ['OurPkg::'] }`.
+
+An empty list is refused, as is `prefix:` beside `value:`, or on a capture that
 binds a name (`$M` in `$R.$M`) or a run (`*$A`) rather than one value.
 
 ## `contains:`
@@ -458,8 +494,8 @@ exit 5, and the other language is still written. A rule set names the files
 of a language it has no rule for the same way, and if that leaves nothing in
 scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
 
-- **Keys.** `match:`, `rewrite:`, `where:` with `name:`, `name_not:` and
-  `value:`, `tests:`, `unsafe:`, `review:`, `id:`, `description:`. `value:` entries are
+- **Keys.** `match:`, `rewrite:`, `where:` with `name:`, `name_not:`,
+  `value:` and `prefix:`, `tests:`, `unsafe:`, `review:`, `id:`, `description:`. `value:` entries are
   Python literals: `[200, '"200"', None]`. Keys that read Ruby semantics --
   `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
   `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`

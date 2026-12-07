@@ -74,7 +74,7 @@ restricts a run.
 '<template>'` runs on each language where both parse; `not_searched` names the
 other's files. A rule file runs on Python only with `lang: python` -- a rule
 without it is Ruby and never touches `.py`. Python rules take `match:`,
-`rewrite:` (one expression; no deletion), `where:` `name:`/`name_not:`/`value:`
+`rewrite:` (one expression; no deletion), `where:` `name:`/`name_not:`/`prefix:`/`value:`
 (Python literals), `tests:`, `unsafe:`, `review:`; Ruby-semantic keys (`type:`, `scope:`,
 `is:`, `method:` ...) exit 3. A refusal (exit 5) is the tool working: it
 refuses keyword arguments matched out of order, a comment the template would
@@ -376,6 +376,7 @@ rewrite: $R.detect { |$P| $B }
 | `is: constant\|symbol\|string\|integer\|array\|hash` | the capture's node kind |
 | `length: N` | a string/symbol literal's content, in characters |
 | `value: [200, '"200"']` | the capture is one of these literals, each written as Ruby |
+| `prefix: [our_pkg., 'our_pkg:']` | a string literal without interpolation whose value (escapes decoded, `"a" "b"` joined) starts with one of these; f-strings, interpolation, symbols, bytes never match |
 
 `type:` resolves a receiver from a constructor (`Widget.new.foo`), a local or
 ivar assigned from one, a constant, `self`, and — where the repo has Sorbet

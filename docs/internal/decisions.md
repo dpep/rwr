@@ -4932,3 +4932,41 @@ wherever it sits.
 *Reverses if:* rwr gains a way to see what `self` a block runs with, at which point the
 class-body-block residue becomes renames -- or attr renames turn out to hit the refusals often
 enough on real code that a per-site report serves better than a whole-run refusal.
+
+## DNEXT - `prefix:` reads a string literal's value, or does not match
+
+**Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,
+`stub_const("OurPkg::Thing")`, `require "our_pkg/x"` -- in Ruby and Python, one key, one meaning.
+
+**The rule, in one sentence:** the capture matches when it is a string literal without interpolation
+whose value starts with one of the listed strings.
+
+- **Value, not spelling.** Escapes are decoded (`"our\x5Fpkg"` is `our_pkg`; a raw or single-quoted
+  `\x5F` is not), and adjacent literals are joined. Both are what the program sees, and the source
+  spelling is not a thing a rule author means.
+- **Joining `"a" "b"` is not an exception to the sentence.** Neither half interpolates, Python's
+  grammar calls it one literal, and long dotted targets are exactly what gets wrapped that way. It was
+  first excluded, for parity with `is: string`, which reads Prism's node kind; the corpus reversed that:
+  django's one concatenated target and 2 of sqlalchemy's 15 would have gone missing. `prefix:` asks a
+  value question, `is:` a node-kind one, so they may differ.
+- **Interpolation, f-strings, symbols, bytes and variables do not match.** A non-match is the
+  conservative direction for a narrowing predicate: it costs a finding, never a wrong edit. A
+  statically knowable prefix inside an interpolated string (`"our_pkg.#{x}"`) is also a non-match --
+  judging "the part before the first hole" is a second rule to explain. `-e` names the miss as "not a
+  string literal without interpolation", distinct from a value that starts wrong.
+- **No `prefix_not:`.** `name_not:` and `type_not:` each answered a real rule; nothing asks for this
+  one yet, and it would reopen the question `type_not:` had to settle -- whether a capture the
+  predicate cannot read passes an exclusion.
+- **Refused at load, like `value:`:** an empty list, a capture that binds only a name (`$M` in
+  `$R.$M`) or a run, and `prefix:` beside `value:` (which already says what the capture is). The
+  binding check is shared with `value:` in each language.
+
+**Measured, with the copyable `mock.patch` template** (`$M.patch($T, *$A)` and `patch($T, *$A)`):
+django 246, sqlalchemy 15, isort 19 -- each the package's own name. A sample of every twentieth
+django finding and all of sqlalchemy's were real patches of the package's own modules; `$M` covered
+`mock`, `unittest.mock` and `mocker`, and `client.patch("/...")` HTTP calls never matched. On
+discourse, `require $P` with `prefix: [discourse_dev/, migration/]` found 48, equal to `rg`'s count.
+That volume is why the template is documented, not shipped: it is policy, not slop.
+
+*Reverses if:* rules turn up that need a prefix inside interpolated strings, or a suffix/contains
+form, often enough to justify a general string-matching predicate instead.

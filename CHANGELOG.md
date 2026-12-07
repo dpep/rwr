@@ -87,6 +87,11 @@ checks every Ruby rewrite against the whole file before writing it.
 - **Patterns and templates can hold `yield`, `next`, `break` and `redo`.** A rewrite that writes one
   where Ruby rejects it, such as `yield` outside any method, is refused. In Python, so is a `yield`
   or `await` written where CPython will not compile it.
+- **`prefix:` matches a string by how it starts.** `$T: { prefix: [our_pkg., 'our_pkg:'] }`
+  matches a string literal without interpolation whose value starts with one of those, in Ruby
+  and Python rules alike. Interpolation and f-strings never match. See
+  [`prefix:`](docs/writing-rules.md#prefix), which carries a copyable rule flagging
+  `mock.patch("our_pkg.x")`.
 - **Every Ruby rewrite must reparse to the original file with only its sites changed**, or the file
   is refused. A comment inside a template, with more template after it, is always written. See
   [Comments in a template](docs/writing-rules.md#comments-in-a-template).

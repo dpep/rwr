@@ -5783,12 +5783,12 @@ tests:
 fn a_prefix_rule_flags_patching_your_own_package() {
     let rule = "\
 - lang: python
-  description: Patches a module of this package; inject the dependency instead.
+  description: Patches a module of this package.
   match: $M.patch($T, *$A)
   where:
     $T: { prefix: [our_pkg., 'our_pkg:'] }
 - lang: python
-  description: Patches a module of this package; inject the dependency instead.
+  description: Patches a module of this package.
   match: patch($T, *$A)
   where:
     $T: { prefix: [our_pkg., 'our_pkg:'] }
