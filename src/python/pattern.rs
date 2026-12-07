@@ -554,6 +554,35 @@ mod tests {
         }
     }
 
+    /// Pins the premise that a statement pattern reads as a fragment of a
+    /// function body inside a loop: ruff, like `ast.parse`, builds these at
+    /// module level and leaves the context check to the compiler.
+    #[test]
+    fn context_bound_statements_parse_alone_as_they_do_in_context() {
+        use ruff_python_ast::comparable::ComparableStmt;
+        for stmt in ["return x", "break", "continue", "nonlocal x"] {
+            let alone = parse_module(stmt).unwrap_or_else(|e| panic!("{stmt}: {e}"));
+            let source = format!(
+                "def f():\n    x = 1\n    def g():\n        for y in z:\n            {stmt}\n"
+            );
+            let inside = parse_module(&source).expect("in context");
+            let Stmt::FunctionDef(f) = &inside.syntax().body[0] else {
+                panic!("def")
+            };
+            let Stmt::FunctionDef(g) = &f.body[1] else {
+                panic!("def")
+            };
+            let Stmt::For(l) = &g.body[0] else {
+                panic!("for")
+            };
+            assert_eq!(
+                ComparableStmt::from(&alone.syntax().body[0]),
+                ComparableStmt::from(&l.body[0]),
+                "{stmt}"
+            );
+        }
+    }
+
     #[test]
     fn a_syntax_error_is_not_a_statement() {
         assert!(matches!(

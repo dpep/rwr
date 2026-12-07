@@ -5091,8 +5091,10 @@ body, a written `break`/`continue` with no loop before the nearest `def`/`class`
 
 **Everything else is unchanged, and each was checked.** `# rwr:ignore`: a statement finding starts
 where its statement does, and `suppress::Units` already offers every statement (D134). Residue:
-still under `not_computed`, as D135 has it. A module move will want dotted paths in strings
-(`mock.patch("a.b.X")`) reported, and that is its own record. `lang:`: unchanged. An inline
+still under `not_computed`, as D135 has it. **Open:** a module move will want dotted paths in
+strings (`mock.patch("a.b.X")`) reported, and that is its own record. A compound statement is
+refused even when it holds no placeholder: `ComparableStmt` would match it for free, but it is a
+second concept with no consumer. `lang:`: unchanged. An inline
 statement pattern now searches Python where D136 counted it under `not_searched`, so `rwr 'return
 nil'` searches the `.py` files and finds nothing, which is the truer account; the e2e tests pinning
 the old entry change in the same commit. Prefilter: none, per D133, so nothing restates the matcher.
