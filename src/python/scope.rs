@@ -1,10 +1,12 @@
-//! Where CPython's compiler, not its parser, rejects `yield` and `await`.
+//! Where CPython's compiler, not its parser, rejects `yield`, `await`,
+//! `return`, `break` and `continue`.
 //!
-//! ruff parses `x = (yield 1)` at module level as readily as `ast.parse` does;
-//! only `compile()` refuses it, from the symbol table. This is the subset of
+//! ruff parses `x = (yield 1)` or `break` at module level as readily as
+//! `ast.parse` does; only `compile()` refuses them. This is the subset of
 //! those checks a template can trip: the scope a `yield`, `yield from` or
-//! `await` it wrote lands in (annotations and type parameters included), and
-//! the `return <value>` a written `yield` makes
+//! `await` it wrote lands in (annotations and type parameters included), a
+//! written `return` outside a function or `break`/`continue` outside a loop,
+//! and the `return <value>` a written `yield` makes
 //! illegal in an `async def` (or the reverse). An `await` in a comprehension is left alone,
 //! because whether CPython accepts it turns on the comprehension's kind and on
 //! every scope around it.
@@ -46,6 +48,7 @@ pub(super) fn misplaced(module: &ModModule, within: &[TextRange]) -> Option<(usi
     let mut walk = Walk {
         within,
         scopes: vec![Scope::Module],
+        loops: vec![0],
         generators: Vec::new(),
         found: None,
     };
@@ -56,6 +59,9 @@ pub(super) fn misplaced(module: &ModModule, within: &[TextRange]) -> Option<(usi
 struct Walk<'r> {
     within: &'r [TextRange],
     scopes: Vec<Scope>,
+    /// Enclosing loop bodies, per function or class body: a loop outside one
+    /// does not hold a `break` inside it.
+    loops: Vec<usize>,
     /// One per enclosing `async def`, innermost last.
     generators: Vec<AsyncBody>,
     found: Option<(usize, &'static str)>,
@@ -76,6 +82,42 @@ impl Walk<'_> {
         self.scopes.pop();
     }
 
+    /// A function or class body, where no enclosing loop reaches.
+    fn body(&mut self, scope: Scope, body: &[Stmt]) {
+        self.loops.push(0);
+        self.inside(scope, |w| walk_body(w, body));
+        self.loops.pop();
+    }
+
+    /// A loop's body is inside the loop; its `else` is not.
+    fn loop_body(&mut self, body: &[Stmt], orelse: &[Stmt]) {
+        if let Some(n) = self.loops.last_mut() {
+            *n += 1;
+        }
+        walk_body(self, body);
+        if let Some(n) = self.loops.last_mut() {
+            *n -= 1;
+        }
+        walk_body(self, orelse);
+    }
+
+    /// A written statement CPython's compiler refuses where it stands.
+    fn place(&mut self, stmt: &Stmt) {
+        let scope = *self.scopes.last().unwrap_or(&Scope::Module);
+        let in_loop = self.loops.last().is_some_and(|n| *n > 0);
+        let message = match stmt {
+            Stmt::Return(_) if matches!(scope, Scope::Module | Scope::Class) => {
+                "'return' outside function"
+            }
+            Stmt::Break(_) if !in_loop => "'break' outside loop",
+            Stmt::Continue(_) if !in_loop => "'continue' not properly in loop",
+            _ => return,
+        };
+        if self.found.is_none() && self.written(stmt.start()) {
+            self.found = Some((stmt.start().to_usize(), message));
+        }
+    }
+
     fn written(&self, at: TextSize) -> bool {
         self.within.iter().any(|r| r.contains(at))
     }
@@ -88,7 +130,7 @@ impl Walk<'_> {
     /// edit took part in counts.
     fn async_def(&mut self, body: &[Stmt]) {
         self.generators.push(AsyncBody::default());
-        self.inside(Scope::Function { is_async: true }, |w| walk_body(w, body));
+        self.body(Scope::Function { is_async: true }, body);
         let body = self.generators.pop().unwrap_or_default();
         if body.yields.is_empty() || body.returns.is_empty() || self.found.is_some() {
             return;
@@ -173,9 +215,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 if def.is_async {
                     self.async_def(&def.body);
                 } else {
-                    self.inside(Scope::Function { is_async: false }, |w| {
-                        walk_body(w, &def.body);
-                    });
+                    self.body(Scope::Function { is_async: false }, &def.body);
                 }
             }
             Stmt::ClassDef(class) => {
@@ -194,7 +234,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                     (None, Some(a)) => self.visit_arguments(a),
                     (None, None) => {}
                 }
-                self.inside(Scope::Class, |w| walk_body(w, &class.body));
+                self.body(Scope::Class, &class.body);
             }
             Stmt::TypeAlias(alias) => {
                 if let Some(t) = &alias.type_params {
@@ -202,7 +242,18 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 }
                 self.inside(annotation!("a type alias"), |w| w.visit_expr(&alias.value));
             }
+            Stmt::For(f) => {
+                self.visit_expr(&f.target);
+                self.visit_expr(&f.iter);
+                self.loop_body(&f.body, &f.orelse);
+            }
+            Stmt::While(w) => {
+                self.visit_expr(&w.test);
+                self.loop_body(&w.body, &w.orelse);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => self.place(stmt),
             Stmt::Return(ret) => {
+                self.place(stmt);
                 if ret.value.is_some() && self.in_async_def() {
                     let written = self.written(ret.start());
                     if let Some(body) = self.generators.last_mut() {
@@ -407,6 +458,45 @@ mod tests {
                 "async def f():\n    async def g():\n        yield 1\n    return 1",
                 None,
             ),
+        ] {
+            assert_eq!(judge(src), want, "{src}");
+        }
+    }
+
+    /// A statement template can write `return`, `break` or `continue`; ruff
+    /// parses each anywhere, and only CPython's compiler places them. Each case
+    /// checked against CPython 3.15's `compile()`.
+    #[test]
+    fn refuses_a_statement_cpython_will_not_compile() {
+        for (src, want) in [
+            ("return 1", Some("'return' outside function")),
+            ("class K:\n    return", Some("'return' outside function")),
+            ("break", Some("'break' outside loop")),
+            ("continue", Some("'continue' not properly in loop")),
+            (
+                "for x in y:\n    pass\nelse:\n    break",
+                Some("'break' outside loop"),
+            ),
+            (
+                "for x in y:\n    def f():\n        break",
+                Some("'break' outside loop"),
+            ),
+            (
+                "while x:\n    class K:\n        continue",
+                Some("'continue' not properly in loop"),
+            ),
+            // Accepted by CPython.
+            ("def f():\n    return", None),
+            ("for x in y:\n    if z:\n        break", None),
+            (
+                "while 1:\n    for x in y:\n        pass\n    else:\n        break",
+                None,
+            ),
+            (
+                "try:\n    pass\nfinally:\n    for x in y:\n        continue",
+                None,
+            ),
+            ("async def f():\n    async for x in y:\n        break", None),
         ] {
             assert_eq!(judge(src), want, "{src}");
         }
