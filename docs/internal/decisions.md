@@ -4970,3 +4970,156 @@ That volume is why the template is documented, not shipped: it is policy, not sl
 
 *Reverses if:* rules turn up that need a prefix inside interpolated strings, or a suffix/contains
 form, often enough to justify a general string-matching predicate instead.
+
+## DNEXT - Python statement patterns: one simple statement first; compound statements wait for a consumer
+
+**Proposed** (design round; nothing built). A Python pattern or template may be one *simple*
+statement -- `return`, `raise`, `assert`, `del`, an assignment, an import, an expression statement
+-- as well as an expression. Compound statements (`try`, `if`, `with`, `for`, `while`, `def`,
+`class`, `match`) and sequences of statements stay refused. Their semantics are fixed here, so the
+day a consumer earns them nothing has to be argued again, but they are not built: the request
+that motivated this, a port of `slop/swallowed-rescue`, measured at zero real findings.
+
+**Measured.** CPython 3.15's `ast` over every checkout in `~/code/lib/python`: 5,231 files (4
+unparsed), 534,212 statements, 3,420 `try`s. "Broad" means `except:`, `except Exception` or
+`except BaseException`, with or without `as e`; a "nothing" body is `pass`, `return`,
+`return None` or `$V = None`.
+
+| shape | total | in tests | django | sqlalchemy | pytest | rest |
+|---|---|---|---|---|---|---|
+| the port: `try:` one no-arg `$R.$M()` (bare, `return`ed or assigned), one broad handler, nothing body, no `else`/`finally`, cleanup names left out | 2 | 2 | 0 | 0 | 0 | 2 |
+| the same with cleanup names (`close`, `rollback` ...) kept | 6 | 4 | 2 | 2 | 0 | 2 |
+| the same with subset clause matching (other handlers, `else`, `finally` allowed) | 3 | 2 | 0 | 0 | 0 | 3 |
+| the same with arguments allowed (the Ruby rule's first draft) | 12 | 6 | 3 | 3 | 2 | 4 |
+| any `try` body, one broad handler, nothing body | 36 | 9 | 10 | 10 | 4 | 12 |
+| a broad handler whose body is `pass`, any `try` (`rg` agrees: 33) | 32 | 8 | 8 | 10 | 7 | 7 |
+| `if $X is not None: return $X` | 67 | 1 | 25 | 14 | 15 | 13 |
+| `with open(...)` | 228 | 161 | 155 | 8 | 30 | 35 |
+| `for` / `if c: return True` then `return False` (two statements) | 20 | 5 | 5 | 11 | 1 | 3 |
+| `if c: return True` / `else: return False` | 5 | 1 | 1 | 4 | 0 | 0 |
+| explicit `return None` | 934 | 93 | 344 | 290 | 129 | 171 |
+| `$V = $V + $N` | 28 | 9 | 6 | 21 | 1 | 0 |
+| expression statement `self.assertEqual`-family or sqlalchemy's `eq_`/`is_`/`ne_` | 36,881 | | 26,451 | 7,172 | 2 | 3,256 |
+
+**The swallowed-call port is not built.** Its two hits are one isort test calling setuptools'
+`command.run()` under `except BaseException: pass`, catching `SystemExit` on purpose: 0 real of 2.
+The four that keeping cleanup names adds are `close()` and `rollback()`, one with a comment saying
+why (`sqlalchemy/pool/impl.py`), which is the Ruby rule's exclusion confirmed. Subset matching adds
+flask-restful's `adapter.match()`, whose bare `except: pass` is commented "Werkzeug throws other kinds
+of exceptions, such as Redirect". Every widened hit read was deliberate, and most say so in a
+comment. The Ruby rule earned its place on one pasted typo (`file.unlind`, five sites) in a real
+app; nothing here plays that part. And the family is not unclaimed: ruff ships `S110`, `SIM105` and
+`BLE001`, and pytest's own config selects bandit and blind-except, then ignores `S110` and `BLE001`
+by name. A mature codebase has already said this shape is noise to it. The earlier note of "3 hits
+across 7 libraries, all in tests" reproduces as 2 with exact clauses (both tests) or 3 with subset
+clauses (the third is flask-restful's library code).
+
+**Def renames are not a statement-pattern consumer.** Ruby's rename is a designator expanded into
+rules (`def {name}(*$P); $B; end`, D121), so it looks like one. It does not carry over. `*$P` in a
+Python parameter list is Python's own `*args`, so no pattern can spell "any parameters", and an
+exact `def` pattern would also have to say decorators, annotations, defaults and type parameters. A
+Python rename edits identifier ranges: the definition's name and the references the resolver binds
+to it. That is D132's interface (byte ranges out of the resolver), and it needs no statement
+pattern and no statement template.
+
+**What is built, and why a smaller version is still worth building.** One simple statement. It adds
+no concept: Ruby already takes `return nil` as a pattern, and a user who meets Python's refusal
+learns an asymmetry, not a capability. The consumer with mass is the *template*: migrating a
+codebase's own helpers into statements, `eq_($A, $B)` -> `assert $A == $B` for sqlalchemy's
+testing helper (6,550 `eq_` statements in these corpora), which no stock linter knows about (ruff's `PT009` covers unittest's own methods), and
+module moves (`from a.b import X` -> `from a.c import X`). The Ruby pack's statement rules do *not*
+port, which is worth saying because they look like the obvious first users: an explicit `return
+None` is PEP 8's spelling when a function returns a value elsewhere (934 of them), and
+`x = x + n` -> `x += n` mutates a list in place where the original rebinds it, so the two differ
+whenever the list is aliased.
+
+**Grammar.** A pattern is tried as an expression first, so every pattern that works today means what
+it did. Otherwise it is parsed as a module and must be exactly one simple statement. More than one
+statement, or a compound statement, is refused with a message naming which. In YAML a long statement
+is a `match: |` block. YAML strips the block's indentation, so the statement begins at column 0;
+leading and trailing blank lines are ignored. A pattern is read as a fragment of a function body
+inside a loop: ruff builds `return`, `break`, `continue` and `nonlocal` at module level without
+complaint, as `ast.parse` does and as D145/D148 have Ruby do. A premise test pins that. Placeholders
+work where they work in expressions, and in an assignment's targets. A placeholder inside an
+`import`, `global`, `nonlocal` or `type` statement is refused by D133's counting guard, naming the
+statement. Those match only when written out literally, compared with `ComparableStmt`. A pattern
+of one statement matches every statement of that kind at every depth: module, class and function
+bodies, and every clause body. Nested matches are all reported by `find` and outermost-only for
+`rewrite` (D15).
+
+**Alternatives are rules sharing an id**, the D143 mechanism `slop/swallowed-rescue` uses for its
+four rescue spellings, with `where: { name: [...] }` for a class name. No new construct. For the
+record, the deferred port shows the cost: 3 handler spellings (`except:`, `except $C:`, `except $C
+as $E:`) by 4 nothing-bodies by 3 try bodies is 36 rules. That is past D143's "a handful", so the
+compound version, when it comes, must decide on an alternation spelling in its own record rather
+than ship 36 twins.
+
+**Matching, in one sentence:** a statement pattern matches a statement of the same kind whose every
+field matches exactly -- for a compound statement, the same handlers in the same order, the same
+presence of `else` and `finally`, and the same number of statements in each body -- except that a
+body written as one lone metavariable matches the whole body, empty or not. That is Ruby's rule,
+checked rather than assumed: `begin; $R.$M; rescue; nil; end` does not match a `begin` that adds an
+`else`, an `ensure` or a second `rescue`. A placeholder in a body of several statements stands for one
+statement (`def $M; $X; $Y; end` misses a three-statement method), and a lone one binds the body
+(D73, D121). Exact rather than subset is the refuse-rather-than-guess answer, because a `finally`
+or a second handler changes what the swallow means. A subset match would report a site whose
+meaning the pattern never described. There are no sequence metavariables in a body: `*$B` is not a
+statement in Python, nor in Ruby.
+
+**Rewrite.** A template may be an expression, as today, or one simple statement. A statement
+template is written only where the site is a statement: always for a statement pattern, and for an
+expression pattern only where the match is the entire value of an expression statement. Anywhere
+else (`x = eq_(a, b)`) the site is refused, exit 5. The finding stands, and nothing is dropped.
+Refused at load: a compound template, a template of several statements, a template writing
+`global` or `nonlocal`, and deletion. Deletion needs a `pass` where the statement was alone in its
+block; D132 measured that it holds, and it gets its own record. The splice range is the statement's
+own ruff range, first token to last. That excludes a trailing comment, a `;` and its siblings, and
+the newline, so `a = 1; b = None  # note` keeps everything but the one statement. A simple
+statement is one logical line, so the only lines a multi-line template adds are inside brackets
+or strings, and D135's string-aware re-indenter already handles exactly those. A comment inside a
+bracketed multi-line statement follows D135: refused unless a written-back capture holds it.
+Verification is D135's two checks with a statement variant: the rendering must parse as one
+statement matching its template, captures AST-equal, and the module must reread as the original
+with that statement replaced, compared with `ComparableStmt`.
+
+**`scope.rs` grows, because verification cannot see this class.** `ast.parse` and ruff both accept
+`return` outside a function, `break`/`continue` outside a loop and `async for`/`async with` outside
+`async def`. Only `compile()` refuses them. So a written `return` that lands in a module or class
+body, a written `break`/`continue` with no loop before the nearest `def`/`class`, a written
+`return <value>` in an async generator (the reverse of the existing `yield` check), and a written
+`async for`/`async with` outside `async def` are each refused with CPython's message.
+
+**Everything else is unchanged, and each was checked.** `# rwr:ignore`: a statement finding starts
+where its statement does, and `suppress::Units` already offers every statement (D134). Residue:
+still under `not_computed`, as D135 has it. A module move will want dotted paths in strings
+(`mock.patch("a.b.X")`) reported, and that is its own record. `lang:`: unchanged. An inline
+statement pattern now searches Python where D136 counted it under `not_searched`, so `rwr 'return
+nil'` searches the `.py` files and finds nothing, which is the truer account; the e2e tests pinning
+the old entry change in the same commit. Prefilter: none, per D133, so nothing restates the matcher.
+
+**Ruby parity.**
+
+| | Ruby | Python, this record |
+|---|---|---|
+| one statement as a pattern | yes, any (a statement is an expression to Prism) | simple only; compound deferred |
+| several statements | refused ("a single expression") | refused |
+| clause set | exact (probed) | exact, when built |
+| placeholder in a body | one statement; a lone one binds the body, empty included | same, when built |
+| sequence metavariable in a body | none (`*$B` is not Ruby) | none |
+| alternatives | rules sharing an id, `where:` | same |
+| statement template | any | simple, at a statement site |
+
+The one difference is compound statements, and it is justified by evidence, not by semantics.
+Their only consumer measured at zero, and their rewrite carries the indentation hazard D132 gated
+on. Ruby's bodies are keyword-delimited and rewritten by structural diff, so Ruby never had that
+hazard.
+
+**Deferred, each with what brings it back:** compound statements (a rule whose real findings on
+the corpora are counted, not a fixture), together with an alternation spelling if the twins pass a
+handful; statement sequences and `*$B` in bodies; deletion; placeholders in `import`/`global`/
+`nonlocal`/`type`; statement templates at sites that are not statements.
+
+*Reverses if:* a compound-statement rule turns up real findings on real code (django, sqlalchemy,
+pytest, or a user's tree), at which point compound statements are built to the matching sentence
+above; or simple-statement templates go unused a cycle after shipping, in which case the cut was
+not small enough and they come out.
