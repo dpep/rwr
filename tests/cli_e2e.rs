@@ -5992,6 +5992,47 @@ fn python_find_reports_matches_and_what_it_does_not_compute() {
     assert!(!stderr(&text).contains("Ruby"), "{}", stderr(&text));
 }
 
+/// A simple statement is a Python `find` pattern, matched at any depth; in a
+/// mixed tree a statement both languages parse is searched in both.
+#[test]
+fn python_find_matches_a_simple_statement() {
+    let dir = files(&[
+        (
+            "app/widget.py",
+            "def go(x):\n    if x:\n        return None\n    y = None; return\n",
+        ),
+        ("app/widget.rb", "def go\n  return None\nend\n"),
+    ]);
+    let path = dir.path().to_str().unwrap();
+    let out = rwr(&["find", "return None", path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let found: Vec<(String, u64)> = doc["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .map(|m| {
+            (
+                m["lang"].as_str().unwrap().to_string(),
+                m["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [("python".to_string(), 3), ("ruby".to_string(), 2)],
+        "{doc}"
+    );
+    assert_eq!(doc["not_searched"], serde_json::json!([]), "{doc}");
+
+    let out = rwr(&["find", "--lang", "python", "$V = None", path, "-j"]);
+    let doc = json(&out);
+    assert_eq!(doc["matches"][0]["line"], 4, "{doc}");
+    // The statement alone: not its `;` sibling.
+    assert_eq!(doc["matches"][0]["byte_start"], 45, "{doc}");
+    assert_eq!(doc["matches"][0]["byte_end"], 53, "{doc}");
+}
+
 /// A directive means the same in Python as in Ruby under `find`: a bare
 /// pattern has no rule id to name, so neither language's directives suppress,
 /// go stale or report unknown -- and every match is still listed (D72).
@@ -6145,7 +6186,8 @@ fn a_designator_over_python_suggests_what_works() {
 fn python_patterns_it_cannot_match_are_refused() {
     let dir = files(&[("m.py", "x = 1\n")]);
     let cases = [
-        ("def $F(): pass", "statements"),
+        ("def $F(): pass", "compound statements"),
+        ("x = 1\ny = 2", "one statement"),
         ("[$X for y in z]", "comprehension"),
     ];
     for (pattern, needle) in cases {
