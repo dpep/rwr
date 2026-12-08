@@ -514,12 +514,15 @@ scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
 
   ```yaml
   lang: python
-  match: eq_($A, $B)
+  match: self.assertEqual($A, $B)
   rewrite: assert $A == $B
   ```
 
-  rewrites `eq_(a, b)` on its own line and refuses the file holding
-  `x = eq_(a, b)` or `lambda: eq_(a, b)`, exit 5. A template that writes
+  rewrites `self.assertEqual(a, b)` on its own line and refuses the file
+  holding `x = self.assertEqual(a, b)` or `lambda: self.assertEqual(a, b)`,
+  exit 5. A bare `assert` reports a readable failure only under pytest, so this
+  belongs to a pytest migration; a helper such as `eq_($A, $B)` converts the
+  same way. A template that writes
   `return`, `break` or `continue` where CPython will not compile it is refused
   too, and one that writes `global` or `nonlocal` is refused at load.
 - **Deletion is not supported in Python.** A comment must sit inside the
