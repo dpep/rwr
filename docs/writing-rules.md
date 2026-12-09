@@ -240,19 +240,19 @@ as you would write it in `match:`, and compares the same way: `200` matches `200
 and `0xC8`, not `200.0`; `'"200"'` matches `"200"` and `'200'`.
 
 ```yaml
-match:   '$S.$M(status: $V, **)'
+match:   '$X.join($V)'
 where:
-  $M: { name: [to_return, to_return_json] }
-  $V: { value: [200, '"200"'] }
-rewrite: '$S.$M(**)'
+  $V: { value: ['""', nil] }
+rewrite: '$X.join'
 tests:
-  - input:  "stub.to_return(status: \"200\", body: 'ok')\n"
-    output: "stub.to_return(body: 'ok')\n"
+  - input:  "names.join(\"\")\n"
+    output: "names.join\n"
 ```
 
 **YAML strips its own quotes first.** `"200"` in YAML is the text `200`, which is
-Ruby's integer. The Ruby string needs Ruby's quotes inside YAML's: `'"200"'`. A
-list naming one value twice is refused, which is how that slip shows up.
+Ruby's integer. The Ruby string needs Ruby's quotes inside YAML's: `'"200"'`, and
+`'""'` for the empty string. A list naming one value twice is refused, which is
+how that slip shows up.
 
 Entries are integers, floats, strings, symbols, `nil`, `true` or `false`. Anything
 else is refused, as is `value:` beside another predicate, or on a capture that
