@@ -6,6 +6,7 @@ The pack is compiled into the binary, so it works from any directory:
 rwr check all                   # every safe rule, read-only
 rwr check performance           # one family
 rwr check slop                  # an opt-in family, which `all` leaves out
+rwr check webmock spec/         # another: WebMock stub cleanup
 rwr check style/return-nil      # one rule
 rwr rewrite all app/ --unsafe   # apply, including the rules with caveats
 ```
@@ -340,6 +341,69 @@ keeps all five and drops what was most of the noise: parse-or-nil around a call
 with arguments (`URI.parse(raw)`), multi-statement best-effort steps, and
 cleanup. What remains defensible is a receiver that may be nil or a call doing
 I/O, which the reason tells a reader how to recognise.
+
+## Opt-in families: `webmock`
+
+Tidies [WebMock](https://github.com/bblimke/webmock) response stubs, in step
+with WebMock's own cleanup
+([#1149](https://github.com/bblimke/webmock/pull/1149),
+[#1150](https://github.com/bblimke/webmock/pull/1150),
+[#1151](https://github.com/bblimke/webmock/pull/1151),
+[#1152](https://github.com/bblimke/webmock/pull/1152)). **Needs webmock >=
+3.19**, the first release whose `to_return_json` encodes a hash body. Point it
+at your specs:
+
+```sh
+rwr check webmock spec/
+```
+
+It is opt-in because it rewrites stubs in specs, and specs are where a response
+that changed shape fails a test, or passes one, for the wrong reason. The safe
+rules are held to "no client can tell": each before/after pair has been run
+through real WebMock (3.19.0, 3.26.2, 3.34.0), comparing status, body, body
+frozenness, headers in order, Faraday's JSON middleware and what an
+`after_request` callback sees.
+
+| rule | does | safety |
+|---|---|---|
+| `default-keys` | drops `status: 200` and `body: nil`, and `headers: {}` from `to_return_json` | safe |
+| `encode-json` | `to_return(body: {...}.to_json, headers: {CT})` to `to_return_json`, a hash or array literal, Content-Type the only header | safe |
+| `default-body` | drops `body: ""` | unsafe: a frozen body becomes a fresh one |
+| `default-headers` | drops `headers: {}` from `to_return` | unsafe: `after_request` sees nil, not `{}` |
+| `json-content-type` | the JSON conversion with no Content-Type, or with other headers | unsafe: adds `application/json`, which changes what HTTParty and Faraday parse |
+| `empty-to-return` | bare `to_return` / `to_return([])` to `to_return(status: 200)` | unsafe: a request that raised now gets a 200 |
+| `empty-to-return-json` | flags bare `to_return_json` | finding |
+| `default-response` | flags a `to_return` whose every key is a default | review |
+
+The unsafe rules are style rewrites with a caveat, which the rest of the pack
+does not allow (see [Safe by design](#safe-by-design)). They are here because
+the family is opt-in, `--unsafe` is a second choice within it, and each reason
+names one observable change you can check against the code under test.
+
+A rule that drops a key never drops the last one: a bare `to_return` raises
+NoMethodError when a request reaches it. Bodies must be literals because
+`to_return_json` passes a String through unencoded, so `payload.to_json` cannot
+be converted when `payload` might be one.
+
+**Removing a whole `to_return` is a review, not a rewrite.** A `to_return` adds
+to the stub's response sequence, so `to_return(status: 200).then.to_return(status: 500)`
+answers 200 then 500, and without the first call 500 every time. The rewrite
+would be safe only at the last link of a chain whose receiver is a bare
+`stub_request(...)`, and a Ruby pattern matches an expression wherever it
+occurs, including as the receiver of a further call. That gap is the engine's;
+`default-response` reports the sites and says how to judge one.
+
+Sites on the specs of discourse and mastodon (both on webmock 3.26.2),
+2026-12-08; safe rules from a run without `--unsafe`:
+
+| rule | discourse | mastodon |
+|---|---|---|
+| `default-keys` | 361 | 92 |
+| `encode-json` | 0 | 5 |
+| with `--unsafe`: `default-body` | 94 | 11 |
+| with `--unsafe`: `default-headers` | 55 | 5 |
+| with `--unsafe`: `json-content-type` | 34 | 3 |
+| `default-response` (review) | 36 | 25 |
 
 ## What is not here, and why
 

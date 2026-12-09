@@ -1,0 +1,47 @@
+# `headers: {}` reads like the default, and WebMock dropped it from its own
+# specs ([bblimke/webmock#1150](https://github.com/bblimke/webmock/pull/1150)).
+# Every HTTP client adapter in webmock 3.34.0 treats `{}` and nil headers alike
+# (`headers || {}`, `headers.to_a`, `if headers`), so the client sees the same
+# response. `WebMock::Response#headers` itself does not: it is `{}` with the key
+# and nil without, and an `after_request` callback receives that object. Run on
+# 3.34.0:
+#
+#   WebMock.after_request { |_req, resp| resp.headers }
+#   to_return(body: "x", headers: {})  -> {}
+#   to_return(body: "x")               -> nil
+#
+# A callback that indexes the headers raised NoMethodError for one and not the
+# other, so this is `unsafe:`. In `to_return_json` the two are identical, and
+# `default-keys` drops it there.
+#
+# As in `default-keys`, a rule only fires when `status:` or `body:` remains,
+# since a bare `to_return` raises when a request hits it.
+- description: '`headers: {}` restates the default headers.'
+  unsafe: >-
+    `WebMock::Response#headers` becomes nil instead of `{}`. HTTP clients see no
+    difference, but an `after_request` callback that reads the response's
+    headers gets nil.
+  match: "$S.to_return(headers: {}, status: $X, **)"
+  rewrite: "$S.to_return(status: $X, **)"
+  tests:
+    - input: |
+        stub.to_return(status: 201, headers: {})
+      output: |
+        stub.to_return(status: 201)
+    - input: |
+        stub.to_return(headers: {})
+      unchanged: true
+
+- description: '`headers: {}` restates the default headers.'
+  unsafe: >-
+    `WebMock::Response#headers` becomes nil instead of `{}`. HTTP clients see no
+    difference, but an `after_request` callback that reads the response's
+    headers gets nil.
+  match: "$S.to_return(headers: {}, body: $X, **)"
+  rewrite: "$S.to_return(body: $X, **)"
+  tests:
+    # WebMock's own spec, with `default-keys` taking the status.
+    - input: |
+        stub_request(:get, url).to_return(status: 200, body: "test", headers: {})
+      output: |
+        stub_request(:get, url).to_return(body: "test")

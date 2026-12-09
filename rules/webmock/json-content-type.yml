@@ -1,0 +1,143 @@
+# The hand-encoded JSON stubs `encode-json` cannot convert unchanged: no
+# Content-Type, or one among other headers. The body is the same; the headers
+# are not. Run on webmock 3.34.0:
+#
+#   to_return(body: { a: 1 }.to_json)       -> no Content-Type
+#   to_return_json(body: { a: 1 })          -> Content-Type: application/json
+#
+# That header is what clients branch on: HTTParty's `parsed_response` becomes a
+# Hash instead of a String, and Faraday's JSON response middleware parses the
+# body only when it sees it. A spec that passed because the body stayed a String
+# can fail, or pass for a different reason.
+#
+# With other headers, `to_return_json` merges `{content_type: ...}` *under*
+# them, so a caller's Content-Type still wins, but it moves to the front of the
+# header order; that is a behaviour change too, if a smaller one.
+#
+# WebMock made this exact conversion in its own curb spec
+# ([bblimke/webmock#1150](https://github.com/bblimke/webmock/pull/1150)), where
+# nothing read the Content-Type. Whether that holds is a property of the code
+# under test, not of the stub, so these rules are `unsafe:`.
+#
+# Same body rules as `encode-json`: a hash or array literal only, since a
+# variable may be a String that `to_return_json` would not encode. `$H` must be
+# a hash literal, because a headers lambda has no `to_h` and `to_return_json`
+# would raise at declaration. The no-header shapes are spelled out rather than
+# written with `**`, which would admit a `headers:` this rule has not looked at.
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(body: $B.to_json)"
+  where:
+    $B: { is: hash }
+  rewrite: "$S.to_return_json(body: $B)"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return(body: { ok: true }.to_json)
+      output: |
+        stub_request(:get, url).to_return_json(body: { ok: true })
+    - input: |
+        stub.to_return(body: payload.to_json)
+        stub.to_return(body: "x".to_json)
+      unchanged: true
+
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(body: $B.to_json)"
+  where:
+    $B: { is: array }
+  rewrite: "$S.to_return_json(body: $B)"
+  tests:
+    - input: |
+        stub.to_return(body: [1, 2].to_json)
+      output: |
+        stub.to_return_json(body: [1, 2])
+
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(status: $X, body: $B.to_json)"
+  where:
+    $B: { is: hash }
+  rewrite: "$S.to_return_json(status: $X, body: $B)"
+  tests:
+    - input: |
+        stub.to_return(status: 422, body: { error: "nope" }.to_json)
+      output: |
+        stub.to_return_json(status: 422, body: { error: "nope" })
+    - input: |
+        stub.to_return(body: { error: "nope" }.to_json, status: 422)
+      output: |
+        stub.to_return_json(body: { error: "nope" }, status: 422)
+
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(status: $X, body: $B.to_json)"
+  where:
+    $B: { is: array }
+  rewrite: "$S.to_return_json(status: $X, body: $B)"
+  tests:
+    - input: |
+        stub.to_return(status: 500, body: [].to_json)
+      output: |
+        stub.to_return_json(status: 500, body: [])
+
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(body: $B.to_json, headers: $H, **)"
+  where:
+    $B: { is: hash }
+    $H: { is: hash }
+  rewrite: "$S.to_return_json(body: $B, headers: $H, **)"
+  tests:
+    # The shape WebMock converted in its curb spec, with the same result once
+    # `default-keys` drops `status: 200`.
+    - input: |
+        stub.to_return(status: 200, headers: { "Server" => "nginx" }, body: { hello: :world }.to_json)
+      output: |
+        stub.to_return_json(headers: { "Server" => "nginx" }, body: { hello: :world })
+    # The caller's Content-Type still wins inside `to_return_json`.
+    - input: |
+        stub.to_return(body: { a: 1 }.to_json, headers: { "Content-Type" => "application/activity+json" })
+      output: |
+        stub.to_return_json(body: { a: 1 }, headers: { "Content-Type" => "application/activity+json" })
+    # A headers lambda has no `to_h`.
+    - input: |
+        stub.to_return(body: { a: 1 }.to_json, headers: ->(r) { {} })
+        stub.to_return(body: { a: 1 }.to_json, headers: default_headers)
+      unchanged: true
+
+- description: '`to_return_json` encodes the body itself, and adds a JSON Content-Type.'
+  unsafe: >-
+    `to_return_json` sends `Content-Type: application/json`, which the original
+    did not, or puts it first among the headers. Clients that parse by content
+    type (HTTParty, Faraday's JSON middleware) now hand back parsed JSON where
+    they returned a String.
+  match: "$S.to_return(body: $B.to_json, headers: $H, **)"
+  where:
+    $B: { is: array }
+    $H: { is: hash }
+  rewrite: "$S.to_return_json(body: $B, headers: $H, **)"
+  tests:
+    - input: |
+        stub.to_return(body: [1].to_json, headers: { "X-Total" => "1" })
+      output: |
+        stub.to_return_json(body: [1], headers: { "X-Total" => "1" })

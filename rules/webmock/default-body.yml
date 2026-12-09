@@ -1,0 +1,57 @@
+# `body: ""` reads like the default, and WebMock dropped it from its own specs
+# ([bblimke/webmock#1151](https://github.com/bblimke/webmock/pull/1151)). It is
+# equal to the default, not the same. Run on webmock 3.34.0, in a spec with
+# `# frozen_string_literal: true`:
+#
+#   to_return(body: "")  -> Net::HTTP response body is the frozen literal
+#   (no body)            -> a fresh `String.new("")` per request
+#
+# WebMock hands the stored string to the client, so code under test that
+# mutates the body (`body.force_encoding("UTF-8")`, `body << ...`) raised
+# FrozenError before and does not after. That is a runtime change, so this is
+# `unsafe:`; discourse and mastodon both use the magic comment. (The default
+# body has been unfrozen since 3.20.0; on 3.19 the two were the same.)
+#
+# `to_return_json` is never matched: there `body: ""` passes through as `""`,
+# and no body encodes nil to `null`.
+#
+# As in `default-keys`, a rule only fires when `status:` or `headers:` remains,
+# since a bare `to_return` raises when a request hits it.
+- description: '`body: ""` restates the default body.'
+  unsafe: >-
+    In a file with `frozen_string_literal: true`, `body: ""` hands the client a
+    frozen string where the default body is a fresh one, so code that mutates
+    the response body (`force_encoding`, `<<`) no longer raises FrozenError.
+  match: '$S.to_return(body: "", status: $X, **)'
+  rewrite: "$S.to_return(status: $X, **)"
+  tests:
+    - input: |
+        stub.to_return(status: 204, body: "")
+        stub.to_return(body: '', status: 304)
+      output: |
+        stub.to_return(status: 204)
+        stub.to_return(status: 304)
+    - input: |
+        stub.to_return(body: "")
+        stub.to_return_json(status: 201, body: "")
+      unchanged: true
+
+- description: '`body: ""` restates the default body.'
+  unsafe: >-
+    In a file with `frozen_string_literal: true`, `body: ""` hands the client a
+    frozen string where the default body is a fresh one, so code that mutates
+    the response body (`force_encoding`, `<<`) no longer raises FrozenError.
+  match: '$S.to_return(body: "", headers: $X, **)'
+  rewrite: "$S.to_return(headers: $X, **)"
+  tests:
+    # The shape from WebMock's own specs, with `default-keys` taking the status.
+    - input: |
+        stub.to_return(
+          status: 200,
+          body: "",
+          headers: { "Set-Cookie" => cookie }
+        )
+      output: |
+        stub.to_return(
+          headers: { "Set-Cookie" => cookie }
+        )

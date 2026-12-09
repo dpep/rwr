@@ -1,0 +1,2 @@
+This family is opt-in: `rwr check all` names it and does not run it.
+Run it by name: `rwr check webmock spec/`. Needs webmock >= 3.19. See rules/README.md.

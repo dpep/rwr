@@ -1,0 +1,133 @@
+# A stub that encodes a literal hash or array by hand and labels it JSON says
+# what `to_return_json` says, at length. WebMock's own README and specs moved to
+# `to_return_json` for this shape:
+# [bblimke/webmock#1149](https://github.com/bblimke/webmock/pull/1149),
+# [#1150](https://github.com/bblimke/webmock/pull/1150).
+#
+# Equivalence, read in the source of webmock 3.19.0, 3.26.2 and 3.34.0 and run
+# on all three (`to_return_json` first encoded non-string bodies in 3.19.0):
+#
+# - Body. `to_return_json` calls `body.to_json` on anything that is not a String
+#   (3.34 also passes IO and Pathname through), at declaration, as the original
+#   did. So `$B` must be a hash or array *literal*: `"s".to_json` is `"\"s\""`,
+#   but `to_return_json(body: "s")` sends `s`, and a variable could be either.
+#   `JSON.generate($B)` is left alone, since under ActiveSupport it encodes
+#   differently from `to_json`.
+# - Headers. `to_return_json` merges `{content_type: 'application/json'}` under
+#   the caller's headers, so the caller's Content-Type wins and both spellings
+#   normalize to one `Content-Type`. The header hash must be that one entry:
+#   with others, Content-Type would move to the front of the header order
+#   (`json-content-type` handles that, unsafe). Exactly `application/json` is
+#   what `to_return_json` sends anyway, so it is dropped; any other value is kept.
+# - Everything else (`status:`, a lambda status) passes through `resp_h.merge`.
+#
+# A block on `to_return` replaces its hashes, and `to_return_json` raises on
+# one, so a call with a block is not matched. `'body' =>` is a different key to
+# `to_return_json`, which reads `:body`, and is not matched either.
+#
+# `rwr test` checks the shapes. Each before/after pair here was also run through
+# real WebMock, comparing status, body, body frozenness, headers in order,
+# Faraday's JSON middleware and what an `after_request` callback sees.
+- description: '`to_return_json` encodes the body and sets the JSON Content-Type itself.'
+  match: "$S.to_return(body: $B.to_json, headers: { $K => 'application/json' }, **)"
+  where:
+    $B: { is: hash }
+    $K: { value: ['"Content-Type"', ':"Content-Type"', '"content-type"', ':content_type'] }
+  rewrite: "$S.to_return_json(body: $B, **)"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return(body: { ok: true }.to_json, headers: { "Content-Type" => "application/json" })
+      output: |
+        stub_request(:get, url).to_return_json(body: { ok: true })
+    - input: |
+        stub_request(:get, url).to_return(status: 201, body: {}.to_json, headers: { 'Content-Type': 'application/json' })
+      output: |
+        stub_request(:get, url).to_return_json(status: 201, body: {})
+    - input: |
+        stub.to_return(headers: { content_type: "application/json" }, body: { a: 1 }.to_json)
+        stub.to_return(body: { a: 1 }.to_json, headers: { "content-type" => "application/json" })
+      output: |
+        stub.to_return_json(body: { a: 1 })
+        stub.to_return_json(body: { a: 1 })
+
+    # The multi-line shape WebMock's own spec had; `default-keys` drops the
+    # `status: 200`, as #1150 did.
+    - input: |
+        stub_request(:get, url).to_return(
+          status: 200,
+          body: { test: "foo" }.to_json,
+          headers: { "Content-Type" => "application/json" }
+        )
+      output: |
+        stub_request(:get, url).to_return_json(
+          body: { test: "foo" }
+        )
+
+    # A variable may be a String, which `to_return_json` would not encode.
+    - input: |
+        stub.to_return(body: payload.to_json, headers: { "Content-Type" => "application/json" })
+      unchanged: true
+
+    # Another header, or not a content type at all: left for the unsafe
+    # `json-content-type`, which `rwr test` runs too.
+    - input: |
+        stub.to_return(body: { a: 1 }.to_json, headers: { "Content-Type" => "application/json", "X-Id" => "1" })
+        stub.to_return(body: { a: 1 }.to_json, headers: { "Accept" => "application/json" })
+      output: |
+        stub.to_return_json(body: { a: 1 }, headers: { "Content-Type" => "application/json", "X-Id" => "1" })
+        stub.to_return_json(body: { a: 1 }, headers: { "Accept" => "application/json" })
+
+    # A block replaces the hashes; `to_return_json` raises on one.
+    - input: |
+        stub.to_return(body: { a: 1 }.to_json, headers: { "Content-Type" => "application/json" }) { |r| {} }
+      unchanged: true
+
+    # `to_return_json` reads `:body`, not `'body'`.
+    - input: |
+        stub.to_return("body" => { a: 1 }.to_json, "headers" => { "Content-Type" => "application/json" })
+      unchanged: true
+
+- description: '`to_return_json` encodes the body itself; the Content-Type given still wins.'
+  match: "$S.to_return(body: $B.to_json, headers: { $K => $V }, **)"
+  where:
+    $B: { is: hash }
+    $K: { value: ['"Content-Type"', ':"Content-Type"', '"content-type"', ':content_type'] }
+    $V: { is: string }
+  rewrite: "$S.to_return_json(body: $B, headers: { $K => $V }, **)"
+  tests:
+    - input: |
+        stub.to_return(body: { a: 1 }.to_json, headers: { "Content-Type" => "application/activity+json" })
+        stub.to_return(body: { a: 1 }.to_json, headers: { 'Content-Type': "application/json; charset=utf-8" })
+        stub.to_return(status: 404, body: { a: 1 }.to_json, headers: { content_type: "application/jrd+json" })
+      output: |
+        stub.to_return_json(body: { a: 1 }, headers: { "Content-Type" => "application/activity+json" })
+        stub.to_return_json(body: { a: 1 }, headers: { 'Content-Type': "application/json; charset=utf-8" })
+        stub.to_return_json(status: 404, body: { a: 1 }, headers: { content_type: "application/jrd+json" })
+
+- description: '`to_return_json` encodes the body and sets the JSON Content-Type itself.'
+  match: "$S.to_return(body: $B.to_json, headers: { $K => 'application/json' }, **)"
+  where:
+    $B: { is: array }
+    $K: { value: ['"Content-Type"', ':"Content-Type"', '"content-type"', ':content_type'] }
+  rewrite: "$S.to_return_json(body: $B, **)"
+  tests:
+    - input: |
+        stub.to_return(body: [{ id: 1 }].to_json, headers: { "Content-Type" => "application/json" })
+      output: |
+        stub.to_return_json(body: [{ id: 1 }])
+    - input: |
+        stub.to_return(body: "[]".to_json, headers: { "Content-Type" => "application/json" })
+      unchanged: true
+
+- description: '`to_return_json` encodes the body itself; the Content-Type given still wins.'
+  match: "$S.to_return(body: $B.to_json, headers: { $K => $V }, **)"
+  where:
+    $B: { is: array }
+    $K: { value: ['"Content-Type"', ':"Content-Type"', '"content-type"', ':content_type'] }
+    $V: { is: string }
+  rewrite: "$S.to_return_json(body: $B, headers: { $K => $V }, **)"
+  tests:
+    - input: |
+        stub.to_return(body: [1].to_json, headers: { "Content-Type" => "application/activity+json" })
+      output: |
+        stub.to_return_json(body: [1], headers: { "Content-Type" => "application/activity+json" })

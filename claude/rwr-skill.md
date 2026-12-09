@@ -335,7 +335,10 @@ rwr rewrite all app/               # apply
 Families are `style`, `performance` and `rspec`, plus the opt-in `slop`
 (review lints for shapes generated code leaves behind), which `all` leaves
 out and names; run it as `rwr check slop app/`. Its findings carry `review`:
-check what it says before calling one a bug. A real path wins over a
+check what it says before calling one a bug. `webmock` (needs webmock >=
+3.19) is opt-in too: it tidies WebMock stubs, `rwr check webmock spec/`. Its
+safe rules change no response; read each `--unsafe` reason against the code
+under test before passing the flag. A real path wins over a
 built-in name, so your own rules directory is selected the same way — a pack
 *is* a directory.
 

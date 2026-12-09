@@ -1,0 +1,29 @@
+# `to_return_json` with no response raises from inside WebMock when a request
+# hits it, exactly as a bare `to_return` does (see `empty-to-return`): it calls
+# `to_return([])`. Unlike `to_return` there is no default to fill in.
+# `to_return_json(status: 200)` sends `null` with a JSON Content-Type, and
+# nothing in the call says whether `null`, `{}` or `[]` was meant. So it is
+# reported, not rewritten, and the finding fails `check`: the stub is broken.
+# A later WebMock raises ArgumentError at declaration
+# ([bblimke/webmock#1152](https://github.com/bblimke/webmock/pull/1152)).
+- description: >-
+    `to_return_json` with no response raises NoMethodError when a request hits
+    it; give it the body the test means.
+  match: "$S.to_return_json"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return_json
+        stub_request(:get, url).to_return_json()
+      finds: 2
+    - input: |
+        stub.to_return_json(body: {})
+      finds: 0
+
+- description: >-
+    `to_return_json` with no response raises NoMethodError when a request hits
+    it; give it the body the test means.
+  match: "$S.to_return_json([])"
+  tests:
+    - input: |
+        stub.to_return_json([])
+      finds: 1

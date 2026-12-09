@@ -7946,6 +7946,32 @@ fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
     assert!(!stderr(&out).contains("opt-in"), "{}", stderr(&out));
 }
 
+/// `webmock` rewrites specs other people own, so `all` must not reach it.
+#[test]
+fn check_all_leaves_out_the_webmock_family_and_check_webmock_runs_it() {
+    let dir = files(&[(
+        "widget_spec.rb",
+        "stub_request(:get, url).to_return(status: 200, body: \"ok\")\n",
+    )]);
+    let path = arg(&dir, "widget_spec.rb");
+
+    let out = rwr(&["check", "all", &path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["changed"], serde_json::json!([]));
+    assert!(
+        stderr(&out).contains("`webmock` is opt-in"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = rwr(&["check", "webmock", &path, "-j"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        json(&out)["changed"][0]["rules"][0]["rule"],
+        "webmock/default-keys"
+    );
+}
+
 // ------------------------------------------------------------- review rules
 
 /// A `review:` finding is worth a look, not a violation: it prints its reason,

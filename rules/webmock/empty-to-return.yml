@@ -1,0 +1,70 @@
+# `to_return` with no response raises from inside WebMock when a request hits
+# it, not when it is declared. Run on webmock 3.34.0:
+#
+#   stub.to_return                              -> NoMethodError: undefined method
+#                                                  'evaluate' for nil
+#   stub.to_return([])                          -> the same
+#   stub.to_return.then.to_return(status: 500)  -> the same, on every request
+#
+# `to_return(*response_hashes)` appends a sequence with no responses; reaching
+# it reads `@responses[0]`, nil, and that sequence never ends, so every later
+# request raises too. A later WebMock raises ArgumentError at declaration
+# instead ([bblimke/webmock#1152](https://github.com/bblimke/webmock/pull/1152)).
+#
+# The rewrite gives that sequence the default response, `status: 200`, in
+# place. Deleting the call instead would be wrong in two places: a following
+# `.times(n)` would then apply to the response before it, or raise at
+# declaration if there is none, and the request it now answers would get the
+# next response rather than the default. In place, only the requests that
+# raised get a different answer.
+#
+# That is still a change, so `unsafe:`. A spec that passed *because* the request
+# raised (code under test rescuing StandardError around an HTTP call) now sees
+# a 200 with an empty body. Whether `status: 200` is what was meant, or whether
+# the stub should go, is `default-response`'s question once this has run.
+#
+# A block is the response (`to_return { |req| ... }`), and is not matched.
+- description: '`to_return` with no response raises NoMethodError when a request hits it.'
+  unsafe: >-
+    A request that reached this stub raised NoMethodError from inside WebMock;
+    it now gets a 200 with an empty body. Code that rescues around the request
+    behaves differently.
+  match: "$S.to_return"
+  rewrite: "$S.to_return(status: 200)"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return
+      output: |
+        stub_request(:get, url).to_return(status: 200)
+    - input: |
+        stub_request(:get, url).to_return()
+      output: |
+        stub_request(:get, url).to_return(status: 200)
+
+    # In a sequence it is fixed in place, so `.times` keeps its target.
+    - input: |
+        stub.to_return.times(2).then.to_return(status: 500)
+      output: |
+        stub.to_return(status: 200).times(2).then.to_return(status: 500)
+
+    - input: |
+        stub.to_return { |request| { body: request.body } }
+        stub.to_return(&responder)
+        stub.to_return(status: 404)
+      unchanged: true
+
+- description: '`to_return` with no response raises NoMethodError when a request hits it.'
+  unsafe: >-
+    A request that reached this stub raised NoMethodError from inside WebMock;
+    it now gets a 200 with an empty body. Code that rescues around the request
+    behaves differently.
+  match: "$S.to_return([])"
+  rewrite: "$S.to_return(status: 200)"
+  tests:
+    - input: |
+        stub.to_return([])
+      output: |
+        stub.to_return(status: 200)
+    - input: |
+        stub.to_return([{ status: 500 }])
+      unchanged: true

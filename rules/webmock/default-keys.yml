@@ -1,0 +1,126 @@
+# `status: 200` and `body: nil` restate what a response is without them.
+# WebMock dropped them from its own specs
+# ([bblimke/webmock#1150](https://github.com/bblimke/webmock/pull/1150),
+# [#1151](https://github.com/bblimke/webmock/pull/1151)); those PRs kept an
+# explicit value where the test asserts it, a readability call this rule cannot
+# make, so read the diff with that in mind.
+#
+# Equivalence, from `WebMock::Response` in 3.19.0 through 3.34.0:
+#
+# - `status=` turns an Integer into `[status, ""]`, and an unset status reads as
+#   `[200, ""]`. Only the integer: `status: "200"` is stored as the string, and
+#   Net::HTTP's adapter then reads `"200"[0]`, so it is not a default.
+# - `body` reads `@body || String.new("")`, so `body: nil` and no body are the
+#   same object path. In `to_return_json`, `values_at(:body)` is nil either way
+#   and both encode to `null`.
+# - In `to_return_json`, `headers: {}` and no headers both reach
+#   `{content_type: 'application/json'}.merge(headers.to_h)`.
+#
+# The two that look as harmless and are not live in `default-body` and
+# `default-headers`, unsafe, with what they change.
+#
+# Each rule names the key that stays. Dropping the last key leaves a bare
+# `to_return`, which raises NoMethodError from inside WebMock when a request
+# hits it (`empty-to-return`), so a rule only fires when `status:`, `body:` or
+# `headers:` remains. `to_return(status: 200)` on its own is
+# `default-response`'s question, since removing it is only right outside a
+# sequence.
+- description: '`status: 200` is the default status.'
+  match: "$S.$M(status: 200, body: $X, **)"
+  where:
+    $M: { name: [to_return, to_return_json] }
+  rewrite: "$S.$M(body: $X, **)"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return(status: 200, body: "ok")
+      output: |
+        stub_request(:get, url).to_return(body: "ok")
+    - input: |
+        stub.to_return_json(body: { a: 1 }, status: 200)
+      output: |
+        stub.to_return_json(body: { a: 1 })
+
+    # The multi-line shape from WebMock's own specs.
+    - input: |
+        stub.to_return(body: "abc",
+                       status: 200)
+      output: |
+        stub.to_return(body: "abc")
+
+    # A string status is not the default.
+    - input: |
+        stub.to_return(status: "200", body: "ok")
+        stub.to_return(status: [200, "OK"], body: "ok")
+        stub.to_return(status: 201, body: "ok")
+      unchanged: true
+
+    # Nothing else would remain.
+    - input: |
+        stub.to_return(status: 200)
+        stub.to_return_json(status: 200)
+      unchanged: true
+
+- description: '`status: 200` is the default status.'
+  match: "$S.$M(status: 200, headers: $X, **)"
+  where:
+    $M: { name: [to_return, to_return_json] }
+  rewrite: "$S.$M(headers: $X, **)"
+  tests:
+    - input: |
+        stub.to_return(status: 200, headers: { "Location" => "/x" })
+      output: |
+        stub.to_return(headers: { "Location" => "/x" })
+
+    # A sequence keeps its order: only the key goes, never the call.
+    - input: |
+        stub.to_timeout.then.to_return(status: 200, body: "wombat")
+        stub.to_return(status: 200, body: "a").then.to_return(status: 500)
+      output: |
+        stub.to_timeout.then.to_return(body: "wombat")
+        stub.to_return(body: "a").then.to_return(status: 500)
+
+- description: '`body: nil` is the default body.'
+  match: "$S.$M(body: nil, status: $X, **)"
+  where:
+    $M: { name: [to_return, to_return_json] }
+  rewrite: "$S.$M(status: $X, **)"
+  tests:
+    - input: |
+        stub.to_return(status: 204, body: nil)
+      output: |
+        stub.to_return(status: 204)
+    - input: |
+        stub.to_return(body: nil)
+      unchanged: true
+
+- description: '`body: nil` is the default body.'
+  match: "$S.$M(body: nil, headers: $X, **)"
+  where:
+    $M: { name: [to_return, to_return_json] }
+  rewrite: "$S.$M(headers: $X, **)"
+  tests:
+    - input: |
+        stub.to_return(body: nil, headers: { "Location" => "/x" })
+      output: |
+        stub.to_return(headers: { "Location" => "/x" })
+
+- description: '`to_return_json` merges its Content-Type into no headers just as into `{}`.'
+  match: "$S.to_return_json(headers: {}, status: $X, **)"
+  rewrite: "$S.to_return_json(status: $X, **)"
+  tests:
+    - input: |
+        stub.to_return_json(status: 201, headers: {}, body: { a: 1 })
+      output: |
+        stub.to_return_json(status: 201, body: { a: 1 })
+
+- description: '`to_return_json` merges its Content-Type into no headers just as into `{}`.'
+  match: "$S.to_return_json(headers: {}, body: $X, **)"
+  rewrite: "$S.to_return_json(body: $X, **)"
+  tests:
+    - input: |
+        stub.to_return_json(body: { a: 1 }, headers: {})
+      output: |
+        stub.to_return_json(body: { a: 1 })
+    - input: |
+        stub.to_return_json(headers: {})
+      unchanged: true

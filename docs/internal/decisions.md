@@ -5130,3 +5130,29 @@ handful; statement sequences and `*$B` in bodies; deletion; placeholders in `imp
 pytest, or a user's tree), at which point compound statements are built to the matching sentence
 above; or simple-statement templates go unused a cycle after shipping, in which case the cut was
 not small enough and they come out.
+
+## DNEXT - An opt-in family may carry a style rewrite held back as `unsafe:`
+
+**Decided.** Governs the shipped pack; does not change the engine.
+
+The pack's rule (rules/README.md, "Safe by design"; D117) is that a rewrite buying only
+readability cannot carry a caveat: it ships plain or not at all. `webmock` is the first family to
+bend it. Four of its rewrites (`default-body`, `default-headers`, `json-content-type`,
+`empty-to-return`) change something a test can observe -- a frozen body, a nil `Response#headers`,
+an added Content-Type, a 200 where WebMock raised -- and ship held back with that change as their
+`unsafe:` reason.
+
+**Why the exception is bounded.** The family is opt-in (D138), so `rewrite all` never reaches it,
+and within it `--unsafe` is a second, named choice. Each reason names one observable change that a
+reader can check against the code under test, run through real WebMock rather than argued. And
+the conversion is the one WebMock's maintainers made in their own specs (bblimke/webmock#1150), so
+the family follows a migration its upstream already chose rather than inventing a style.
+
+**What stays.** The safe rules in the family meet the full standard: no client can tell. The
+whole-call removal that a pattern cannot anchor (`default-response`) is a `review:` finding, not an
+unsafe rewrite, because there the risk is a silent shift of a response sequence with no single
+observable to name.
+
+*Reverses if:* a family's unsafe rules are passed `--unsafe` by reflex (the flag stops
+discriminating), or a reason proves to under-state its change on real code. Then those rules
+become findings, as D117 would have made them.

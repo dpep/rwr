@@ -407,7 +407,8 @@ The pack and its safety notes: [rules/README.md](../rules/README.md).
 `slop`, lints for shapes generated code leaves behind, is opt-in: `all` names
 it without running it, and `rwr check slop` runs it. Its findings are worth a
 look, not necessarily wrong: each says what makes it real, and none fails
-`check`.
+`check`. `webmock`, which tidies WebMock stubs, is opt-in too:
+`rwr check webmock spec/`.
 
 ## Gate a change in CI
 

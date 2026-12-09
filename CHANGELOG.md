@@ -26,7 +26,7 @@ checks every Ruby rewrite against the whole file before writing it.
   [`.` and `&.`](docs/writing-rules.md#-and-). Method designators write both, so renames reach `&.`
   call sites as before. In the shipped pack, `performance/pluck` no longer reports `x&.map(&:col)`.
 - **Opt-in families do not run under `all`.** `rwr check all` names them and leaves them out; run
-  one by name. `slop` is the first.
+  one by name: `slop` and `webmock`.
 - **`performance/possible-n-plus-one` no longer fails `check`.** It is a `review:` rule: it runs
   without `--unsafe` and its findings print as worth a look. A CI gate that relied on it needs
   another signal, such as the `review` field in `-j`.
@@ -83,6 +83,13 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`slop`, an opt-in family.** Its one rule, `slop/swallowed-rescue`, flags a broad rescue
   returning nil around a single no-argument call, where a misspelt method goes silent. See
   [the rule pack](rules/README.md#opt-in-families-slop).
+- **`webmock`, an opt-in family for WebMock stubs (webmock >= 3.19).** Run it by name over your
+  specs: `rwr check webmock spec/`. Without `--unsafe` it drops `status: 200` and `body: nil`, and
+  turns a hand-encoded JSON literal with a lone Content-Type into `to_return_json`, without
+  changing any response. With `--unsafe` it also drops `body: ""` and `headers: {}`, converts JSON
+  stubs that set no Content-Type, and gives a bare `to_return` (which raises when a request hits it)
+  `status: 200`. Each unsafe rule says what it changes. See
+  [the rule pack](rules/README.md#opt-in-families-webmock).
 - **A capture that holds a splat is written only where it spreads.** `$A` takes `*xs` (and in Ruby
   `**opts` or `key: 1`), so `f($A)` reaches every call. A template that writes it elsewhere, such as
   `x = $A`, refuses the file and names the capture. See
