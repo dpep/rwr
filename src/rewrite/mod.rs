@@ -1474,6 +1474,15 @@ fn structural_diff(
         return None;
     }
 
+    // Same shape, different name: the template may still be one of the
+    // pattern's children (`$S.with(*$W).done` -> `$S.with(*$W)`). Carried across
+    // as a subtree it keeps its bytes; aligned as a rename it re-renders.
+    if !atoms_correspond(pattern, template, prepared, t_prepared)
+        && let Some(edits) = unwrap_to_subtree(d, &p_kids, template, &x_kids, target)
+    {
+        return Some(edits);
+    }
+
     // A sequence placeholder stands for a *run* of target children, so the two
     // child lists need not be the same length. Without this, every rule using
     // `*$REST` or `**$REST` fell straight through to whole-node replacement --
@@ -2358,6 +2367,17 @@ mod tests {
         let out = apply(source.as_bytes(), &planned.edits);
         check(&parsed.node(), &out, &planned, template, &[])?;
         Ok(out)
+    }
+
+    /// A template that is the pattern's receiver keeps the receiver's bytes,
+    /// even when its method name differs from the call being dropped.
+    #[test]
+    fn unwrapping_to_a_receiver_keeps_its_layout() {
+        let source = "s.with(\n  headers: { \"A\" => \"b\" },\n).done(1)\n";
+        assert_eq!(
+            rewrite("$S.with(*$W).done(1)", "$S.with(*$W)", source).as_deref(),
+            Ok("s.with(\n  headers: { \"A\" => \"b\" },\n)\n")
+        );
     }
 
     /// A comment in the template is text the author wrote, so a template that

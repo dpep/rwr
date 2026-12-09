@@ -111,6 +111,8 @@ checks every Ruby rewrite against the whole file before writing it.
 
 ### Fixes
 
+- **A template that is the match's receiver keeps its layout.** `$S.with(*$W).done` rewritten to
+  `$S.with(*$W)` re-rendered a multi-line `with(...)` onto one line; it is now left as written.
 - **An `attr_*` rename carries its instance variable.** `attr_accessor :size` renamed to
   `:dimension` left `@size` behind, so `dimension` returned nil and `dimension=` wrote a variable
   nothing read, at exit 0 with nothing reported; `attr_reader` and `attr_writer` too. `@size` now
