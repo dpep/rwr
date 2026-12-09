@@ -3341,7 +3341,7 @@ leaves the rule with no hazard to name at all.
 ## D117 - A rewrite that can be silently wrong becomes a lint or leaves the pack
 **Decided.** Governs the shipped pack; does not change the engine.
 
-*Amended by DNEXT (a rewrite whose caveat can be named ships under `unsafe:`, loud or silent):*
+*Amended by D153 (a rewrite whose caveat can be named ships under `unsafe:`, loud or silent):*
 silence alone no longer makes a rewrite a lint. Precision and true positives still do.
 
 A hardening pass put fixtures on the five ActiveRecord performance rules and found seven cases
@@ -5134,7 +5134,7 @@ pytest, or a user's tree), at which point compound statements are built to the m
 above; or simple-statement templates go unused a cycle after shipping, in which case the cut was
 not small enough and they come out.
 
-## DNEXT - `scope: { last_link: }` says whether anything is called on the match
+## D152 - `scope: { last_link: }` says whether anything is called on the match
 
 **Decided.** Adds one `scope:` key; Ruby and Python.
 
@@ -5176,7 +5176,7 @@ the block's caller does with it, which rwr cannot see. So that predicate is not 
 or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
 cases and the two should be designed together.
 
-## DNEXT - A rewrite whose caveat can be named ships under `unsafe:`, loud or silent
+## D153 - A rewrite whose caveat can be named ships under `unsafe:`, loud or silent
 
 **Decided.** Governs the shipped pack; amends D117 and the pack README's "Safe by design".
 
