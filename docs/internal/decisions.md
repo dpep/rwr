@@ -3341,6 +3341,9 @@ leaves the rule with no hazard to name at all.
 ## D117 - A rewrite that can be silently wrong becomes a lint or leaves the pack
 **Decided.** Governs the shipped pack; does not change the engine.
 
+*Amended by DNEXT (a rewrite whose caveat can be named ships under `unsafe:`, loud or silent):*
+silence alone no longer makes a rewrite a lint. Precision and true positives still do.
+
 A hardening pass put fixtures on the five ActiveRecord performance rules and found seven cases
 where the rule changed what the program does. The interesting part was not the seven; it was that
 **six of them cannot be excluded by any predicate the rule language has**, so "narrow the pattern"
@@ -5173,28 +5176,48 @@ the block's caller does with it, which rwr cannot see. So that predicate is not 
 or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
 cases and the two should be designed together.
 
-## DNEXT - An opt-in family may carry a style rewrite held back as `unsafe:`
+## DNEXT - A rewrite whose caveat can be named ships under `unsafe:`, loud or silent
 
-**Decided.** Governs the shipped pack; does not change the engine.
+**Decided.** Governs the shipped pack; amends D117 and the pack README's "Safe by design".
 
-The pack's rule (rules/README.md, "Safe by design"; D117) is that a rewrite buying only
-readability cannot carry a caveat: it ships plain or not at all. `webmock` is the first family to
-bend it. Four of its rewrites (`default-body`, `default-headers`, `json-content-type`,
-`empty-to-return`) change something a test can observe -- a frozen body, a nil `Response#headers`,
-an added Content-Type, a 200 where WebMock raised -- and ship held back with that change as their
-`unsafe:` reason.
+**The rule, in one sentence: a rewrite whose behaviour change can be said in one sentence a reader
+can check against their code may ship under `unsafe:` -- held back unless `--unsafe`, its reason
+printed when it fires -- whether the change fails loud or silent, and whatever the rewrite buys.**
 
-**Why the exception is bounded.** The family is opt-in (D138), so `rewrite all` never reaches it,
-and within it `--unsafe` is a second, named choice. Each reason names one observable change that a
-reader can check against the code under test, run through real WebMock rather than argued. And
-the conversion is the one WebMock's maintainers made in their own specs (bblimke/webmock#1150), so
-the family follows a migration its upstream already chose rather than inventing a style.
+D117 drew the line at silence: loud-when-wrong stays a rewrite, silent-when-wrong becomes a lint.
+And the README let only a measured gain (speed) carry a caveat, so a rewrite buying tidiness had to
+be safe or absent. `webmock` is where both met real rules. `default-body` changes a body from
+frozen to fresh, `default-headers` changes what an `after_request` callback reads, and
+`json-content-type` adds a Content-Type that changes what HTTParty and Faraday parse. All three are
+silent and buy only tidiness, and each names its change exactly, run through real WebMock. A
+reader holding the reason can decide in a look whether their code mutates a body, reads a
+callback's headers or parses by content type; that is the work a lint would have asked of them at
+every site, done once for the run.
 
-**What stays.** The safe rules in the family meet the full standard: no client can tell. The
-whole-call removal that a pattern cannot anchor (`default-response`) is a `review:` finding, not an
-unsafe rewrite, because there the risk is a silent shift of a response sequence with no single
-observable to name.
+**The safeguard is disclosure.** The rule is held back by default, and its reason is printed
+beside the edits it made. Being loud is one way a change discloses itself; a sentence is another,
+and the more useful one, because it is there before the run rather than after the failure.
 
-*Reverses if:* a family's unsafe rules are passed `--unsafe` by reflex (the flag stops
-discriminating), or a reason proves to under-state its change on real code. Then those rules
-become findings, as D117 would have made them.
+**What stays from D117.**
+
+- **Precision is not disclosure.** A rule wrong at a high rate has a precision problem: a reason
+  printed at every site is noise, and a run where a third of the edits are wrong is not made safe
+  by saying so. `performance/pluck` (about a third of its sites on rails and mastodon name
+  something other than a column) stays a lint.
+- **No true positives, no rule.** `relation-count` stays deleted. A disclosed rewrite that is never
+  right buys nothing.
+- **Narrow before you disclose.** Where a `type:`, `type_not:` or `scope:` can make the change
+  impossible, the rule narrows instead. `--unsafe` is a seam, not a setting.
+
+**D117's other rules, re-read against this.** None is brought back in this change. `pluck` fails the
+precision test and stays a lint. `relation-count` fails the true-positive test and stays deleted.
+`possible-n-plus-one` proposes no rewrite at all, so the policy does not reach it. `sum` was
+already a disclosed rewrite and is unchanged. None of D117's would qualify now that did not before.
+Outside D117, `performance/reverse-each` would: its change is one sentence (the expression's value
+is the original order, not the reversed copy) and its nine discourse sites are all void. Its
+header argues against `unsafe:` on the grounds this record overturns; it is left as a finding
+until someone measures it again.
+
+*Reverses if:* `--unsafe` becomes a reflex (the held-back count grows until nobody reads the
+reasons), or a disclosed reason proves to under-state its change on real code. Then the rules
+admitted under this record go back to being findings, as D117 had them.

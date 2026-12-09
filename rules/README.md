@@ -75,17 +75,20 @@ it down and run it. If there is none, the rule ships plain, and running it needs
 no judgement from anyone. `style/return-nil`, `style/inverse-any`,
 `rspec/redundant-stub-return`.
 
-**If there is, does the rewrite buy something measured?** A performance win can
-carry a caveat, because the caveat is checkable and the gain is real: `sum` has a
-fast path for numerics, `exists?` stops a query returning rows nobody counts.
-That is what `unsafe:` is for, and `--unsafe` is a seam rather than a setting —
-the intended exit is to narrow the rule with a `type:` receiver until it is safe,
-not to keep passing the flag.
+**If there is, can you name it?** A rewrite whose behaviour change can be said in
+one sentence a reader can check against their code ships under `unsafe:`: held
+back unless `--unsafe`, its reason printed when it fires. That holds whether the
+change is loud or silent, and whether the rewrite buys speed (`sum`, `exists?`)
+or only tidiness (the `webmock` family). The disclosure is the safeguard, not the
+size of the gain. `--unsafe` is still a seam rather than a setting: where a
+`type:` receiver or a `scope:` can narrow a rule until the change cannot happen,
+narrow it.
 
-**A preference about how code reads buys nothing measured**, so it cannot carry a
-caveat. There is no amount of tidier that pays for a `NoMethodError`, and a style
-rewrite that can change behaviour has no version of itself that belongs in a pack
-other people run over code they have not read.
+**Disclosure does not fix a rule that is usually wrong.** A rule wrong at a high
+rate has a precision problem, and a caveat printed at every site is a caveat
+nobody reads: `performance/pluck`'s receivers name something other than a column
+at about a third of its sites, so it stays a lint. A rule with no true positives
+is deleted, whatever it could disclose.
 
 The pack is therefore smaller than the set of rewrites that are usually right,
 deliberately. Usually-right is what your own rules directory is for, where you
