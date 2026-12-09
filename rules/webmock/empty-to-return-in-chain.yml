@@ -1,0 +1,30 @@
+# A bare `to_return` with something called on it: the crash `empty-to-return`
+# fixes, in the one place it cannot fix it by deleting the call. A following
+# `.times(n)` would move to the response before it, or raise at declaration if
+# there is none, and `.then` is usually followed by the response that was meant
+# to come second. Which response the empty one should have been is the test's
+# to say, so this is reported, and fails `check`: the stub is broken.
+- description: >-
+    `to_return` with no response raises NoMethodError when a request hits it;
+    give it the response it should be, or remove it and what it chains into.
+  match: "$S.to_return"
+  scope: { last_link: false }
+  tests:
+    - input: |
+        stub.to_return.times(2).then.to_return(status: 500)
+        stub.to_return.then.to_return(status: 500)
+      finds: 2
+    - input: |
+        stub.to_return(status: 201).then.to_return(status: 500)
+        stub.to_return
+      finds: 0
+
+- description: >-
+    `to_return` with no response raises NoMethodError when a request hits it;
+    give it the response it should be, or remove it and what it chains into.
+  match: "$S.to_return([])"
+  scope: { last_link: false }
+  tests:
+    - input: |
+        stub.to_return([]).then.to_return(status: 500)
+      finds: 1

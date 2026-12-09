@@ -90,8 +90,9 @@ checks every Ruby rewrite against the whole file before writing it.
   specs: `rwr check webmock spec/`. Without `--unsafe` it drops `status: 200` and `body: nil`, and
   turns a hand-encoded JSON literal with a lone Content-Type into `to_return_json`, without
   changing any response. With `--unsafe` it also drops `body: ""` and `headers: {}`, converts JSON
-  stubs that set no Content-Type, and gives a bare `to_return` (which raises when a request hits it)
-  `status: 200`. Each unsafe rule says what it changes. See
+  stubs that set no Content-Type, deletes an all-default `to_return` at the end of a bare
+  `stub_request(...)` chain, and deletes a bare `to_return` (which raises when a request hits it)
+  at the end of a chain. Each unsafe rule says what it changes. See
   [the rule pack](rules/README.md#opt-in-families-webmock).
 - **A capture that holds a splat is written only where it spreads.** `$A` takes `*xs` (and in Ruby
   `**opts` or `key: 1`), so `f($A)` reaches every call. A template that writes it elsewhere, such as

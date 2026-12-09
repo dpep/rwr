@@ -4,90 +4,152 @@
 #
 #   stub_request(:get, url)
 #   stub_request(:get, url).to_return(status: 200)
-#   stub_request(:get, url).to_return(status: 200, body: "", headers: {})
 #   stub_request(:get, url).to_return({})
 #
-# Removing the call is right only outside a sequence, and that is what a
-# pattern cannot see. `to_return` appends to the stub's responses:
+# Removing the call is right only when the stub has no other response, because
+# `to_return` appends to a sequence:
 #
 #   stub.to_return(status: 200).then.to_return(status: 500)  -> 200, then 500
 #   stub.then.to_return(status: 500)                         -> 500, then 500
 #
-# The sequence can follow the call (`.then`, `.times`, another `to_return`,
-# `to_raise`, `to_timeout`) or precede it, on the same chain or on a variable
-# holding the stub. rwr's Ruby patterns match an expression wherever it occurs,
-# including as the receiver of a further call, so "the last link of a chain
-# whose receiver is a bare `stub_request(...)`" cannot be written. That is an
-# engine gap, not a judgment call, and until it closes this is a `review:`
-# finding rather than a rewrite.
+# So the call goes only where the chain shows there is no other: its receiver
+# is `stub_request(...)`, optionally `.with(...)`, so nothing came before, and
+# it is the last link (`last_link: true`), so nothing comes after. The sites
+# this leaves are `sequence-default-response`'s, a review.
 #
-# The keys themselves are `default-keys`, `default-body` and `default-headers`;
-# they never empty a call, so what they leave behind lands here.
-- description: Every key restates the default response.
-  review: >-
-    Real when the stub has no other response: then the call can go, and the
-    stub still answers 200 with an empty body. Not when it is part of a
-    sequence (a `.then`, `.times`, `to_return`, `to_raise` or `to_timeout` on
-    the same stub, before or after it), where it is a deliberate 200 and
-    removing it shifts every later response; nor when the test asserts the
-    value it states.
-  match: "$S.to_return(status: 200)"
+# What the chain cannot show is a stub kept in a variable or a `let` and given
+# responses later (`stub.to_return(status: 500)` in another statement). Those
+# would now answer first instead of second. That is the caveat, and why this is
+# `unsafe:`; on discourse and mastodon no all-default stub is extended that way.
+# `body: ""` and `headers: {}` carry their own small differences too, the ones
+# `default-body` and `default-headers` name.
+#
+# Single keys only: `default-keys` (and, with `--unsafe`, `default-body` and
+# `default-headers`) run first and reduce a call to its last key.
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: &why >-
+    If the stub is kept and given responses later, they now answer from the
+    first request rather than after this 200. Dropping `body: ""` unfreezes the
+    body, and dropping `headers: {}` gives an `after_request` callback nil.
+  match: "stub_request(*$A).to_return(status: 200)"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A)"
   tests:
     - input: |
         stub_request(:get, url).to_return(status: 200)
-        stub_request(:get, url).to_return(status: 200).then.to_return(status: 500)
-      finds: 2
+      output: |
+        stub_request(:get, url)
     - input: |
-        stub.to_return(status: 201)
-      finds: 0
+        stub_request(
+          :head,
+          url,
+        ).to_return(status: 200)
+      output: |
+        stub_request(
+          :head,
+          url,
+        )
 
-- description: Every key restates the default response.
-  review: >-
-    Real when the stub has no other response: then the call can go, and the
-    stub still answers 200 with an empty body. Not when it is part of a
-    sequence (a `.then`, `.times`, `to_return`, `to_raise` or `to_timeout` on
-    the same stub, before or after it), where it is a deliberate 200 and
-    removing it shifts every later response; nor when the test asserts the
-    value it states.
-  match: "$S.to_return(body: $V)"
+    # A sequence, before or after, keeps it.
+    - input: |
+        stub_request(:get, url).to_return(status: 200).then.to_return(status: 500)
+        stub_request(:get, url).to_return(status: 200).times(2)
+        stub_request(:get, url).to_timeout.then.to_return(status: 200)
+        stub.to_return(status: 200)
+      unchanged: true
+
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).with(*$W).to_return(status: 200)"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A).with(*$W)"
+  tests:
+    - input: |
+        stub_request(:get, url).with(headers: { "X" => "1" }).to_return(status: 200)
+      output: |
+        stub_request(:get, url).with(headers: { "X" => "1" })
+    - input: |
+        stub =
+          stub_request(:post, url).with(
+            headers: { "A" => "b" },
+          ).to_return(status: 200)
+      output: |
+        stub =
+          stub_request(:post, url).with(
+            headers: { "A" => "b" },
+          )
+    - input: |
+        stub_request(:get, url).with { |r| true }.to_return(status: 200)
+      unchanged: true
+
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).to_return(body: $V)"
   where:
     $V: { value: ['""', nil] }
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A)"
   tests:
     - input: |
-        stub.to_return(body: "")
-        stub.to_return(body: nil)
-      finds: 2
-    - input: |
-        stub.to_return(body: "x")
-      finds: 0
+        stub_request(:get, url).to_return(body: "")
+        stub_request(:get, url).to_return(body: nil)
+      output: |
+        stub_request(:get, url)
+        stub_request(:get, url)
 
-- description: Every key restates the default response.
-  review: >-
-    Real when the stub has no other response: then the call can go, and the
-    stub still answers 200 with an empty body. Not when it is part of a
-    sequence (a `.then`, `.times`, `to_return`, `to_raise` or `to_timeout` on
-    the same stub, before or after it), where it is a deliberate 200 and
-    removing it shifts every later response; nor when the test asserts the
-    value it states.
-  match: "$S.to_return(headers: {})"
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).with(*$W).to_return(body: $V)"
+  where:
+    $V: { value: ['""', nil] }
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A).with(*$W)"
   tests:
     - input: |
-        stub.to_return(headers: {})
-      finds: 1
+        stub_request(:post, url).with(body: "x").to_return(body: "")
+      output: |
+        stub_request(:post, url).with(body: "x")
 
-- description: Every key restates the default response.
-  review: >-
-    Real when the stub has no other response: then the call can go, and the
-    stub still answers 200 with an empty body. Not when it is part of a
-    sequence (a `.then`, `.times`, `to_return`, `to_raise` or `to_timeout` on
-    the same stub, before or after it), where it is a deliberate 200 and
-    removing it shifts every later response; nor when the test asserts the
-    value it states.
-  match: "$S.to_return({})"
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).to_return(headers: {})"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A)"
   tests:
     - input: |
-        stub.to_return({})
-      finds: 1
+        stub_request(:get, url).to_return(headers: {})
+      output: |
+        stub_request(:get, url)
+
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).with(*$W).to_return(headers: {})"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A).with(*$W)"
+  tests:
     - input: |
-        stub.to_return({ status: 500 })
-      finds: 0
+        stub_request(:get, url).with(query: q).to_return(headers: {})
+      output: |
+        stub_request(:get, url).with(query: q)
+
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).to_return({})"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A)"
+  tests:
+    - input: |
+        stub_request(:get, url).to_return({})
+      output: |
+        stub_request(:get, url)
+
+- description: The `to_return` restates the default response; the stub gives it without one.
+  unsafe: *why
+  match: "stub_request(*$A).with(*$W).to_return({})"
+  scope: { last_link: true }
+  rewrite: "stub_request(*$A).with(*$W)"
+  tests:
+    - input: |
+        stub_request(:get, url).with(query: q).to_return({})
+      output: |
+        stub_request(:get, url).with(query: q)

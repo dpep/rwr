@@ -11,41 +11,57 @@
 # request raises too. A later WebMock raises ArgumentError at declaration
 # instead ([bblimke/webmock#1152](https://github.com/bblimke/webmock/pull/1152)).
 #
-# The rewrite gives that sequence the default response, `status: 200`, in
-# place. Deleting the call instead would be wrong in two places: a following
-# `.times(n)` would then apply to the response before it, or raise at
-# declaration if there is none, and the request it now answers would get the
-# next response rather than the default. In place, only the requests that
-# raised get a different answer.
+# Deleting the call removes the empty sequence. Only the requests that raised
+# get a different answer: the responses before it are untouched, and a request
+# that reached it now gets the one before it repeated, or the default 200 if
+# there is none. That holds wherever it sits in the chain, with one exception:
+# a following `.times(n)` would move to the response before it, or raise at
+# declaration if there is none. So the call is deleted only as the last link
+# (`last_link: true`), and a bare `to_return` with anything called on it is
+# reported instead, by the finding rules below.
 #
-# That is still a change, so `unsafe:`. A spec that passed *because* the request
-# raised (code under test rescuing StandardError around an HTTP call) now sees
-# a 200 with an empty body. Whether `status: 200` is what was meant, or whether
-# the stub should go, is `default-response`'s question once this has run.
+# Still a change, so `unsafe:`. A spec that passed *because* the request raised
+# (code under test rescuing StandardError around an HTTP call) now sees a 200.
 #
 # A block is the response (`to_return { |req| ... }`), and is not matched.
+#
+# `.then` returns the stub and does nothing else, so a `.then` left dangling
+# by the deletion goes with it.
 - description: '`to_return` with no response raises NoMethodError when a request hits it.'
   unsafe: >-
     A request that reached this stub raised NoMethodError from inside WebMock;
-    it now gets a 200 with an empty body. Code that rescues around the request
-    behaves differently.
+    it now gets the response before it, or a 200 with an empty body. Code that
+    rescues around the request behaves differently.
+  match: "$S.then.to_return"
+  scope: { last_link: true }
+  rewrite: "$S"
+  tests:
+    - input: |
+        stub.to_return(status: 404).then.to_return
+      output: |
+        stub.to_return(status: 404)
+
+- description: '`to_return` with no response raises NoMethodError when a request hits it.'
+  unsafe: >-
+    A request that reached this stub raised NoMethodError from inside WebMock;
+    it now gets the response before it, or a 200 with an empty body. Code that
+    rescues around the request behaves differently.
   match: "$S.to_return"
-  rewrite: "$S.to_return(status: 200)"
+  scope: { last_link: true }
+  rewrite: "$S"
   tests:
     - input: |
         stub_request(:get, url).to_return
-      output: |
-        stub_request(:get, url).to_return(status: 200)
-    - input: |
         stub_request(:get, url).to_return()
       output: |
-        stub_request(:get, url).to_return(status: 200)
+        stub_request(:get, url)
+        stub_request(:get, url)
 
-    # In a sequence it is fixed in place, so `.times` keeps its target.
+    # Before it in the chain is fine: only the requests that raised change.
     - input: |
-        stub.to_return.times(2).then.to_return(status: 500)
+        stub.to_return(status: 404).to_return
       output: |
-        stub.to_return(status: 200).times(2).then.to_return(status: 500)
+        stub.to_return(status: 404)
 
     - input: |
         stub.to_return { |request| { body: request.body } }
@@ -56,15 +72,16 @@
 - description: '`to_return` with no response raises NoMethodError when a request hits it.'
   unsafe: >-
     A request that reached this stub raised NoMethodError from inside WebMock;
-    it now gets a 200 with an empty body. Code that rescues around the request
-    behaves differently.
+    it now gets the response before it, or a 200 with an empty body. Code that
+    rescues around the request behaves differently.
   match: "$S.to_return([])"
-  rewrite: "$S.to_return(status: 200)"
+  scope: { last_link: true }
+  rewrite: "$S"
   tests:
     - input: |
         stub.to_return([])
       output: |
-        stub.to_return(status: 200)
+        stub
     - input: |
         stub.to_return([{ status: 500 }])
       unchanged: true

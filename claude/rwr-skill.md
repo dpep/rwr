@@ -76,7 +76,7 @@ restricts a run.
 other's files. A rule file runs on Python only with `lang: python` -- a rule
 without it is Ruby and never touches `.py`. Python rules take `match:`,
 `rewrite:` (one expression; no deletion), `where:` `name:`/`name_not:`/`prefix:`/`value:`
-(Python literals), `tests:`, `unsafe:`, `review:`; Ruby-semantic keys (`type:`, `scope:`,
+(Python literals), `scope:` `last_link:`, `tests:`, `unsafe:`, `review:`; Ruby-semantic keys (`type:`, other `scope:` keys,
 `is:`, `method:` ...) exit 3. A refusal (exit 5) is the tool working: it
 refuses keyword arguments matched out of order, a comment the template would
 drop, and quotes or newlines inside an f-string. In a mixed tree, an inline
@@ -429,7 +429,8 @@ travel with the element on their line; one that could describe either neighbour
 refuses rather than guessing.
 
 And `scope:` constrains the match as a whole — `inside: Account`,
-`singleton: true`, `subclasses: true`.
+`singleton: true`, `subclasses: true`, and `last_link: true` (nothing is called on
+the match: no `.`, `&.` or `[` follows it; `false` for the reverse).
 
 A file may hold one rule or a list; a list applies in order, each rule seeing
 the last one's output. Point `rwr` at a directory to run all of them.

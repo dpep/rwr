@@ -1,0 +1,61 @@
+# The all-default `to_return` calls `default-response` leaves alone: one in a
+# sequence (something before or after it on the chain), on a receiver that is
+# not a bare `stub_request(...)` (a variable, a helper, `.with` taking a block),
+# or every site when that unsafe rule is held back. In a sequence the call is a
+# deliberate 200, and removing it shifts every later response:
+#
+#   stub.to_return(status: 200).then.to_return(status: 500)  -> 200, then 500
+#   stub.then.to_return(status: 500)                         -> 500, then 500
+#
+# Named to sort after `default-response`, so under `--unsafe` it sees only what
+# that rule left.
+- description: Every key restates the default response.
+  review: &why >-
+    Real when the stub has no other response: then the call can go, and the
+    stub still answers 200 with an empty body. Not when it is part of a
+    sequence (a `.then`, `.times`, `to_return`, `to_raise` or `to_timeout` on
+    the same stub, before or after it), where it is a deliberate 200 and
+    removing it shifts every later response; nor when the test asserts the
+    value it states.
+  match: "$S.to_return(status: 200)"
+  tests:
+    - input: |
+        stub.to_return(status: 200)
+        stub_request(:get, url).to_return(status: 200).then.to_return(status: 500)
+      finds: 2
+    - input: |
+        stub.to_return(status: 201)
+      finds: 0
+
+- description: Every key restates the default response.
+  review: *why
+  match: "$S.to_return(body: $V)"
+  where:
+    $V: { value: ['""', nil] }
+  tests:
+    - input: |
+        stub.to_return(body: "")
+        stub.to_return(body: nil)
+      finds: 2
+    - input: |
+        stub.to_return(body: "x")
+      finds: 0
+
+- description: Every key restates the default response.
+  review: *why
+  match: "$S.to_return(headers: {})"
+  tests:
+    - input: |
+        stub.to_return(headers: {})
+      finds: 1
+
+- description: Every key restates the default response.
+  review: *why
+  match: "$S.to_return({})"
+  tests:
+    - input: |
+        stub.to_return({})
+      finds: 1
+    - input: |
+        stub.to_return({ status: 500 })
+      finds: 0

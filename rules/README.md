@@ -371,39 +371,43 @@ frozenness, headers in order, Faraday's JSON middleware and what an
 | `default-body` | drops `body: ""` | unsafe: a frozen body becomes a fresh one |
 | `default-headers` | drops `headers: {}` from `to_return` | unsafe: `after_request` sees nil, not `{}` |
 | `json-content-type` | the JSON conversion with no Content-Type, or with other headers | unsafe: adds `application/json`, which changes what HTTParty and Faraday parse |
-| `empty-to-return` | bare `to_return` / `to_return([])` to `to_return(status: 200)` | unsafe: a request that raised now gets a 200 |
+| `default-response` | deletes a `to_return` whose every key is a default, on a bare `stub_request(...)`, as the last link | unsafe: a stub kept and given responses later now answers with them first |
+| `sequence-default-response` | flags the all-default `to_return` calls `default-response` leaves | review |
+| `empty-to-return` | deletes a bare `to_return` / `to_return([])` that is the last link | unsafe: a request that raised now gets the response before it, or a 200 |
+| `empty-to-return-in-chain` | flags a bare `to_return` with something called on it | finding |
 | `empty-to-return-json` | flags bare `to_return_json` | finding |
-| `default-response` | flags a `to_return` whose every key is a default | review |
-
-The unsafe rules are style rewrites with a caveat, which the rest of the pack
-does not allow (see [Safe by design](#safe-by-design)). They are here because
-the family is opt-in, `--unsafe` is a second choice within it, and each reason
-names one observable change you can check against the code under test.
 
 A rule that drops a key never drops the last one: a bare `to_return` raises
 NoMethodError when a request reaches it. Bodies must be literals because
 `to_return_json` passes a String through unencoded, so `payload.to_json` cannot
 be converted when `payload` might be one.
 
-**Removing a whole `to_return` is a review, not a rewrite.** A `to_return` adds
-to the stub's response sequence, so `to_return(status: 200).then.to_return(status: 500)`
-answers 200 then 500, and without the first call 500 every time. The rewrite
-would be safe only at the last link of a chain whose receiver is a bare
-`stub_request(...)`, and a Ruby pattern matches an expression wherever it
-occurs, including as the receiver of a further call. That gap is the engine's;
-`default-response` reports the sites and says how to judge one.
+**Deleting a whole `to_return` reads the chain.** A `to_return` adds to the
+stub's response sequence, so `to_return(status: 200).then.to_return(status: 500)`
+answers 200 then 500, and without the first call 500 every time. The deleting
+rules use [`last_link: true`](../docs/writing-rules.md#last_link), so nothing
+called after the `to_return` is lost, and `default-response` also requires the
+receiver to be a bare `stub_request(...)` (optionally `.with(...)`), so nothing
+came before it. What the chain cannot show is a stub kept in a variable and
+extended in another statement; that is `default-response`'s `unsafe:` reason.
 
 Sites on the specs of discourse and mastodon (both on webmock 3.26.2),
-2026-12-08; safe rules from a run without `--unsafe`:
+2026-12-09; safe rules from a run without `--unsafe`, the rest with it:
 
 | rule | discourse | mastodon |
 |---|---|---|
 | `default-keys` | 361 | 92 |
 | `encode-json` | 0 | 5 |
-| with `--unsafe`: `default-body` | 94 | 11 |
-| with `--unsafe`: `default-headers` | 55 | 5 |
-| with `--unsafe`: `json-content-type` | 34 | 3 |
-| `default-response` (review) | 36 | 25 |
+| `default-body` | 94 | 11 |
+| `default-headers` | 55 | 5 |
+| `json-content-type` | 34 | 3 |
+| `default-response` | 58 | 28 |
+| `sequence-default-response` (review) | 3 | 1 |
+| `empty-to-return`, `-in-chain`, `-json` | 0 | 0 |
+
+The four `default-response` leaves are all `.with { |req| ... }` receivers: a
+request matcher written as a block, which the rule does not spell out. None of
+the 86 sites it deletes is a stub extended later.
 
 ## What is not here, and why
 
