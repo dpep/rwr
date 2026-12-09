@@ -327,7 +327,13 @@ impl Engine {
         for (index, (rule, c)) in self.rules.iter().zip(&self.compiled).enumerate() {
             let step: Result<Option<rewrite::Planned>, rewrite::Refusal> = {
                 let src = current.as_str();
-                let (hits, declined) = matcher::hits(&c.pattern, &parsed, &c.checks, explain);
+                let (hits, declined) = matcher::hits_where(
+                    &c.pattern,
+                    &parsed,
+                    &c.checks,
+                    rule.scope.last_link,
+                    explain,
+                );
                 for r in declined {
                     let (line, col) = line_col(origin.map(r.range.start().to_usize(), false));
                     rejections.push(Rejection {

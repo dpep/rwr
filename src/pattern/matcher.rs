@@ -69,6 +69,8 @@ pub(crate) struct Match<'pr> {
     /// visible assignment. Provenance, not resolution: it is what lets a report
     /// say the match rested on a declared contract rwr cannot check.
     pub sig_locals: HashSet<String>,
+    /// Something is called on the match: a `.`, `&.` or `[` follows it.
+    pub chained: bool,
 }
 
 /// The identifier a node reads, when it is a bare name reference.
@@ -958,6 +960,10 @@ pub(crate) enum ScopeMiss {
     NotBacked {
         name: String,
     },
+    /// `last_link:` wanted, and the match was (`true`) or was not chained.
+    LastLink {
+        wanted: bool,
+    },
 }
 
 /// Which constraint declined the binding, and what it saw.
@@ -1084,6 +1090,11 @@ pub(crate) fn verdict(
             .is_some_and(|class| hierarchy.extends_itself(&class))
     {
         return Verdict::WrongScope(ScopeMiss::Singleton { wanted });
+    }
+    if let Some(wanted) = scope.last_link
+        && found.chained == wanted
+    {
+        return Verdict::WrongScope(ScopeMiss::LastLink { wanted });
     }
 
     for (key, constraint) in constraints {
@@ -2174,6 +2185,7 @@ pub(crate) fn search_explaining<'pr>(
         sig_locals: HashSet::new(),
         singleton: false,
         self_is: SelfIs::Body,
+        chained: false,
         out: Vec::new(),
         rejections: Vec::new(),
     };
@@ -2214,6 +2226,7 @@ impl Verdict {
             Verdict::WrongScope(ScopeMiss::Singleton { .. }) => "singleton",
             Verdict::WrongScope(ScopeMiss::NotInstance { .. }) => "instance",
             Verdict::WrongScope(ScopeMiss::NotBacked { .. }) => "backing",
+            Verdict::WrongScope(ScopeMiss::LastLink { .. }) => "last_link",
             Verdict::BadBinding { miss, .. } => match miss {
                 ConstraintMiss::Name { .. } => "name",
                 ConstraintMiss::NameNot { .. } => "name_not",
@@ -2275,6 +2288,14 @@ impl Verdict {
             Verdict::WrongScope(ScopeMiss::NotBacked { name }) => {
                 format!("no `attr_*` this rename moves declares `{name}`")
             }
+            Verdict::WrongScope(ScopeMiss::LastLink { wanted }) => format!(
+                "needs `last_link: {wanted}`, found {}",
+                if *wanted {
+                    "a call on the match after it"
+                } else {
+                    "nothing called on the match"
+                }
+            ),
             Verdict::BadBinding { miss, .. } => match miss {
                 ConstraintMiss::Name { actual, allowed } => match actual {
                     Some(a) => format!("`{a}` is not one of {}", allowed.join(", ")),
@@ -2402,6 +2423,35 @@ pub(crate) struct Rejection {
     pub bound: Option<(usize, usize)>,
 }
 
+/// The child something is called on: a receiver followed by `.`, `&.` or `::`,
+/// or one indexed with `[`. An operator (`a + b`, `!a`) is a call in Ruby but
+/// not a link, which is what keeps `last_link:` the same in Python.
+fn called_on<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
+    if let Some(call) = node.as_call_node() {
+        let name = call.name();
+        let index = matches!(name.as_slice(), b"[]" | b"[]=");
+        return call
+            .receiver()
+            .filter(|_| index || call.call_operator_loc().is_some());
+    }
+    match node {
+        Node::CallOperatorWriteNode { .. } => node.as_call_operator_write_node()?.receiver(),
+        Node::CallAndWriteNode { .. } => node.as_call_and_write_node()?.receiver(),
+        Node::CallOrWriteNode { .. } => node.as_call_or_write_node()?.receiver(),
+        Node::IndexOperatorWriteNode { .. } => node.as_index_operator_write_node()?.receiver(),
+        Node::IndexAndWriteNode { .. } => node.as_index_and_write_node()?.receiver(),
+        Node::IndexOrWriteNode { .. } => node.as_index_or_write_node()?.receiver(),
+        Node::CallTargetNode { .. } => Some(node.as_call_target_node()?.receiver()),
+        Node::IndexTargetNode { .. } => Some(node.as_index_target_node()?.receiver()),
+        _ => None,
+    }
+}
+
+fn span(node: &Node<'_>) -> (usize, usize) {
+    let at = node.location();
+    (at.start_offset(), at.end_offset())
+}
+
 /// Everything the walk carries down the tree and mutates as it goes.
 struct WalkState<'pr> {
     /// Enclosing class and module names, outermost first.
@@ -2413,6 +2463,8 @@ struct WalkState<'pr> {
     /// Inside `def self.x` or `class << self`, which decides what `self` means.
     singleton: bool,
     self_is: SelfIs,
+    /// Something is called on the node being walked (`Match::chained`).
+    chained: bool,
     out: Vec<Match<'pr>>,
     rejections: Vec<Rejection>,
 }
@@ -2451,6 +2503,7 @@ fn walk<'pr>(
             self_is: state.self_is,
             locals: state.locals.clone(),
             sig_locals: state.sig_locals.clone(),
+            chained: state.chained,
         };
         match verdict(
             &candidate,
@@ -2606,9 +2659,18 @@ fn walk<'pr>(
     let outer_singleton = std::mem::replace(&mut state.singleton, inner_singleton);
     let inner_self = state.self_is.inside(target);
     let outer_self = std::mem::replace(&mut state.self_is, inner_self);
-    for child in generated::children(target) {
-        walk(pattern, &child, prepared, criteria, state);
+    let called_on = called_on(target).map(|n| span(&n));
+    let see_through = state.chained && target.as_parentheses_node().is_some()
+        || state.chained && target.as_statements_node().is_some();
+    let outer_chained = state.chained;
+    let children = generated::children(target);
+    let last = children.last().map(span);
+    for child in &children {
+        state.chained =
+            called_on == Some(span(child)) || (see_through && last == Some(span(child)));
+        walk(pattern, child, prepared, criteria, state);
     }
+    state.chained = outer_chained;
     state.self_is = outer_self;
     state.singleton = outer_singleton;
 
@@ -2691,6 +2753,53 @@ mod tests {
             sigs: &sigs,
         };
         search(&p_root, &t_result.node(), &prepared, &criteria).len()
+    }
+
+    /// `last_link: true` admits a match nothing is called on; `false` the rest.
+    #[test]
+    fn last_link_tells_a_chain_end_from_a_receiver() {
+        let last = "match: $S.to_return\nscope: { last_link: true }\n";
+        let inner = "match: $S.to_return\nscope: { last_link: false }\n";
+        let cases = [
+            // (source, is a last link)
+            ("s.to_return\n", true),
+            ("x = s.to_return\n", true),
+            ("f(s.to_return)\n", true),
+            ("s.to_return.then\n", false),
+            ("s.to_return&.then\n", false),
+            ("s.to_return[0]\n", false),
+            ("s.to_return.times(2)\n", false),
+            ("s\n  .to_return\n  .then\n", false),
+            ("s.to_return.x = 1\n", false),
+            ("s.to_return.x ||= 1\n", false),
+            ("s.to_return[0] += 1\n", false),
+            ("(s.to_return).then\n", false),
+            // An operator is a call in Ruby, not a link: Python agrees.
+            ("s.to_return + 1\n", true),
+            ("!s.to_return\n", true),
+            // `do ... end` binds to the outermost call, `f`, and `s.to_return`
+            // is its argument, not its receiver.
+            ("f s.to_return do\nend\n", true),
+        ];
+        for (src, is_last) in cases {
+            assert_eq!(
+                applied(last, src),
+                usize::from(is_last),
+                "last_link: true on {src:?}"
+            );
+            assert_eq!(
+                applied(inner, src),
+                usize::from(!is_last),
+                "last_link: false on {src:?}"
+            );
+        }
+    }
+
+    /// The inner link of a chain is a receiver; the outer one is not.
+    #[test]
+    fn last_link_picks_the_outer_of_two_matches_in_one_chain() {
+        let last = "match: $S.then\nscope: { last_link: true }\n";
+        assert_eq!(applied(last, "s.then.then\n"), 1);
     }
 
     fn matches(pattern: &str, source: &str) -> usize {

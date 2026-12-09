@@ -8016,6 +8016,48 @@ fn a_review_finding_says_why_and_does_not_fail_check() {
     assert!(findings[1].get("review").is_none(), "{doc}");
 }
 
+// ------------------------------------------------------------- last_link
+
+/// `scope: { last_link: true }` rewrites only the call nothing is called on,
+/// and `-e` says why the other was declined.
+#[test]
+fn last_link_rewrites_only_the_end_of_a_chain() {
+    let dir = files(&[
+        (
+            "drop.yml",
+            "match: $S.to_return\nscope: { last_link: true }\nrewrite: $S\n",
+        ),
+        ("a_spec.rb", "s.to_return\nt.to_return.times(2)\n"),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "drop.yml"), &arg(&dir, "a_spec.rb")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a_spec.rb"), "s\nt.to_return.times(2)\n");
+
+    let out = rwr(&[
+        "check",
+        &arg(&dir, "drop.yml"),
+        &arg(&dir, "a_spec.rb"),
+        "-e",
+    ]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
+    assert!(text.contains("last_link"), "{text}");
+}
+
+/// The same key in a Python rule, where `.` and `[` are the links too.
+#[test]
+fn a_python_rule_takes_last_link() {
+    let dir = files(&[
+        (
+            "drop.yml",
+            "lang: python\nmatch: $S.done()\nscope: { last_link: true }\nrewrite: $S.finish()\n",
+        ),
+        ("a.py", "s.done()\nt.done().then()\n"),
+    ]);
+    let out = rwr(&["rewrite", &arg(&dir, "drop.yml"), &arg(&dir, "a.py")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "a.py"), "s.finish()\nt.done().then()\n");
+}
+
 /// `review:` is language-neutral: a Python rule takes it as a Ruby one does.
 #[test]
 fn a_python_rule_takes_review() {

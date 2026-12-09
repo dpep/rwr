@@ -83,6 +83,9 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`slop`, an opt-in family.** Its one rule, `slop/swallowed-rescue`, flags a broad rescue
   returning nil around a single no-argument call, where a misspelt method goes silent. See
   [the rule pack](rules/README.md#opt-in-families-slop).
+- **`scope: { last_link: true }` matches only where nothing is called on the match**: no `.`,
+  `&.` or `[` follows it. `false` means something is. It works in Ruby and Python rules. See
+  [`last_link:`](docs/writing-rules.md#last_link).
 - **`webmock`, an opt-in family for WebMock stubs (webmock >= 3.19).** Run it by name over your
   specs: `rwr check webmock spec/`. Without `--unsafe` it drops `status: 200` and `body: nil`, and
   turns a hand-encoded JSON literal with a lone Content-Type into `to_return_json`, without

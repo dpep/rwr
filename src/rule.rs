@@ -539,6 +539,12 @@ pub(crate) struct Scope {
     #[serde(default)]
     pub subclasses: Option<bool>,
 
+    /// `true`: nothing is called on the match -- no `.`, `&.` or `[` follows
+    /// it. `false`: something is. Operators do not count, so Ruby and Python
+    /// agree; parentheses are transparent.
+    #[serde(default)]
+    pub last_link: Option<bool>,
+
     /// The match is the instance variable an `attr_*` macro reads or writes,
     /// so it moves only where the rename moves such a macro (D149). Not a key
     /// a rule file can reach: the designator is the only thing that asks it.
@@ -877,6 +883,7 @@ impl MethodRename {
             singleton: None,
             subclasses: Some(true),
             backing: None,
+            last_link: None,
         };
         let receiver = || {
             let mut c = HashMap::new();
@@ -908,6 +915,7 @@ impl MethodRename {
             singleton: Some(singleton),
             subclasses: Some(true),
             backing: None,
+            last_link: None,
         };
         let definitions = match kind {
             Kind::Instance => vec![Rule {
@@ -1238,6 +1246,7 @@ impl MethodRename {
                     singleton: Some(kind == Kind::Class),
                     subclasses: Some(true),
                     backing: None,
+                    last_link: None,
                 },
                 ..Default::default()
             });

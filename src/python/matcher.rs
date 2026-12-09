@@ -324,10 +324,23 @@ pub(crate) fn hits<'t>(
     checks: &[Option<Check>],
     explain: bool,
 ) -> (Vec<Hit<'t>>, Vec<Rejected>) {
+    hits_where(pattern, parsed, checks, None, explain)
+}
+
+/// [`hits`], keeping only matches whose chain position is `last_link:`.
+pub(crate) fn hits_where<'t>(
+    pattern: &Pattern,
+    parsed: &'t Parsed<ModModule>,
+    checks: &[Option<Check>],
+    last_link: Option<bool>,
+    explain: bool,
+) -> (Vec<Hit<'t>>, Vec<Rejected>) {
     let mut search = Search {
         constrained: Matcher { pattern, checks },
         explain,
         tokens: parsed.tokens(),
+        last_link,
+        receivers: std::collections::HashSet::new(),
         hits: Vec::new(),
         rejected: Vec::new(),
     };
@@ -349,12 +362,21 @@ struct Search<'p, 't> {
     constrained: Matcher<'p>,
     explain: bool,
     tokens: &'t Tokens,
+    last_link: Option<bool>,
+    /// Expressions a `.` or `[` follows, recorded by their parent before the
+    /// walk reaches them.
+    receivers: std::collections::HashSet<TextRange>,
     hits: Vec<Hit<'t>>,
     rejected: Vec<Rejected>,
 }
 
 impl<'t> Search<'_, 't> {
     fn consider(&mut self, node: Node<'t>) {
+        if let Some(wanted) = self.last_link
+            && self.receivers.contains(&node.range()) == wanted
+        {
+            return;
+        }
         match self.constrained.matches_node(node) {
             Some(bindings) => self.hits.push(Hit { node, bindings }),
             None if self.explain && !self.constrained.checks.is_empty() => {
@@ -402,6 +424,15 @@ impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
     fn visit_expr(&mut self, expr: &'t Expr) {
         if self.constrained.pattern.stmt().is_none() {
             self.consider(Node::Expr(expr));
+        }
+        match expr {
+            Expr::Attribute(a) => {
+                self.receivers.insert(a.value.range());
+            }
+            Expr::Subscript(s) => {
+                self.receivers.insert(s.value.range());
+            }
+            _ => {}
         }
         walk_expr(self, expr);
     }
@@ -837,6 +868,38 @@ mod tests {
             assert_eq!(!hits.is_empty(), want, "{pattern} over {src}");
         }
         assert_eq!(captured("f($A)", "f(*xs)", 0), "*xs");
+    }
+
+    /// `last_link:` reads the same as in Ruby: a `.` or `[` after the match
+    /// makes it chained; an operator or a call's argument does not.
+    #[test]
+    fn last_link_tells_a_chain_end_from_a_receiver() {
+        let cases = [
+            ("s.to_return()\n", true),
+            ("x = s.to_return()\n", true),
+            ("f(s.to_return())\n", true),
+            ("s.to_return() + 1\n", true),
+            ("s.to_return().then()\n", false),
+            ("s.to_return()[0]\n", false),
+            ("s.to_return().x = 1\n", false),
+            ("(s.to_return()).then()\n", false),
+        ];
+        let p = Pattern::prepare("$S.to_return()").expect("valid");
+        for (src, is_last) in cases {
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let (last, _) = hits_where(&p, &parsed, &[], Some(true), false);
+            let (inner, _) = hits_where(&p, &parsed, &[], Some(false), false);
+            assert_eq!(
+                last.len(),
+                usize::from(is_last),
+                "last_link: true on {src:?}"
+            );
+            assert_eq!(
+                inner.len(),
+                usize::from(!is_last),
+                "last_link: false on {src:?}"
+            );
+        }
     }
 
     /// A check runs inside the backtracking: a declined split is retried.

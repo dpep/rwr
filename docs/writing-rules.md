@@ -203,7 +203,7 @@ is unaffected.
 | `contains: <pattern>` | a sub-pattern holds somewhere inside the capture |
 
 `scope:` constrains the match as a whole — `inside: Account`, `singleton: true`,
-`subclasses: true`.
+`subclasses: true`, [`last_link: true`](#last_link).
 
 **`type:` only ever narrows.** It resolves a receiver from a constructor
 (`Widget.new.foo`), a local or ivar assigned from one, a constant, `self`, and —
@@ -232,6 +232,41 @@ A signature's type is read the same way, **where the signature is written**:
 `returns(Thing)` inside `module App` says `App::Thing` if there is one, as Ruby
 would read it. A `sig` on `Alpha::Parser#thing` says nothing about
 `Beta::Parser#thing`.
+
+## `last_link:`
+
+**`last_link: true` means nothing is called on the match: no `.`, `&.` or `[`
+follows it.** `last_link: false` means something is.
+
+```yaml
+match: $S.to_return
+scope: { last_link: true }
+rewrite: $S
+tests:
+  - input:  "stub.to_return\n"
+    output: "stub\n"
+  - input:  "stub.to_return.times(2)\n"
+    unchanged: true    # `.times` is called on it
+```
+
+A pattern matches an expression wherever it occurs, including as the receiver
+of a further call, so without this a rule cannot tell `s.to_return` from the
+`s.to_return` inside `s.to_return.then.to_return(x)`. Use it where what follows
+the match changes what the rewrite means: deleting a link of a chain, or
+changing what a call returns when something is called on the result.
+
+- **Operators are not links.** `x.foo + 1` and `!x.foo` leave `x.foo` the last
+  link, as Python's `x.foo() + 1` does. Assignment and argument positions are
+  not links either: `a = x.foo` and `f(x.foo)` are last links.
+- **Parentheses are transparent.** In `(x.foo).bar`, `x.foo` is not a last link.
+- **A `do ... end` block binds to the outermost call**, so in
+  `f x.foo do ... end` it is `f`'s block and `x.foo` is `f`'s argument, a last
+  link. In `x.foo(1) do ... end` the block is `foo`'s own, and part of the match.
+- **It does not say the value is unused.** `a = x.foo` is a last link. Whether a
+  value is discarded is a question about the statement around the match, and a
+  block's last expression is its return value, so rwr does not answer it.
+
+The key means the same in a Python rule, where `.` and `[` are the links.
 
 ## `value:`
 
@@ -495,10 +530,10 @@ of a language it has no rule for the same way, and if that leaves nothing in
 scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
 
 - **Keys.** `match:`, `rewrite:`, `where:` with `name:`, `name_not:`,
-  `value:` and `prefix:`, `tests:`, `unsafe:`, `review:`, `id:`, `description:`. `value:` entries are
+  `value:` and `prefix:`, `scope:` with `last_link:`, `tests:`, `unsafe:`, `review:`, `id:`, `description:`. `value:` entries are
   Python literals: `[200, '"200"', None]`. Keys that read Ruby semantics --
-  `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, `scope:`,
-  `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`
+  `type:`, `type_not:`, `kind:`, `subclasses:`, `is:`, `length:`, the other
+  `scope:` keys, `ruby:`, `method:` -- are refused at load, and so, for now, are `contains:`
   and `same_name_as:`.
 - **A pattern or template is one expression or one simple statement**:
   `return`, `raise`, `assert`, `del`, an assignment, an import, or an

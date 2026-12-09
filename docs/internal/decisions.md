@@ -5131,6 +5131,48 @@ pytest, or a user's tree), at which point compound statements are built to the m
 above; or simple-statement templates go unused a cycle after shipping, in which case the cut was
 not small enough and they come out.
 
+## DNEXT - `scope: { last_link: }` says whether anything is called on the match
+
+**Decided.** Adds one `scope:` key; Ruby and Python.
+
+**The rule, in one sentence: `last_link: true` means nothing is called on the match -- no `.`,
+`&.` or `[` follows it; `false` means something is.**
+
+A pattern matches an expression wherever it occurs, including as the receiver of a further call.
+That is right for most rules, and wrong for one class: a rewrite that deletes a link, or changes
+what a call returns, means something else when another call follows. WebMock's `to_return` is the
+case that forced it: `stub.to_return(status: 200)` can go, and the same text inside
+`stub.to_return(status: 200).then.to_return(status: 500)` is the first of two responses.
+
+**Where it lives.** `scope:`, because it is a fact about where the match sits, not about a
+capture, and `scope:` already holds the other two (`inside:`, `singleton:`). Not new pattern syntax:
+a pattern says what the match *is*, and a sigil for "and nothing after" would be the first piece of
+pattern syntax that constrains outside the match. A boolean, so `false` (something *is* called on
+it) is the inverse for free, which a finding for the chained case wants.
+
+**What counts as a link.** A call written with `.`, `&.` or `::` whose receiver is the match, an
+index (`[]`, `[]=`), and the receiver of an attribute or index write (`x.a = 1`, `x.a ||= 1`,
+`x[0] += 1`, a multiple-assignment target). Not an operator: `x.foo + 1` is a call in Ruby, but
+counting it would split Ruby from Python, where `+` is not an attribute access, and no consumer
+needs it. Parentheses are transparent, so `(x.foo).bar` is chained. A `do ... end` block binds to
+the outermost call, so in `f x.foo do end` the block is `f`'s and `x.foo` is its argument, a last
+link; in `x.foo(1) do end` the block is part of `foo`'s call and of the match. In Python the links
+are an `Attribute`'s or `Subscript`'s `value`, which covers assignment targets the same way.
+
+**Measured, not assumed, for the pack.** Read against every shipped rule: `webmock` uses it
+(`default-response`, `empty-to-return`). `rspec/redundant-stub-return` does not need it:
+`receive(:x).and_return(nil).and_return(1)`, `.with(1)` and `.once` after the removed link behave
+the same with it gone, since a later implementation wins either way. `performance/reverse-each`
+looks like a consumer and is not: its hazard is the *value* (`each` returns the receiver), which
+an assignment, a `return` or an argument exposes as surely as a chained call. That needs "the value
+is discarded", and a block's last expression is its return value -- the question turns on what
+the block's caller does with it, which rwr cannot see. So that predicate is not built, and
+`reverse-each` stays a finding.
+
+*Reverses if:* a rule needs operators counted as links (then a second value, not a redefinition),
+or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
+cases and the two should be designed together.
+
 ## DNEXT - An opt-in family may carry a style rewrite held back as `unsafe:`
 
 **Decided.** Governs the shipped pack; does not change the engine.
