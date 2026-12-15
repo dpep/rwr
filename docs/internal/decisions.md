@@ -5181,6 +5181,35 @@ call and `os` import: no refusal the release build did not make. The checker als
 `scope.rs` hand-codes, but replacing it is a refactor, not a fix, and its async/loop context would
 need rebuilding to the same precision; both run.
 
+**Amended: the checker fails closed.** Keeping only the kinds on a list let every other kind
+through: a walrus in a class-body comprehension or a comprehension iterable, a walrus rebinding an
+iteration variable, a name used or assigned before its `global` or `nonlocal`, a `nonlocal` whose
+binding an edit removed, a walrus in an annotation, and a `lazy` import in a function. Each was
+written with exit 0. Now **every kind the checker reports refuses the file**, with CPython's message
+where one is mapped and ruff's otherwise. The walk supplies the facts those kinds need:
+
+- whether a comprehension sits in a class body without a lambda in between;
+- each function's bindings and parameters, for `nonlocal`;
+- the scopes a `global` or `nonlocal` does not reach (lambda bodies, comprehensions past their first
+  iterable, annotations, type parameters);
+- the `lazy`-import context.
+
+A keyword argument named `__debug__`, which ruff does not check, is reported with the same kind. The
+exceptions are excluded by name: `yield`, `await` or `return` outside a function, `yield from` in an
+async function, `break`/`continue` outside a loop, and an async comprehension inside a sync one. The
+walk answers their function, async, loop and comprehension questions permissively, so a report of
+one is not evidence; `scope.rs` decides them. `scope.rs` now also refuses the one of these it had
+left alone: a written `await` that makes a list, set or dict comprehension asynchronous with no
+`async def` around it, through comprehensions only (a generator expression may be asynchronous
+anywhere).
+
+Measured against 79401f4 on copies of django, sqlalchemy and pytest. Eleven broad rewrites gave
+identical refused lists: `self.assertEqual`, `eq_`, `not $X`, `$A * $B`, `return $X`, `$V = $X`,
+two import moves, `import os as os`, `$F(*[$A])` and `getattr`. A walrus rule, `len($X)` ->
+`(_n := len($X))`, refused 19 more files (12, 5 and 2). Each one is a walrus in a comprehension
+iterable, and the old binary's output for each fails `compile()` with that message. The walrus rule's
+659 written files all compile.
+
 *Reverses if:* a compound-statement rule turns up real findings on real code (django, sqlalchemy,
 pytest, or a user's tree), at which point compound statements are built to the matching sentence
 above; or simple-statement templates go unused a cycle after shipping, in which case the cut was

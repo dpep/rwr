@@ -9392,6 +9392,67 @@ fn a_python_template_is_refused_where_cpython_will_not_compile_it() {
             "g(1, k=2)\n",
             "keyword argument repeated: k",
         ),
+        (
+            "len($X) > 0",
+            "(n := len($X)) > 0",
+            "class K:\n    ys = [y for y in xs if len(y) > 0]\n",
+            "assignment expression within a comprehension cannot be used in a class body",
+        ),
+        (
+            "sorted($X)",
+            "(s := sorted($X))",
+            "out = [v for v in sorted(xs)]\n",
+            "assignment expression cannot be used in a comprehension iterable expression",
+        ),
+        (
+            "len($X) > 0",
+            "(n := len($X)) > 0",
+            "ok = [n for n in xs if len(n) > 0]\n",
+            "assignment expression cannot rebind comprehension iteration variable 'n'",
+        ),
+        (
+            "warn($X)",
+            "log($X)",
+            "def f():\n    warn(1)\n    global log\n    log = None\n",
+            "name 'log' is used prior to global declaration",
+        ),
+        (
+            "f($A)",
+            "g(__debug__=$A)",
+            "f(1)\n",
+            "cannot assign to __debug__",
+        ),
+        (
+            "import os",
+            "lazy import os",
+            "def f():\n    import os\n",
+            "lazy import not allowed inside functions",
+        ),
+        // The edit removes the binding an untouched `nonlocal` needs.
+        (
+            "x = 0",
+            "y = 0",
+            "def g():\n    x = 0\n    def f():\n        nonlocal x\n        x += 1\n",
+            "no binding for nonlocal 'x' found",
+        ),
+        (
+            "foo($X)",
+            "x = $X",
+            "def g():\n    x = 0\n    def f():\n        foo(1)\n        nonlocal x\n",
+            "name 'x' is assigned to before nonlocal declaration",
+        ),
+        (
+            "foo($X)",
+            "z: (w := $X) = 1",
+            "def f():\n    foo(1)\n",
+            "named expression cannot be used within an annotation",
+        ),
+        (
+            "foo($X)",
+            "await $X",
+            "async def f():\n    def g():\n        return [foo(i) for i in y]\n",
+            "asynchronous comprehension outside of an asynchronous function",
+        ),
     ] {
         let dir = files(&[("a.py", src)]);
         let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "a.py")]);
@@ -9420,6 +9481,19 @@ fn a_python_template_is_refused_where_cpython_will_not_compile_it() {
             "def f():\n    try:\n        pass\n    except* E:\n        for i in y:\n            foo(1)\n",
         ),
         ("g($X, k=$K)", "g($X, j=$K)", "g(1, k=2)\n"),
+        // A lambda is a function scope: the walrus binds there, and the
+        // global declaration is not its own.
+        (
+            "len($X) > 0",
+            "(n := len($X)) > 0",
+            "class K:\n    f = lambda: [y for y in xs if len(y) > 0]\n",
+        ),
+        (
+            "warn($X)",
+            "log($X)",
+            "def f():\n    g = lambda: warn(1)\n    global log\n",
+        ),
+        ("import os", "lazy import os", "import os\n"),
     ] {
         let dir = files(&[("a.py", src)]);
         let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "a.py")]);

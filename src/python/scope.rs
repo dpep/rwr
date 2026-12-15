@@ -6,10 +6,9 @@
 //! those checks a template can trip: the scope a `yield`, `yield from` or
 //! `await` it wrote lands in (annotations and type parameters included), a
 //! written `return` outside a function or `break`/`continue` outside a loop,
-//! and the `return <value>` a written `yield` makes
-//! illegal in an `async def` (or the reverse). An `await` in a comprehension is left alone,
-//! because whether CPython accepts it turns on the comprehension's kind and on
-//! every scope around it.
+//! the `return <value>` a written `yield` makes
+//! illegal in an `async def` (or the reverse), and an `await` that makes a
+//! comprehension asynchronous where no `async def` holds it.
 
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_body, walk_expr, walk_stmt};
 use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt, StmtTry, TypeParam};
@@ -25,7 +24,9 @@ enum Scope {
         is_async: bool,
     },
     Lambda,
-    Comprehension,
+    Comprehension {
+        generator: bool,
+    },
     /// An annotation, a type alias or a type parameter's bound or default,
     /// where CPython takes no `yield` or `await` at all: CPython's messages.
     Annotation {
@@ -156,6 +157,21 @@ impl Walk<'_> {
         self.within.iter().any(|r| r.contains(at))
     }
 
+    /// Whether the innermost comprehension may be asynchronous: a generator
+    /// expression always may, and a list, set or dict comprehension only when
+    /// the scope around it may, up to an `async def`.
+    fn may_be_async(&self) -> bool {
+        for scope in self.scopes.iter().rev() {
+            match scope {
+                Scope::Comprehension { generator: false } => {}
+                Scope::Comprehension { generator: true } => return true,
+                Scope::Function { is_async } => return *is_async,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn in_async_def(&self) -> bool {
         matches!(self.scopes.last(), Some(Scope::Function { is_async: true }))
     }
@@ -187,7 +203,7 @@ impl Walk<'_> {
             (Expr::Await(_), Scope::Annotation { await_, .. }) => await_,
             (Expr::Yield(_), Scope::Module | Scope::Class) => "'yield' outside function",
             (Expr::YieldFrom(_), Scope::Module | Scope::Class) => "'yield from' outside function",
-            (Expr::Yield(_) | Expr::YieldFrom(_), Scope::Comprehension) => {
+            (Expr::Yield(_) | Expr::YieldFrom(_), Scope::Comprehension { .. }) => {
                 "'yield' inside comprehension"
             }
             (Expr::YieldFrom(_), Scope::Function { is_async: true }) => {
@@ -196,6 +212,9 @@ impl Walk<'_> {
             (Expr::Await(_), Scope::Module | Scope::Class) => "'await' outside function",
             (Expr::Await(_), Scope::Function { is_async: false } | Scope::Lambda) => {
                 "'await' outside async function"
+            }
+            (Expr::Await(_), Scope::Comprehension { .. }) if !self.may_be_async() => {
+                "asynchronous comprehension outside of an asynchronous function"
             }
             _ => return,
         };
@@ -207,12 +226,17 @@ impl Walk<'_> {
 
     /// The first iterable is evaluated in the enclosing scope; the rest of a
     /// comprehension is its own.
-    fn comprehension<'a>(&mut self, generators: &'a [Comprehension], rest: &[&'a Expr]) {
+    fn comprehension<'a>(
+        &mut self,
+        generator: bool,
+        generators: &'a [Comprehension],
+        rest: &[&'a Expr],
+    ) {
         let Some((first, others)) = generators.split_first() else {
             return;
         };
         self.visit_expr(&first.iter);
-        self.inside(Scope::Comprehension, |w| {
+        self.inside(Scope::Comprehension { generator }, |w| {
             w.visit_expr(&first.target);
             for e in &first.ifs {
                 w.visit_expr(e);
@@ -351,13 +375,13 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 }
                 self.inside(Scope::Lambda, |w| w.visit_expr(&lambda.body));
             }
-            Expr::ListComp(c) => self.comprehension(&c.generators, &[&c.elt]),
-            Expr::SetComp(c) => self.comprehension(&c.generators, &[&c.elt]),
-            Expr::Generator(c) => self.comprehension(&c.generators, &[&c.elt]),
+            Expr::ListComp(c) => self.comprehension(false, &c.generators, &[&c.elt]),
+            Expr::SetComp(c) => self.comprehension(false, &c.generators, &[&c.elt]),
+            Expr::Generator(c) => self.comprehension(true, &c.generators, &[&c.elt]),
             Expr::DictComp(c) => {
                 let mut rest: Vec<&Expr> = c.key.iter().map(AsRef::as_ref).collect();
                 rest.push(&c.value);
-                self.comprehension(&c.generators, &rest);
+                self.comprehension(false, &c.generators, &rest);
             }
             _ => walk_expr(self, expr),
         }
@@ -377,6 +401,8 @@ mod tests {
     /// Each case checked against CPython 3.15's `compile()`.
     #[test]
     fn refuses_what_cpython_will_not_compile() {
+        const ASYNC_COMPREHENSION: &str =
+            "asynchronous comprehension outside of an asynchronous function";
         for (src, want) in [
             ("x = (yield 1)", Some("'yield' outside function")),
             ("x = (yield from y)", Some("'yield from' outside function")),
@@ -466,7 +492,49 @@ mod tests {
                 "def f():\n    class K[T](metaclass=(yield)): pass",
                 Some("yield expression cannot be used within the definition of a generic"),
             ),
+            (
+                "def f():\n    return [await x for x in y]",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            ("[await x for x in y]", Some(ASYNC_COMPREHENSION)),
+            (
+                "def f():\n    return [x for x in y if await x]",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            (
+                "def f():\n    return {await x: 1 for x in y}",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            (
+                "async def f():\n    def g():\n        return [await x for x in y]",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            (
+                "async def f():\n    class K:\n        v = [await x for x in y]",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            (
+                "async def f():\n    g = lambda: [await x for x in y]",
+                Some(ASYNC_COMPREHENSION),
+            ),
+            (
+                "def f():\n    return [[await x for x in y] for z in w]",
+                Some(ASYNC_COMPREHENSION),
+            ),
             // Accepted by CPython.
+            ("async def f():\n    return [await x for x in y]", None),
+            (
+                "async def f():\n    return [[await x for x in y] for z in w]",
+                None,
+            ),
+            (
+                "def f():\n    return [(await x for x in y) for z in w]",
+                None,
+            ),
+            (
+                "def f():\n    return ([await x for x in y] for z in w)",
+                None,
+            ),
             ("def f():\n    return (yield 1)", None),
             ("async def f():\n    yield await y", None),
             ("f = lambda: (yield)", None),
