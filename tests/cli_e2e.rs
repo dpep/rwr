@@ -5789,6 +5789,36 @@ fn an_attr_rename_to_a_predicate_refuses() {
     assert!(read(&dir, "fixture.rb").contains("def big?; 1; end"));
 }
 
+/// An `attr_*` in `class << self` reads the class object's variable, which rwr
+/// does not carry; where it is used, the rename refuses rather than leave it.
+#[test]
+fn a_singleton_attr_rename_refuses_over_its_class_variable() {
+    let uses = [
+        "  class << self\n    def a; @size; end\n  end\n",
+        "  def self.b; @size ||= 3; end\n",
+        "  @size = 1\n",
+        "  def self.c; @dimension; end\n",
+    ];
+    for used in uses {
+        let source =
+            format!("class Widget\n  class << self\n    attr_accessor :size\n  end\n{used}end\n");
+        let dir = fixture(&source);
+        let out = rename_in(dir.path(), "Widget.size", "dimension");
+        assert_eq!(out.status.code(), Some(5), "{used}: {}", stderr(&out));
+        assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
+    }
+
+    // An instance's `@size` is another variable, and stays.
+    let dir = fixture(
+        "class Widget\n  class << self\n    attr_accessor :size\n  end\n  def a; @size; end\nend\n",
+    );
+    let out = rename_in(dir.path(), "Widget.size", "dimension");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = read(&dir, "fixture.rb");
+    assert!(after.contains("attr_accessor :dimension"), "{after}");
+    assert!(after.contains("def a; @size; end"), "{after}");
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]

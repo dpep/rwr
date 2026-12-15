@@ -59,6 +59,9 @@ pub(crate) struct Hierarchy {
     /// Names any instance-side `attr_*` in each class body declares, reader or
     /// writer: each reads or writes the instance variable of that name.
     macro_attrs: HashMap<String, HashSet<String>>,
+    /// Names an `attr_*` in each class's `class << self` declares: each reads
+    /// or writes the class object's variable of that name.
+    singleton_attrs: HashMap<String, HashSet<String>>,
     /// `Alias = Account` -- another name for the same class.
     ///
     /// A constant alias is not inheritance and not a mixin: it is the *same*
@@ -119,6 +122,9 @@ struct Collected {
     macro_writers: Vec<(Ref, String)>,
     /// `(class body, name)` for every symbol any `attr_*` declares.
     macro_attrs: Vec<(Ref, String)>,
+    /// `(class body, name)` for every symbol an `attr_*` in `class << self`
+    /// declares.
+    singleton_attrs: Vec<(Ref, String)>,
 }
 
 impl Collected {
@@ -132,6 +138,7 @@ impl Collected {
         self.aliases.extend(other.aliases);
         self.macro_writers.extend(other.macro_writers);
         self.macro_attrs.extend(other.macro_attrs);
+        self.singleton_attrs.extend(other.singleton_attrs);
     }
 
     /// Every constant name this file saw, declared or referred to.
@@ -387,6 +394,14 @@ fn links(root: &Node<'_>) -> Collected {
             }
             for name in macro_names(&node, ATTR_MACROS) {
                 out.macro_attrs.push((host(), name));
+            }
+        } else if let Some(host) = &here {
+            for name in macro_names(&node, ATTR_MACROS) {
+                let host = Ref {
+                    written: host.clone(),
+                    enclosing: None,
+                };
+                out.singleton_attrs.push((host, name));
             }
         }
         for child in generated::children(&node) {
@@ -756,6 +771,12 @@ impl Hierarchy {
                 .or_default()
                 .insert(name.clone());
         }
+        for (host, name) in &all.singleton_attrs {
+            h.singleton_attrs
+                .entry(h.resolve(host))
+                .or_default()
+                .insert(name.clone());
+        }
         h.self_extended = all
             .self_extended
             .iter()
@@ -833,6 +854,14 @@ impl Hierarchy {
             names.contains(name)
                 && (self.descends_from(host, class) || self.may_rename_into(host, class))
         })
+    }
+
+    /// Whether a rename of the class method `class.name` moves an `attr_*` in
+    /// a `class << self` of `class` or a descendant.
+    pub(crate) fn backs_singleton(&self, class: &str, name: &str) -> bool {
+        self.singleton_attrs
+            .iter()
+            .any(|(host, names)| names.contains(name) && self.descends_from(host, class))
     }
 
     /// Whether `here` includes the module `class`, itself or through an

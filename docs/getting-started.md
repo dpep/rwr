@@ -263,6 +263,11 @@ in the class body, `define_method`, `instance_eval`) is reported as
 `symbol`. A view's `@label` is its controller's variable, not the model's, and
 is not reported.
 
+An `attr_*` inside `class << self` (renamed as `Widget.label`) reads the class
+object's `@label`, which rwr does not move. Where the class or a subclass uses
+`@label` or the new name outside an instance method (the class body, a class
+method, a class-body block), the rename is refused (exit 5).
+
 ## Read the residue report
 
 Anything rwr could not account for — a symbol reaching `delegate`, a

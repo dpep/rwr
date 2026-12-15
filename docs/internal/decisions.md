@@ -4949,6 +4949,13 @@ The macro rules carry the rename (`Constraint::renames_attr`), and a macro whose
 end in an identifier character refuses the rename (exit 5) the way a half-moved operator assignment
 does. A `def` renamed to `big?` is unaffected; refusing at load would have vetoed it.
 
+*Amended: a `class << self` `attr_*` refuses rather than carry the class's variable.* `Widget.size`
+moved the macro and left the class-level `@size` its accessor reads, at exit 0. The hierarchy now
+records those macros (`Hierarchy::backs_singleton`), and `engine::class_ivar_conflict` refuses the
+rename where the class or a descendant uses `@size` or `@dimension` anywhere but an instance method
+-- class-body blocks included, since their `self` is unknown. Moving it is not attempted: each
+subclass's class object holds its own copy, and nothing yet places those.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,

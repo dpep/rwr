@@ -165,6 +165,9 @@ pub(crate) struct Engine {
     /// The instance variables the rule set renames behind an `attr_*`, with
     /// the class each rename is anchored on (D149).
     ivars: Vec<(String, rule::Backing)>,
+    /// The `attr_*` names in `class << self` a class-method rename moves, whose
+    /// class-level variable rwr does not carry.
+    class_ivars: Vec<(String, rule::Backing)>,
 }
 
 /// The local variables a scope declares, with the byte range it covers.
@@ -278,6 +281,67 @@ fn ivar_conflict(
                 Some(format!(
                     "`{old}` is an assignment target (`@a, @b =`, `rescue =>`), which rwr \
                      cannot rename; assign it on its own line and rerun"
+                ))
+            } else {
+                None
+            };
+            let start = node.location().start_offset();
+            if let Some(reason) = reason
+                && found.as_ref().is_none_or(|(at, _)| start < *at)
+            {
+                found = Some((start, reason));
+            }
+        }
+        let mut inner = scope.clone();
+        if let Some(name) = matcher::scope_name_of(&node) {
+            inner.push(name);
+        }
+        let inner_self = self_is.inside(&node);
+        for child in crate::pattern::generated::children(&node) {
+            stack.push((child, inner.clone(), inner_self));
+        }
+    }
+    found
+}
+
+/// Why this source cannot take the rename of an `attr_*` in `class << self`,
+/// if it cannot, as the offset to report and the reason.
+///
+/// That macro reads the class object's `@name`, which rwr does not carry: where
+/// the class or a subclass uses it, or the new name, outside an instance method,
+/// the rename can neither move it nor leave it.
+fn class_ivar_conflict(
+    root: &ruby_prism::Node<'_>,
+    class: &str,
+    backing: &rule::Backing,
+    hierarchy: &crate::hierarchy::Hierarchy,
+) -> Option<(usize, String)> {
+    use matcher::SelfIs;
+    let old = format!("@{}", backing.name);
+    let new = format!("@{}", backing.new);
+    let mut found: Option<(usize, String)> = None;
+    let mut stack = vec![(
+        crate::pattern::generated::dup(root),
+        Vec::<String>::new(),
+        SelfIs::Body,
+    )];
+    while let Some((node, scope, self_is)) = stack.pop() {
+        if let Some(name) = residue::instance_variable_name(&node)
+            // An instance method's `@name` is another object's variable.
+            && self_is != SelfIs::Instance
+            && let Some(here) = matcher::enclosing_class(&scope)
+            && (hierarchy.same_class(&here, class) || hierarchy.descends_from(&here, class))
+        {
+            let reason = if name == old.as_bytes() {
+                Some(format!(
+                    "`{old}` is {here}'s class-level variable, which the `attr_*` in \
+                     `class << self` reads; rwr does not carry a class's own variable, so \
+                     rename it by hand"
+                ))
+            } else if name == new.as_bytes() {
+                Some(format!(
+                    "`{new}` is already a class-level variable of {here}, so renaming the \
+                     `attr_*` to it would merge the two"
                 ))
             } else {
                 None
@@ -598,10 +662,21 @@ impl Engine {
                 ivars.push((class.clone(), backing.clone()));
             }
         }
+        // The `class << self` macro rule of a class-method rename.
+        let class_ivars: Vec<(String, rule::Backing)> = rules
+            .iter()
+            .filter(|r| r.scope.singleton == Some(true) && r.rewrite.is_some())
+            .filter_map(|r| {
+                let backing = r.constraints.get("$MACRO")?.renames_attr.clone()?;
+                (backing.name != backing.new).then(|| (r.scope.inside.clone(), backing))
+            })
+            .filter_map(|(class, backing)| Some((class?, backing)))
+            .collect();
         Ok(Engine {
             anchor,
             introduced,
             ivars,
+            class_ivars,
             rules,
             prepareds,
             contained,
@@ -661,7 +736,7 @@ impl Engine {
         self.filters.iter().any(|f| f.may_contribute(bytes))
             // A file holding only the new variable name can still refuse the
             // rename (`ivar_conflict`).
-            || self.ivars.iter().any(|(_, b)| {
+            || self.ivars.iter().chain(&self.class_ivars).any(|(_, b)| {
                 memchr::memmem::find(bytes, format!("@{}", b.new).as_bytes()).is_some()
             })
     }
@@ -819,6 +894,18 @@ impl Engine {
                         if ctx.hierarchy.backs(class, &backing.name)
                             && let Some((start, why)) =
                                 ivar_conflict(&parsed.node(), class, backing, &ctx.hierarchy)
+                        {
+                            let (line, _) = source::line_col(bytes, start);
+                            return ScanOutcome::Refused(Refusal {
+                                line: Some(line),
+                                reason: format!("line {line}: {why}"),
+                            });
+                        }
+                    }
+                    for (class, backing) in &self.class_ivars {
+                        if ctx.hierarchy.backs_singleton(class, &backing.name)
+                            && let Some((start, why)) =
+                                class_ivar_conflict(&parsed.node(), class, backing, &ctx.hierarchy)
                         {
                             let (line, _) = source::line_col(bytes, start);
                             return ScanOutcome::Refused(Refusal {
