@@ -1,6 +1,6 @@
 [package]
 name = "rwr"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Structural search and rewrite for Ruby, and experimentally Python"
 license = "MIT"

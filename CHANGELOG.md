@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-15
 
 rwr reads Python now (experimental), searches ERB templates the way it searches `.rb` files, and
 checks every Ruby rewrite against the whole file before writing it.
