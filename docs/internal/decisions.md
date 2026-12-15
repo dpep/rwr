@@ -5003,6 +5003,11 @@ django finding and all of sqlalchemy's were real patches of the package's own mo
 discourse, `require $P` with `prefix: [discourse_dev/, migration/]` found 48, equal to `rg`'s count.
 That volume is why the template is documented, not shipped: it is policy, not slop.
 
+**Amended: lists that cannot narrow.** Also refused at load, in both languages: `prefix:` beside
+`name:` (a name is never a string literal, so the rule matches nothing), an empty-string entry
+(every string starts with it, so the key says nothing), and an entry listed twice, as `value:`
+refuses one. The checks are one function, `rule::prefix_list`, shared by both languages.
+
 *Reverses if:* rules turn up that need a prefix inside interpolated strings, or a suffix/contains
 form, often enough to justify a general string-matching predicate instead.
 

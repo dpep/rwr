@@ -493,13 +493,33 @@ impl Constraint {
 /// this capture, if it cannot.
 fn check_prefixes(
     key: &str,
+    constraint: &Constraint,
     prefixes: &[String],
     prepared: &crate::pattern::prepare::Prepared,
 ) -> Result<(), String> {
+    prefix_list(constraint, prefixes)?;
+    binds_one_value(key, prepared)
+}
+
+/// Why a `prefix:` list cannot narrow a capture, in either language.
+pub(crate) fn prefix_list(constraint: &Constraint, prefixes: &[String]) -> Result<(), String> {
     if prefixes.is_empty() {
         return Err("is empty, so the rule could never match".into());
     }
-    binds_one_value(key, prepared)
+    if constraint.name.is_some() {
+        return Err("cannot stand beside `name:`: a name is never a string literal".into());
+    }
+    if prefixes.iter().any(String::is_empty) {
+        return Err("lists the empty string, which every string starts with".into());
+    }
+    if let Some((_, p)) = prefixes
+        .iter()
+        .enumerate()
+        .find(|(i, p)| prefixes[..*i].contains(p))
+    {
+        return Err(format!("lists `{p}` twice"));
+    }
+    Ok(())
 }
 
 /// Why `key` cannot hold one value -- a literal, as `value:` and `prefix:` ask.
@@ -1379,7 +1399,7 @@ impl Rule {
                     .map_err(|why| complain(format!("{key} `value:` {why}")))?;
             }
             if let Some(prefixes) = &constraint.prefix {
-                check_prefixes(key, prefixes, prepared)
+                check_prefixes(key, constraint, prefixes, prepared)
                     .map_err(|why| complain(format!("{key} `prefix:` {why}")))?;
             }
             // `type:` takes a class name and will accept any string, so a value
@@ -1961,6 +1981,18 @@ mod tests {
             (
                 "match: foo($V)\nwhere:\n  $V: { prefix: [a], value: ['\"a\"'] }\n",
                 "stands alone",
+            ),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a], name: [x] }\n",
+                "beside `name:`",
+            ),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [''] }\n",
+                "empty string",
+            ),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a., b, a.] }\n",
+                "`a.` twice",
             ),
         ] {
             let err = refuse(yaml).unwrap_or_else(|| panic!("{yaml} should refuse"));

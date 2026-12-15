@@ -326,8 +326,10 @@ Two rules, because `mock.patch(...)` and an imported `patch(...)` are different
 shapes; `$M` covers `mock`, `unittest.mock` and `mocker`. In Ruby the same idea
 reads `match: stub_const($C, *$A)` with `$C: { prefix: ['OurPkg::'] }`.
 
-An empty list is refused, as is `prefix:` beside `value:`, or on a capture that
-binds a name (`$M` in `$R.$M`) or a run (`*$A`) rather than one value.
+An empty list is refused, as are an empty string (every string starts with it),
+an entry listed twice, `prefix:` beside `value:` or `name:`, and `prefix:` on a
+capture that binds a name (`$M` in `$R.$M`) or a run (`*$A`) rather than one
+value.
 
 ## `contains:`
 

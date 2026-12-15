@@ -110,10 +110,13 @@ fn binds_one_value(key: &str, pattern: &Pattern) -> Result<(), String> {
 }
 
 /// Why a `prefix:` list cannot apply to `key`, if it cannot.
-fn prefixes(key: &str, prefixes: &[String], pattern: &Pattern) -> Result<(), String> {
-    if prefixes.is_empty() {
-        return Err("is empty, so the rule could never match".into());
-    }
+fn prefixes(
+    key: &str,
+    c: &rule::Constraint,
+    prefixes: &[String],
+    pattern: &Pattern,
+) -> Result<(), String> {
+    rule::prefix_list(c, prefixes)?;
     binds_one_value(key, pattern)
 }
 
@@ -185,7 +188,8 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
             .transpose()
             .map_err(|why| complain(format!("{key} `value:` {why}")))?;
         if let Some(p) = &c.prefix {
-            prefixes(key, p, &pattern).map_err(|why| complain(format!("{key} `prefix:` {why}")))?;
+            prefixes(key, c, p, &pattern)
+                .map_err(|why| complain(format!("{key} `prefix:` {why}")))?;
         }
         checks[slot] = Some(Check {
             name: c.name.clone(),
@@ -625,6 +629,18 @@ mod tests {
             (
                 "match: f($X)\nwhere:\n  $X: { prefix: [a], value: ['\"a\"'] }\n",
                 "stands alone",
+            ),
+            (
+                "match: f($X)\nwhere:\n  $X: { prefix: [a], name: [x] }\n",
+                "beside `name:`",
+            ),
+            (
+                "match: f($X)\nwhere:\n  $X: { prefix: [''] }\n",
+                "empty string",
+            ),
+            (
+                "match: f($X)\nwhere:\n  $X: { prefix: [a., b, a.] }\n",
+                "`a.` twice",
             ),
         ];
         for (yaml, needle) in cases {
