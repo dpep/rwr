@@ -59,6 +59,10 @@ is the reason to prefer them in any script.
   findings do not make `check` exit 1. A consumer gating on findings should gate on the exit code,
   or skip rows that carry `review`.
 
+- **An opt-in family `all` left out is in the document**: `opt_in_skipped` lists the family names
+  (`["slop", "webmock"]`), on every verb that runs rules. Absent when none was skipped, so the
+  schema number did not move.
+
 `rwr test` stopping before any case runs (a rule that does not load, no fixtures) still answers
 `-j`/`-J` with its document, `error` set and no cases.
 

@@ -8083,6 +8083,12 @@ fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
         "{}",
         stderr(&out)
     );
+    // The machine-readable document says so too, or a skipped family reads
+    // as a clean one.
+    assert_eq!(
+        json(&out)["opt_in_skipped"],
+        serde_json::json!(["slop", "webmock"])
+    );
 
     // slop is review as well as opt-in: its findings do not fail `check`.
     let out = rwr(&["check", "slop", &path, "-j"]);
@@ -8091,6 +8097,7 @@ fn check_all_names_the_opt_in_slop_family_and_check_slop_runs_it() {
     assert_eq!(finding["rule"], "slop/swallowed-rescue");
     assert!(finding["review"].is_string(), "{finding}");
     assert!(!stderr(&out).contains("opt-in"), "{}", stderr(&out));
+    assert!(json(&out).get("opt_in_skipped").is_none(), "{}", json(&out));
 }
 
 /// `webmock` rewrites specs other people own, so `all` must not reach it.

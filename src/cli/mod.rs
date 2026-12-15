@@ -1183,6 +1183,10 @@ struct Unseen<'a> {
     /// vanished mid-walk. Apart from `unparsed` because the two are the same
     /// blind spot with opposite fixes.
     unreadable: &'a [String],
+    /// Opt-in families `all` named and did not run. Additive and absent when
+    /// none were skipped, so `REPORT_SCHEMA` stays where it is.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    opt_in_skipped: &'a [&'a str],
 }
 
 /// How a method designator was read, reported so the reading is never implicit.
@@ -1621,6 +1625,7 @@ fn cmd_find(
                             templates_skipped: ruby.templates_skipped,
                             unparsed: &unparsed,
                             unreadable: &unreadable,
+                            opt_in_skipped: &[],
                         },
                         // A bare pattern names a shape, so there is no reading
                         // to disclose.
@@ -2323,9 +2328,9 @@ fn cmd_apply(
     // `all` names an opt-in family rather than running it.
     let (rules, opt_in): (Vec<rule::Rule>, Vec<rule::Rule>) =
         rules.into_iter().partition(|r| r.opt_in.is_none());
-    let mut families: Vec<&str> = opt_in.iter().filter_map(|r| r.opt_in.as_deref()).collect();
-    families.dedup();
-    for family in families {
+    let mut opt_in_skipped: Vec<&str> = opt_in.iter().filter_map(|r| r.opt_in.as_deref()).collect();
+    opt_in_skipped.dedup();
+    for family in &opt_in_skipped {
         eprintln!("rwr: `{family}` is opt-in and not part of `all`; name it to run it");
     }
 
@@ -3653,6 +3658,7 @@ fn cmd_apply(
                             templates_skipped,
                             unparsed: &every_unparsed,
                             unreadable: &unreadable,
+                            opt_in_skipped: &opt_in_skipped,
                         },
                         interpreted: designator,
                     },
@@ -3694,6 +3700,7 @@ fn cmd_apply(
                     templates_skipped,
                     unparsed: &every_unparsed,
                     unreadable: &unreadable,
+                    opt_in_skipped: &opt_in_skipped,
                 },
             };
             if emit_document(out, &report).is_some() {

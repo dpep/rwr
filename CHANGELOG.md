@@ -26,7 +26,7 @@ checks every Ruby rewrite against the whole file before writing it.
   [`.` and `&.`](docs/writing-rules.md#-and-). Method designators write both, so renames reach `&.`
   call sites as before. In the shipped pack, `performance/pluck` no longer reports `x&.map(&:col)`.
 - **Opt-in families do not run under `all`.** `rwr check all` names them and leaves them out; run
-  one by name: `slop` and `webmock`.
+  one by name: `slop` and `webmock`. `-j`/`-J` list the ones left out under `opt_in_skipped`.
 - **`performance/possible-n-plus-one` no longer fails `check`.** It is a `review:` rule: it runs
   without `--unsafe` and its findings print as worth a look. A CI gate that relied on it needs
   another signal, such as the `review` field in `-j`.

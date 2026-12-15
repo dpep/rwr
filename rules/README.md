@@ -298,7 +298,8 @@ rwr check slop app/
 ```
 
 `all` does not pretend such a family is absent: it says `slop` is opt-in and was
-not run, the same way it reports unsafe rules held back. `rwr test all` still
+not run, the same way it reports unsafe rules held back. Under `-j`/`-J` the
+document lists the families it left out under `opt_in_skipped`. `rwr test all` still
 runs every family's fixtures, since a fixture tests what a rule does rather than
 whether a run includes it.
 
