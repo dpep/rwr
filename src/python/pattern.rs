@@ -152,8 +152,15 @@ impl Pattern {
                     }
                 }
                 let stmt = body.remove(0);
-                if matches!(stmt, Stmt::Expr(_)) {
+                if let Stmt::Expr(e) = &stmt {
                     // Not an expression alone (`yield x`), so not one here.
+                    if e.value.is_yield_expr() || e.value.is_yield_from_expr() {
+                        return Err(PatternError::Unsupported(format!(
+                            "a bare `yield` is not a Python pattern -- write `({})`, which \
+                             matches it too",
+                            pattern.trim()
+                        )));
+                    }
                     return Err(syntax());
                 }
                 if is_compound(&stmt) {
@@ -693,6 +700,8 @@ mod tests {
             ("{**$K}", "keyword arguments"),
             ("f(**_, **$K)", "at most one"),
             ("__rwr_0", "reserved"),
+            ("yield $X", "write `(yield $X)`"),
+            ("yield from $X", "write `(yield from $X)`"),
         ];
         for (pattern, needle) in cases {
             let e = Pattern::prepare(pattern).expect_err(pattern).to_string();
