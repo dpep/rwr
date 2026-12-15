@@ -169,6 +169,13 @@ fn compile(rule: &rule::Rule) -> Result<Compiled, String> {
         )));
     }
     let pattern = Pattern::prepare(&rule.pattern).map_err(|e| complain(e.to_string()))?;
+    if rule.scope.last_link.is_some() && pattern.stmt().is_some() {
+        return Err(complain(
+            "`scope: { last_link: }` asks whether anything is called on the match, and nothing \
+             is called on a statement"
+                .into(),
+        ));
+    }
     let mut checks: Vec<Option<Check>> = (0..pattern.slots()).map(|_| None).collect();
     for (key, c) in &rule.constraints {
         let Some(slot) = pattern.slot(key.trim_start_matches('$')) else {
@@ -641,6 +648,10 @@ mod tests {
             (
                 "match: f($X)\nwhere:\n  $X: { prefix: [a., b, a.] }\n",
                 "`a.` twice",
+            ),
+            (
+                "match: return $X\nscope: { last_link: false }\n",
+                "nothing is called on a statement",
             ),
         ];
         for (yaml, needle) in cases {
