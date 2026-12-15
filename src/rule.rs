@@ -512,7 +512,7 @@ pub(crate) fn prefix_list(constraint: &Constraint, prefixes: &[String]) -> Resul
     if let Some(kind) = constraint.is.filter(|k| *k != NodeKind::String) {
         let kind = format!("{kind:?}").to_lowercase();
         return Err(format!(
-            "cannot stand beside `is: {kind}`: a {kind} is never a string literal"
+            "cannot stand beside `is: {kind}`: that kind is never a string literal"
         ));
     }
     for (key, set) in [
