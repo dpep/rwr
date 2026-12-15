@@ -2253,6 +2253,17 @@ fn explain_says_which_constraint_declined_a_site() {
     let out = run(&["check", "rule.yml", "app.rb:5", "-e"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Gadget"), "names what it resolved to: {text}");
+    // Only that line's: the scope narrows the explanations as it does matches.
+    assert!(!text.contains("did not resolve"), "{text}");
+    let out = run(&["check", "rule.yml", "app.rb:5", "-e", "-j"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let lines: Vec<_> = doc["rejections"]
+        .as_array()
+        .expect("rejections")
+        .iter()
+        .map(|r| r["line"].clone())
+        .collect();
+    assert_eq!(lines, [serde_json::json!(5)], "{doc}");
 
     // The distinction the report exists for: a receiver that resolved to the
     // wrong class, and one that did not resolve at all, are different problems.
@@ -8745,6 +8756,29 @@ fn explain_reports_a_template_rejection() {
         .expect("the template's rejection");
     assert_eq!(template["line"], 2, "{doc}");
     assert_eq!(template["constraint"], "value", "{doc}");
+}
+
+/// A line scope narrows `-e` in a template and in Python, as in a `.rb` file.
+#[test]
+fn explain_keeps_to_the_scoped_line_in_templates_and_python() {
+    let value = "match: foo($A)\nwhere:\n  $A: { value: [1] }\ndescription: x\n";
+    let dir = files(&[
+        ("b.html.erb", "<%= foo(2) %>\n<%= foo(3) %>\n"),
+        ("c.py", "foo(2)\nfoo(3)\n"),
+        ("r.yml", value),
+    ]);
+    std::fs::write(dir.path().join("p.yml"), format!("lang: python\n{value}")).expect("write");
+    for (rule, file) in [("r.yml", "b.html.erb:2"), ("p.yml", "c.py:2")] {
+        let out = rwr(&["check", &arg(&dir, rule), &arg(&dir, file), "-e", "-j"]);
+        let doc = json(&out);
+        let lines: Vec<_> = doc["rejections"]
+            .as_array()
+            .expect("rejections")
+            .iter()
+            .map(|r| r["line"].clone())
+            .collect();
+        assert_eq!(lines, [serde_json::json!(2)], "{file}: {doc}");
+    }
 }
 
 /// A stale directive in a `.rb` file is reported even when nothing in the file

@@ -2863,6 +2863,11 @@ fn cmd_apply(
                         continue;
                     };
                     let (line, col) = source::line_col(source.bytes(), origin.map(at, false));
+                    if let (Some(changed), Some(absolute)) = (scope, absolute.as_deref())
+                        && !changed.touches(absolute, line, line)
+                    {
+                        continue;
+                    }
                     rejections.push(crate::engine::Rejection {
                         file: path.display().to_string(),
                         line,
@@ -3434,11 +3439,19 @@ fn cmd_apply(
                             scanned: crate::engine::Scanned::default(),
                             refusal: Some(reason),
                         }),
-                        crate::engine::ScanOutcome::Scanned(scanned) => Some(Outcome {
-                            file,
-                            scanned: *scanned,
-                            refusal: None,
-                        }),
+                        crate::engine::ScanOutcome::Scanned(mut scanned) => {
+                            // `-e` keeps to the scope, as the Ruby engine does.
+                            if let Some(o) = only {
+                                scanned
+                                    .rejections
+                                    .retain(|r| o.changed.touches(o.absolute, r.line, r.line));
+                            }
+                            Some(Outcome {
+                                file,
+                                scanned: *scanned,
+                                refusal: None,
+                            })
+                        }
                     }
                 })
                 .collect();

@@ -159,6 +159,8 @@ checks every Ruby rewrite against the whole file before writing it.
 - **`rwr test` reports a rule that does not load** before saying it declares no fixtures.
 - **A typo in a file of several rules names the field and its line**, as in a one-rule file. It
   said only "invalid type: sequence, expected struct Rule".
+- **`-e` on a run scoped to lines explains only those lines.** `rwr check RULE a.rb:3 -e` listed
+  every declined candidate in the file, in text and in `-j`'s `rejections`.
 - **A template that only adds or drops `&.`, or turns a `def` endless or back, is written.** It used
   to change nothing and exit 0. The template's operator is the one written, beside a rename too.
 - **`rwr find ... | head` ends quietly** on SIGPIPE (shell status 141), as `cat` does, instead of

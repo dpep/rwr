@@ -1049,6 +1049,11 @@ impl Engine {
                                 }
                                 for r in declined {
                                     let (line, col) = at(&origin, r.start, false);
+                                    if only
+                                        .is_some_and(|o| !o.changed.touches(o.absolute, line, line))
+                                    {
+                                        continue;
+                                    }
                                     rejections.push(Rejection {
                                         file: label.to_string(),
                                         line,
