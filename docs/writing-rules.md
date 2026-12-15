@@ -302,7 +302,8 @@ The value is what the program sees: escapes are decoded, so `"our\x5Fpkg.x"`
 starts with `our_pkg.`, and adjacent literals are joined, so `"our_pkg." "clock"`
 does too. A string whose value needs evaluating -- Ruby's `"#{x}"`, a Python
 f-string -- does not match, and neither does a symbol, a Python bytes literal or
-a variable. `-e` says which of those a declined site was.
+a variable. `-e` tells a declined site that is none of these -- "not a string
+literal without interpolation" -- from a string whose value starts wrong.
 
 A template, not a shipped rule: some projects patch their own modules on
 purpose. Copy it and replace `our_pkg`:

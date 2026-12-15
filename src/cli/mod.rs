@@ -337,10 +337,10 @@ enum Command {
     Find {
         /// A shape, or a method.
         ///
-        /// A *shape* is Ruby with placeholders: `$NAME` captures a node,
-        /// `*$NAME` a run of them (`**$NAME` inside a hash), `_` and `*_`
-        /// match without capturing. All four are valid Ruby, so a pattern
-        /// stays copy-pasteable from real code.
+        /// A *shape* is Ruby or Python with placeholders: `$NAME` captures a
+        /// node, `*$NAME` a run of them (`**$NAME` inside a hash or a call),
+        /// `_` and `*_` match without capturing. Each file is searched in its
+        /// own language, wherever the shape is valid there.
         ///
         /// A *method* is Ruby's own notation: `Account#display_name`
         /// instance, `Account.display_name` class, `#display_name` on any
