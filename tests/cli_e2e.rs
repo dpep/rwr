@@ -5778,6 +5778,159 @@ fn a_module_attr_rename_refuses_over_an_includers_instance_variable() {
     assert!(read(&dir, "sizeable.rb").contains("@dimension += 1"));
 }
 
+/// The variable guard fails closed (D149): a module attr's `@size` that the
+/// rename neither moves nor can prove belongs to another object refuses, by
+/// whatever route the object came to carry it.
+#[test]
+fn a_module_attr_rename_refuses_where_it_cannot_place_the_variable() {
+    let sizeable = "module Sizeable\n  attr_accessor :size\nend\n";
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "a module that includes the anchor",
+            &[
+                ("measured.rb", "module Measured\n  include Sizeable\nend\n"),
+                (
+                    "widget.rb",
+                    "class Widget\n  include Measured\n  def area; @size; end\nend\n",
+                ),
+            ],
+        ),
+        (
+            "extend",
+            &[(
+                "widget.rb",
+                "class Widget\n  extend Sizeable\n  def self.area; @size; end\nend\n",
+            )],
+        ),
+        (
+            "an includer's base class",
+            &[
+                ("base.rb", "class Base\n  def area; @size; end\nend\n"),
+                ("big.rb", "class Big < Base\n  include Sizeable\nend\n"),
+            ],
+        ),
+        (
+            "send(:include)",
+            &[(
+                "widget.rb",
+                "class Widget\n  send(:include, Sizeable)\n  def area; @size; end\nend\n",
+            )],
+        ),
+        (
+            "an anonymous class",
+            &[(
+                "tiny.rb",
+                "Tiny = Class.new do\n  include Sizeable\n  def f; @size; end\nend\n",
+            )],
+        ),
+        (
+            "a compact class whose short name has two meanings",
+            &[
+                ("admin.rb", "module Admin\n  module Sizeable\n  end\nend\n"),
+                (
+                    "widget.rb",
+                    "class Admin::Widget\n  include Sizeable\n  def area; @size; end\nend\n",
+                ),
+            ],
+        ),
+    ];
+    for (shape, extra) in cases {
+        let mut all = vec![("sizeable.rb", sizeable)];
+        all.extend_from_slice(extra);
+        let dir = files(&all);
+        let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+        assert_eq!(out.status.code(), Some(5), "{shape}: {}", stderr(&out));
+        assert_eq!(
+            read(&dir, "sizeable.rb"),
+            sizeable,
+            "{shape}: nothing is written"
+        );
+    }
+
+    // The module object's own variable, when the module extends itself.
+    let own = "module Sizeable\n  extend self\n  attr_accessor :size\n  @size = 4\nend\n";
+    let dir = files(&[("sizeable.rb", own)]);
+    let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+
+    // An unrelated class's `@size`, and a DSL block in one, are proven
+    // another object's and stay.
+    let dir = files(&[
+        ("sizeable.rb", sizeable),
+        ("widget.rb", "class Widget\n  include Sizeable\nend\n"),
+        (
+            "other.rb",
+            "class Other\n  def a; @size; end\n  scope -> { @size }\nend\n",
+        ),
+        (
+            "spec.rb",
+            "describe Other do\n  before { @size = 1 }\nend\n",
+        ),
+    ]);
+    let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(read(&dir, "sizeable.rb").contains(":dimension"));
+}
+
+/// The same guard for a `class << self` attr: reflection on the class, and a
+/// module it extends, use the class-level variable.
+#[test]
+fn a_singleton_attr_rename_refuses_where_it_cannot_place_the_variable() {
+    let widget = "class Widget\n  class << self\n    attr_accessor :size\n  end\nend\n";
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "reflection naming the old variable",
+            &[("conf.rb", "Widget.instance_variable_set(:@size, 3)\n")],
+        ),
+        (
+            "reflection naming the new one",
+            &[(
+                "reset.rb",
+                "class Widget\n  class << self\n    def reset; instance_variable_set(:@dimension, 0); end\n  end\nend\n",
+            )],
+        ),
+        (
+            "a module it extends",
+            &[
+                (
+                    "helpers.rb",
+                    "module Helpers\n  def double; @size * 2; end\nend\n",
+                ),
+                ("ext.rb", "class Widget\n  extend Helpers\nend\n"),
+            ],
+        ),
+    ];
+    for (shape, extra) in cases {
+        let mut all = vec![("widget.rb", widget)];
+        all.extend_from_slice(extra);
+        let dir = files(&all);
+        let out = rename_in(dir.path(), "Widget.size", "dimension");
+        assert_eq!(out.status.code(), Some(5), "{shape}: {}", stderr(&out));
+        assert_eq!(
+            read(&dir, "widget.rb"),
+            widget,
+            "{shape}: nothing is written"
+        );
+    }
+}
+
+/// A block sent to the anchor class from outside it runs as the class or its
+/// instances, where rwr cannot carry the variable.
+#[test]
+fn an_instance_attr_rename_refuses_over_a_block_sent_to_the_class() {
+    let widget = "class Widget\n  attr_accessor :size\nend\n";
+    for outside in [
+        "Widget.class_eval do\n  def g; @size; end\nend\n",
+        "Widget.send(:define_method, :h) { @size }\n",
+    ] {
+        let dir = files(&[("widget.rb", widget), ("ext.rb", outside)]);
+        let out = rename_in(dir.path(), "Widget#size", "dimension");
+        assert_eq!(out.status.code(), Some(5), "{outside}: {}", stderr(&out));
+        assert_eq!(read(&dir, "widget.rb"), widget, "nothing is written");
+        assert!(stderr(&out).contains("ext.rb"), "{}", stderr(&out));
+    }
+}
+
 /// An `attr_*` cannot declare `big?` (NameError when the class loads), so an
 /// attr rename to a predicate or bang name refuses; a `def` rename to one does
 /// not.

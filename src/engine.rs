@@ -297,7 +297,8 @@ fn ivar_conflict(
                 ))
             } else if name == old.as_bytes() && includer {
                 Some(format!(
-                    "`{old}` is also used by {here}, which includes {class}; rwr does not \
+                    "`{old}` is also used by {here}, which includes {class} itself or through an \
+                     ancestor; rwr does not \
                      carry the rename into the classes that include a module, so it can \
                      neither move nor stay"
                 ))
@@ -336,6 +337,219 @@ fn ivar_conflict(
         };
         for child in crate::pattern::generated::children(&node) {
             stack.push((child, inner.clone(), inner_self, inner_anonymous.clone()));
+        }
+    }
+    found
+}
+
+/// Which `attr_*` the variable guard is about (D149).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Anchored {
+    /// An instance-side `attr_*` in a class: only blocks on the class itself
+    /// are this guard's; the rest is `ivar_conflict`'s.
+    Class,
+    /// An instance-side `attr_*` in a module.
+    Module,
+    /// An `attr_*` in a class's `class << self`.
+    Singleton,
+}
+
+/// Whether the rename moves an instance method's `@name` written in `here`.
+fn covers(here: &str, class: &str, hierarchy: &crate::hierarchy::Hierarchy) -> bool {
+    hierarchy.same_class(here, class)
+        || hierarchy.descends_from(here, class)
+        || hierarchy.may_rename_into(here, class)
+}
+
+/// The first `@name` or `@new`, or literal `:@name` / `"@new"`, that the rename
+/// of an `attr_*` neither moves, nor reports, nor can prove is another object's
+/// variable (D149) -- as the offset to report and the reason.
+///
+/// Fail closed: a site is left alone only where the hierarchy shows that no
+/// object running its code carries the anchor's variable.
+fn unplaced_ivar(
+    root: &ruby_prism::Node<'_>,
+    class: &str,
+    backing: &rule::Backing,
+    anchored: Anchored,
+    hierarchy: &crate::hierarchy::Hierarchy,
+) -> Option<(usize, String)> {
+    use crate::hierarchy::Owner;
+    use matcher::SelfIs;
+    let old = format!("@{}", backing.name);
+    let new = format!("@{}", backing.new);
+    let attr = match anchored {
+        Anchored::Singleton => format!("{class}'s `class << self` `attr_*`"),
+        _ => format!("{class}'s `attr_*`"),
+    };
+    let singleton = anchored == Anchored::Singleton;
+    // Whose `self` code at this point runs with: a block's is the class it is
+    // sent to, or else the code around it, unless the call rebinds it.
+    let owner_of =
+        |self_is: SelfIs, lexical: &Option<String>, block: &Option<Owner>| match (self_is, lexical)
+        {
+            (SelfIs::Instance, Some(c)) => Owner::Instance(c.clone()),
+            // A top-level `def` is a private method of Object.
+            (SelfIs::Instance, None) => Owner::Instance("Object".to_string()),
+            (SelfIs::Body | SelfIs::Singleton, Some(c)) => Owner::Class(c.clone()),
+            (SelfIs::Body | SelfIs::Singleton, None) => Owner::Main,
+            (SelfIs::Unknown, _) => block.clone().unwrap_or(Owner::Unknown),
+        };
+    let mut found: Option<(usize, String)> = None;
+    let mut keep = |start: usize, reason: String| {
+        if found.as_ref().is_none_or(|(at, _)| start < *at) {
+            found = Some((start, reason));
+        }
+    };
+    // Per node: its lexical scope, `self`, whose `self` a block runs with, and
+    // the owner a literal argument takes from its call.
+    let mut stack = vec![(
+        crate::pattern::generated::dup(root),
+        Vec::<String>::new(),
+        SelfIs::Body,
+        None::<Owner>,
+        None::<Owner>,
+    )];
+    while let Some((node, scope, self_is, block, argument_of)) = stack.pop() {
+        let lexical = matcher::enclosing_class(&scope);
+        let literal = match &node {
+            ruby_prism::Node::SymbolNode { .. } => {
+                node.as_symbol_node().map(|s| s.unescaped().to_vec())
+            }
+            ruby_prism::Node::StringNode { .. } => {
+                node.as_string_node().map(|s| s.unescaped().to_vec())
+            }
+            _ => None,
+        };
+        let variable = residue::instance_variable_name(&node).map(<[u8]>::to_vec);
+        let name = variable.clone().or(literal.clone());
+        if let Some(name) = name
+            && (name == old.as_bytes() || name == new.as_bytes())
+        {
+            let is_old = name == old.as_bytes();
+            let in_covered = lexical
+                .as_deref()
+                .is_some_and(|l| covers(l, class, hierarchy));
+            let owner = match (&variable, &argument_of) {
+                (Some(_), _) => owner_of(self_is, &lexical, &block),
+                (None, Some(owner)) => owner.clone(),
+                (None, None) => Owner::Unknown,
+            };
+            let shown = String::from_utf8_lossy(&name).into_owned();
+            let reason = match anchored {
+                // Only a block that may run as the anchor's line; one in a
+                // covered class body is `instance_variable` residue, and the
+                // rest is `ivar_conflict`'s.
+                Anchored::Class => match &owner {
+                    Owner::Either(t)
+                        if variable.is_some()
+                            && self_is == SelfIs::Unknown
+                            && !in_covered
+                            && (hierarchy.descends_from(t, class)
+                                || hierarchy.descends_from(class, t)) =>
+                    {
+                        Some(format!(
+                            "`{shown}` is in a block that runs as {t} or one of its \
+                             instances; rwr cannot carry the rename there, so it can neither \
+                             move nor stay"
+                        ))
+                    }
+                    _ => None,
+                },
+                Anchored::Module | Anchored::Singleton => {
+                    // Moved, as an instance method's variable in a covered
+                    // class; or reported, as a literal or a block's variable
+                    // there.
+                    let placed = !singleton
+                        && is_old
+                        && in_covered
+                        && (variable.is_none()
+                            || matches!(self_is, SelfIs::Instance | SelfIs::Unknown));
+                    (!placed && hierarchy.shares_attr_variable(&owner, class, singleton)).then(
+                        || match (&owner, is_old) {
+                            (Owner::Unknown | Owner::Main, _) => format!(
+                                "`{shown}` sits where rwr cannot tell whose `self` it is (a \
+                                 call that rebinds it, or a literal handed to an object it \
+                                 cannot name), so it may be the variable {attr} reads; the \
+                                 rename can neither move it nor leave it"
+                            ),
+                            (Owner::Instance(c) | Owner::Class(c) | Owner::Either(c), true) => {
+                                format!(
+                                    "`{shown}` is used by {c}, whose objects share the variable \
+                                     {attr} reads, and rwr does not carry the rename there; it \
+                                     can neither move nor stay"
+                                )
+                            }
+                            (Owner::Instance(c) | Owner::Class(c) | Owner::Either(c), false) => {
+                                format!(
+                                    "`{shown}` is already used by {c}, whose objects share the \
+                                     variable {attr} reads, so renaming to it would merge the two"
+                                )
+                            }
+                        },
+                    )
+                }
+            };
+            if let Some(reason) = reason {
+                keep(node.location().start_offset(), reason);
+            }
+        }
+        let mut inner = scope.clone();
+        if let Some(name) = matcher::scope_name_of(&node) {
+            inner.push(name);
+        }
+        let inner_self = self_is.inside(&node);
+        let call = node.as_call_node();
+        let receiver = call.as_ref().and_then(|c| c.receiver());
+        let around = || match self_is {
+            SelfIs::Unknown | SelfIs::Instance => block.clone(),
+            SelfIs::Body | SelfIs::Singleton => {
+                Some(lexical.clone().map_or(Owner::Main, Owner::Either))
+            }
+        };
+        let inner_block = match &node {
+            ruby_prism::Node::ClassNode { .. } | ruby_prism::Node::ModuleNode { .. } => None,
+            ruby_prism::Node::LambdaNode { .. } => around(),
+            _ => match &call {
+                Some(c) if c.block().is_some() => {
+                    let sent_to = receiver
+                        .as_ref()
+                        .and_then(matcher::qualified)
+                        .filter(|n| !matches!(n.as_str(), "Class" | "Module" | "Struct" | "Data"));
+                    match sent_to {
+                        Some(n) => {
+                            Some(Owner::Either(hierarchy.written_at(&n, lexical.as_deref())))
+                        }
+                        None if matcher::rebinds_self(&node) => None,
+                        None => around(),
+                    }
+                }
+                _ => block.clone(),
+            },
+        };
+        // A literal handed to a call names a variable of the call's receiver.
+        let arguments_owner = call.as_ref().map(|_| match &receiver {
+            None | Some(ruby_prism::Node::SelfNode { .. }) => owner_of(self_is, &lexical, &block),
+            Some(r) => matcher::qualified(r)
+                .map(|n| Owner::Class(hierarchy.written_at(&n, lexical.as_deref())))
+                .unwrap_or(Owner::Unknown),
+        });
+        let is_arguments = matches!(node, ruby_prism::Node::ArgumentsNode { .. });
+        for child in crate::pattern::generated::children(&node) {
+            let argument = if is_arguments {
+                argument_of.clone()
+            } else if matches!(child, ruby_prism::Node::ArgumentsNode { .. }) {
+                arguments_owner.clone()
+            } else {
+                None
+            };
+            stack.push((
+                child,
+                inner.clone(),
+                inner_self,
+                inner_block.clone(),
+                argument,
+            ));
         }
     }
     found
@@ -784,10 +998,12 @@ impl Engine {
     /// is enough to need the file.
     pub(crate) fn may_contribute(&self, bytes: &[u8]) -> bool {
         self.filters.iter().any(|f| f.may_contribute(bytes))
-            // A file holding only the new variable name can still refuse the
-            // rename (`ivar_conflict`).
+            // A file holding only either variable name can still refuse the
+            // rename (`ivar_conflict`, `unplaced_ivar`).
             || self.ivars.iter().chain(&self.class_ivars).any(|(_, b)| {
-                memchr::memmem::find(bytes, format!("@{}", b.new).as_bytes()).is_some()
+                [&b.name, &b.new].iter().any(|n| {
+                    memchr::memmem::find(bytes, format!("@{n}").as_bytes()).is_some()
+                })
             })
     }
 
@@ -835,7 +1051,12 @@ impl Engine {
                 .collect();
             // Names whose instance variable a rename carries, whose ancestors
             // the walk must also see (D149).
-            let attrs: Vec<String> = self.ivars.iter().map(|(_, b)| b.name.clone()).collect();
+            let attrs: Vec<String> = self
+                .ivars
+                .iter()
+                .chain(&self.class_ivars)
+                .map(|(_, b)| b.name.clone())
+                .collect();
             let (h, parsed) = crate::hierarchy::Hierarchy::reachable_from(sources, &roots, &attrs);
             let total = sources.len();
             profile::mark("hierarchy", started, || {
@@ -941,9 +1162,23 @@ impl Engine {
 
                 if next == 0 {
                     for (class, backing) in &self.ivars {
+                        let anchored = if ctx.hierarchy.is_module(class) {
+                            Anchored::Module
+                        } else {
+                            Anchored::Class
+                        };
                         if ctx.hierarchy.backs(class, &backing.name)
                             && let Some((start, why)) =
                                 ivar_conflict(&parsed.node(), class, backing, &ctx.hierarchy)
+                                    .or_else(|| {
+                                        unplaced_ivar(
+                                            &parsed.node(),
+                                            class,
+                                            backing,
+                                            anchored,
+                                            &ctx.hierarchy,
+                                        )
+                                    })
                         {
                             let (line, _) = source::line_col(bytes, start);
                             return ScanOutcome::Refused(Refusal {
@@ -956,6 +1191,15 @@ impl Engine {
                         if ctx.hierarchy.backs_singleton(class, &backing.name)
                             && let Some((start, why)) =
                                 class_ivar_conflict(&parsed.node(), class, backing, &ctx.hierarchy)
+                                    .or_else(|| {
+                                        unplaced_ivar(
+                                            &parsed.node(),
+                                            class,
+                                            backing,
+                                            Anchored::Singleton,
+                                            &ctx.hierarchy,
+                                        )
+                                    })
                         {
                             let (line, _) = source::line_col(bytes, start);
                             return ScanOutcome::Refused(Refusal {

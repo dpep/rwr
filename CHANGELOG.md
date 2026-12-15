@@ -123,11 +123,13 @@ checks every Ruby rewrite against the whole file before writing it.
   refused (exit 5) where `@dimension` is already in use (written, or named as `:@dimension` or
   `"@dimension"`, as `instance_variable_set` takes it), where `@size` is an assignment target
   (`@size, @n = ...`, `rescue => @size`), or where an ancestor or shared module also uses `@size`.
-  Renaming a module's `attr_*` is refused where a class that includes the module uses `@size`.
-  An `attr_*` in `class << self` does not carry the class's own `@size`: renaming it is refused
-  where the class or a subclass uses `@size` or `@dimension` outside an instance method.
-  A `@size` in a class-body block or `instance_eval` is reported as `instance_variable` residue;
-  one in a `Class.new(Widget) do` block outside the covered classes refuses the rename.
+  Renaming a module's `attr_*`, or one in `class << self`, is refused wherever `@size` or
+  `@dimension` is used where rwr cannot show it belongs to an unrelated object: a class that
+  includes or extends the module by any route, a base class of one, the module itself under
+  `extend self`, reflection on the class, or a block that rebinds `self` to something rwr cannot
+  name. A `@size` in a class-body block or `instance_eval` is reported as `instance_variable`
+  residue; one in a `Class.new(Widget) do` block, or a block sent to `Widget` from outside it,
+  refuses the rename.
   A hand-written `def size` leaves `@size` alone. If you renamed an `attr_*` with 0.7.0, search
   the class and its subclasses for `@` followed by the old name.
 - **An `attr_*` rename to a name ending in `?` or `!` is refused** (exit 5, nothing written).

@@ -27,6 +27,23 @@ use std::collections::{HashMap, HashSet};
 /// on both sides or the two are talking about different classes (D100).
 pub(crate) use crate::pattern::matcher::qualified as constant_name;
 
+/// Whose `self` an instance variable is read on, as far as the code says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// An instance of this class or module's includers.
+    Instance(String),
+    /// This class or module object itself.
+    Class(String),
+    /// A block that runs as this class or one of its instances, by the call
+    /// it is handed to (`Widget.class_eval`) or the code around it (`scope ->
+    /// { }`, `before_save { }`).
+    Either(String),
+    /// The top level, outside any block.
+    Main,
+    /// A block a call rebinds to an object rwr cannot name.
+    Unknown,
+}
+
 /// Superclass links, keyed by qualified class name.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Hierarchy {
@@ -83,6 +100,15 @@ pub(crate) struct Hierarchy {
     /// interchangeable with an `include`: a rename must not rewrite a call the
     /// refinement is intercepting, or the call quietly stops going through it.
     refines: HashMap<String, Vec<String>>,
+    /// Every mixin as `(host, module, instance side)`, with a module whose
+    /// written name more than one known constant could mean listed once per
+    /// candidate. What the variable guard (D149) proves against: a guess about
+    /// which namesake was meant is not a proof that the anchor was not.
+    mixin_candidates: Vec<(String, String, bool)>,
+    /// Every class and module this run parsed a declaration or a link for.
+    seen: HashSet<String>,
+    /// The names declared with `module`.
+    modules: HashSet<String>,
     /// Every qualified constant this run saw name a class, indexed by last
     /// segment -- what an unqualified name is resolved against.
     ///
@@ -112,9 +138,14 @@ struct Ref {
 struct Collected {
     /// Qualified names of the classes and modules the file declares.
     declared: Vec<String>,
+    /// The subset of `declared` written with `module`.
+    modules: Vec<String>,
     superclass: Vec<(String, Ref)>,
     mixins: Vec<(Ref, Ref)>,
     included: Vec<(Ref, Ref)>,
+    /// The rest of `mixins` but `refines`: `extend`, and `include` in
+    /// `class << self`, which reach the host's singleton.
+    extended: Vec<(Ref, Ref)>,
     refines: Vec<(Ref, Ref)>,
     self_extended: Vec<String>,
     aliases: Vec<(String, Ref)>,
@@ -130,9 +161,11 @@ struct Collected {
 impl Collected {
     fn absorb(&mut self, other: Collected) {
         self.declared.extend(other.declared);
+        self.modules.extend(other.modules);
         self.superclass.extend(other.superclass);
         self.mixins.extend(other.mixins);
         self.included.extend(other.included);
+        self.extended.extend(other.extended);
         self.refines.extend(other.refines);
         self.self_extended.extend(other.self_extended);
         self.aliases.extend(other.aliases);
@@ -227,23 +260,29 @@ fn macro_names(node: &Node<'_>, macros: &[&[u8]]) -> Vec<String> {
         .collect()
 }
 
-/// The modules a `include`/`prepend`/`extend` call names.
-fn mixed_in(node: &Node<'_>) -> Vec<String> {
+/// The mixin a call makes, and the modules it names: `include M`, or the same
+/// call dispatched by name, `send(:include, M)`.
+fn mixed_in(node: &Node<'_>) -> (Vec<u8>, Vec<String>) {
+    let none = (Vec::new(), Vec::new());
     let Some(call) = node.as_call_node() else {
-        return Vec::new();
+        return none;
     };
-    if !MIXINS.contains(&call.name().as_slice()) {
-        return Vec::new();
+    let Some(arguments) = call.arguments() else {
+        return none;
+    };
+    let mut arguments = arguments.arguments().iter().peekable();
+    let mut verb = call.name().as_slice().to_vec();
+    if matches!(verb.as_slice(), b"send" | b"public_send" | b"__send__") {
+        let Some(named) = arguments.next().and_then(|n| n.as_symbol_node()) else {
+            return none;
+        };
+        verb = named.unescaped().to_vec();
     }
-    call.arguments()
-        .into_iter()
-        .flat_map(|a| {
-            a.arguments()
-                .iter()
-                .filter_map(|n| constant_name(&n))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    if !MIXINS.contains(&verb.as_slice()) {
+        return none;
+    }
+    let modules = arguments.filter_map(|n| constant_name(&n)).collect();
+    (verb, modules)
 }
 
 /// The class a mixin call attaches to: the receiver if it names one, otherwise
@@ -252,7 +291,7 @@ fn mixed_in(node: &Node<'_>) -> Vec<String> {
 /// `Account.prepend(Audit)` at the top of a file is the ordinary way to patch a
 /// class you do not own, and it is exactly the shape that has no enclosing
 /// class to attribute to.
-fn mixin_host(node: &Node<'_>, enclosing: Option<&String>) -> Option<String> {
+fn mixin_host(node: &Node<'_>, enclosing: Option<&String>, in_block: bool) -> Option<String> {
     let call = node.as_call_node()?;
     // `refine Account do` is inverted from `include`: the *argument* names the
     // class being extended and the enclosing module is what extends it. Same
@@ -264,6 +303,9 @@ fn mixin_host(node: &Node<'_>, enclosing: Option<&String>) -> Option<String> {
     }
     match call.receiver() {
         Some(receiver) => constant_name(&receiver),
+        // A top-level `include` mixes into Object; one in a block, into
+        // whatever the block runs as.
+        None if enclosing.is_none() && !in_block => Some("Object".to_string()),
         None => enclosing.cloned(),
     }
 }
@@ -287,8 +329,9 @@ fn constant_alias(node: &Node<'_>) -> Option<(String, String)> {
 /// spelled there. Reimplementing the spelling is what produced D100's bug.
 fn links(root: &Node<'_>) -> Collected {
     let mut out = Collected::default();
-    let mut stack = vec![(generated::dup(root), Vec::<String>::new())];
-    while let Some((node, scope)) = stack.pop() {
+    // The flag: whether the node sits in a block, whose `self` may be anything.
+    let mut stack = vec![(generated::dup(root), Vec::<String>::new(), false)];
+    while let Some((node, scope, in_block)) = stack.pop() {
         let enclosing = enclosing_class(&scope);
         let mut inner = scope.clone();
         if let Some(entry) = scope_name_of(&node) {
@@ -305,6 +348,9 @@ fn links(root: &Node<'_>) -> Collected {
         };
         if declares && let Some(name) = &here {
             out.declared.push(name.clone());
+            if matches!(node, Node::ModuleNode { .. }) {
+                out.modules.push(name.clone());
+            }
             if let Some(class) = node.as_class_node()
                 && let Some(parent) = class.superclass()
                 && let Some(written) = constant_name(&parent)
@@ -338,18 +384,15 @@ fn links(root: &Node<'_>) -> Collected {
         {
             out.self_extended.push(host);
         }
-        let modules = mixed_in(&node);
+        let (verb, modules) = mixed_in(&node);
         if !modules.is_empty()
-            && let Some(host) = mixin_host(&node, enclosing.as_ref())
+            && let Some(host) = mixin_host(&node, enclosing.as_ref(), in_block)
         {
             let host = Ref {
                 written: host,
                 enclosing: enclosing.clone(),
             };
-            let refines = node
-                .as_call_node()
-                .is_some_and(|c| c.name().as_slice() == b"refine");
-            if refines {
+            if verb == b"refine" {
                 // The refinement's body belongs to the enclosing module, so that
                 // is what contributes to the host.
                 if let Some(module) = &enclosing {
@@ -363,10 +406,10 @@ fn links(root: &Node<'_>) -> Collected {
             } else {
                 // `extend M` reaches the host's singleton table and the other
                 // two reach its instance table, so which spelling it was decides
-                // whether a `#` rename may move a `def` written in M.
-                let instance_side = node
-                    .as_call_node()
-                    .is_some_and(|c| matches!(c.name().as_slice(), b"include" | b"prepend"));
+                // whether a `#` rename may move a `def` written in M. An
+                // `include` in `class << self` is the singleton's, an `extend`.
+                let instance_side = matches!(verb.as_slice(), b"include" | b"prepend")
+                    && scope.last().map(String::as_str) != Some(SINGLETON);
                 for module in modules {
                     let module = Ref {
                         written: module,
@@ -374,6 +417,8 @@ fn links(root: &Node<'_>) -> Collected {
                     };
                     if instance_side {
                         out.included.push((host.clone(), module.clone()));
+                    } else {
+                        out.extended.push((host.clone(), module.clone()));
                     }
                     out.mixins.push((host.clone(), module));
                 }
@@ -404,8 +449,13 @@ fn links(root: &Node<'_>) -> Collected {
                 out.singleton_attrs.push((host, name));
             }
         }
+        let in_block = match node {
+            Node::ClassNode { .. } | Node::ModuleNode { .. } => false,
+            Node::BlockNode { .. } | Node::LambdaNode { .. } => true,
+            _ => in_block,
+        };
         for child in generated::children(&node) {
-            stack.push((child, inner.clone()));
+            stack.push((child, inner.clone(), in_block));
         }
     }
     out
@@ -570,6 +620,8 @@ impl Hierarchy {
         let mut constants: HashSet<String> = HashSet::new();
         let mut done = vec![false; candidates.len()];
         let mut parsed_total = 0usize;
+        // Last segments of the roots and of whatever mixes one in, transitively.
+        let mut carriers: HashSet<String> = known.clone();
 
         loop {
             let finders: Vec<memchr::memmem::Finder<'static>> = known
@@ -628,22 +680,32 @@ impl Hierarchy {
                         grew = true;
                     }
                 }
-                // A root module's includers, and so their subclasses, when its
-                // `attr_*` may carry a variable: their instance methods share it
-                // (D149). Not for every module, which would pull in every
-                // includer of `Comparable`.
-                if !attrs.is_empty() {
-                    for (host, module) in &found.included {
-                        if roots
-                            .iter()
-                            .any(|r| last_segment(r) == last_segment(&module.written))
-                            && known.insert(last_segment(&host.written).to_string())
-                        {
+                all.absorb(found);
+            }
+            // Whatever mixes in a root module, or something that does, when its
+            // `attr_*` may carry a variable: its objects share it (D149). Over
+            // everything collected, so the order files arrive in cannot hide a
+            // link. Not for every module, which would pull in every includer of
+            // `Comparable`.
+            if !attrs.is_empty() {
+                loop {
+                    let hosts: Vec<String> = all
+                        .mixins
+                        .iter()
+                        .filter(|(_, module)| carriers.contains(last_segment(&module.written)))
+                        .map(|(host, _)| last_segment(&host.written).to_string())
+                        .filter(|host| !carriers.contains(host))
+                        .collect();
+                    if hosts.is_empty() {
+                        break;
+                    }
+                    for host in hosts {
+                        carriers.insert(host.clone());
+                        if known.insert(host) {
                             grew = true;
                         }
                     }
                 }
-                all.absorb(found);
             }
             if !grew {
                 break;
@@ -656,10 +718,18 @@ impl Hierarchy {
         // the walk down never parses it. Only facts about the ancestors are
         // kept, so a sibling parsed on the way changes nothing else. Only for a
         // name some `attr_*` declares, which `backs` needs anyway.
-        let ancestors = all.macro_attrs.iter().any(|(_, name)| attrs.contains(name));
-        // The roots' own chain, by last segment as the walk down is.
-        let mut chain: HashSet<String> =
-            roots.iter().map(|r| last_segment(r).to_string()).collect();
+        let ancestors = all
+            .macro_attrs
+            .iter()
+            .chain(&all.singleton_attrs)
+            .any(|(_, name)| attrs.contains(name));
+        // The roots' own chain, by last segment as the walk down is, and every
+        // carrier's: a carrier's ancestor runs its methods on the carrier.
+        let mut chain: HashSet<String> = roots
+            .iter()
+            .map(|r| last_segment(r).to_string())
+            .chain(carriers.iter().cloned())
+            .collect();
         loop {
             if !ancestors {
                 break;
@@ -720,6 +790,11 @@ impl Hierarchy {
                         .into_iter()
                         .filter(|(host, _)| wanted_here(&host.written))
                         .collect(),
+                    extended: found
+                        .extended
+                        .into_iter()
+                        .filter(|(host, _)| wanted_here(&host.written))
+                        .collect(),
                     ..Collected::default()
                 };
                 constants.extend(kept.constants().map(str::to_string));
@@ -755,6 +830,26 @@ impl Hierarchy {
             let (host, module) = (h.resolve(host), h.resolve(module));
             h.included.entry(host).or_default().push(module);
         }
+        for (side, pairs) in [(true, &all.included), (false, &all.extended)] {
+            for (host, module) in pairs {
+                let host = h.resolve(host);
+                for candidate in h.candidates(module) {
+                    h.mixin_candidates.push((host.clone(), candidate, side));
+                }
+            }
+        }
+        h.modules = all.modules.iter().map(|m| h.resolve_name(m)).collect();
+        h.seen = all
+            .declared
+            .iter()
+            .map(|d| h.resolve_name(d))
+            .chain(
+                h.superclass
+                    .iter()
+                    .flat_map(|(c, p)| [c.clone(), p.clone()]),
+            )
+            .chain(h.mixin_candidates.iter().map(|(host, _, _)| host.clone()))
+            .collect();
         for (host, module) in &all.refines {
             let (host, module) = (h.resolve(host), h.resolve(module));
             h.refines.entry(host).or_default().push(module);
@@ -905,6 +1000,169 @@ impl Hierarchy {
     /// that `Util.foo` and `Util#foo` name one method rather than two.
     pub(crate) fn extends_itself(&self, class: &str) -> bool {
         self.self_extended.contains(&self.canonical(class))
+    }
+
+    /// Whether `name` was declared with `module`.
+    pub(crate) fn is_module(&self, name: &str) -> bool {
+        self.modules.contains(&self.canonical(name))
+    }
+
+    /// Every known constant a written name could mean: what `resolve` picks,
+    /// and any other whose qualified name ends with what was written.
+    fn candidates(&self, r: &Ref) -> Vec<String> {
+        let mut out = vec![self.canonical(&self.resolve(r))];
+        let suffix = format!("::{}", r.written.trim_start_matches("::"));
+        for name in self
+            .by_segment
+            .get(last_segment(&r.written))
+            .into_iter()
+            .flatten()
+        {
+            if name.ends_with(&suffix) || *name == r.written {
+                let name = self.canonical(name);
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    /// The modules `host` puts on its instances (`true`) or on itself
+    /// (`false`), every candidate of an ambiguous name included.
+    fn mixed_into<'a>(&'a self, host: &'a str, side: bool) -> impl Iterator<Item = &'a str> + 'a {
+        self.mixin_candidates
+            .iter()
+            .filter(move |(h, _, s)| *s == side && self.same_class(h, host))
+            .map(|(_, m, _)| m.as_str())
+    }
+
+    /// Whether `module` is `host` or reaches it through `include`, at any depth.
+    fn includes_transitively(&self, host: &str, module: &str, seen: &mut HashSet<String>) -> bool {
+        if self.same_class(host, module) {
+            return true;
+        }
+        if !seen.insert(self.canonical(host)) {
+            return false;
+        }
+        let next: Vec<&str> = self.mixed_into(host, true).collect();
+        next.into_iter()
+            .any(|m| self.includes_transitively(m, module, seen))
+    }
+
+    /// Every class this run knows of in `class`'s line below it, itself first.
+    fn line_below<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        std::iter::once(class).chain(
+            self.seen
+                .iter()
+                .map(String::as_str)
+                .filter(move |d| !self.same_class(d, class) && self.descends_from(d, class)),
+        )
+    }
+
+    /// Whether an `@name` written where `owner` is `self` may be the variable
+    /// an `attr_*` reads -- the instance one of the module `anchor`, or, with
+    /// `singleton`, the class-level one of `anchor`'s `class << self` (D149).
+    ///
+    /// The answer is no only where the hierarchy shows it: no object that runs
+    /// the code carries the anchor's variable, through `include`, `extend`,
+    /// inheritance, or a module mixed into any of them. Everything else is yes.
+    pub(crate) fn shares_attr_variable(
+        &self,
+        owner: &Owner,
+        anchor: &str,
+        singleton: bool,
+    ) -> bool {
+        self.shares(owner, anchor, singleton, &mut HashSet::new())
+    }
+
+    fn shares(
+        &self,
+        owner: &Owner,
+        anchor: &str,
+        singleton: bool,
+        visited: &mut HashSet<(bool, String)>,
+    ) -> bool {
+        // Whether `class`'s own object (`false`) or its instances (`true`)
+        // carry the variable, whatever they inherit.
+        let carries = |class: &str, instance: bool| {
+            if singleton {
+                return !instance && self.descends_from(class, anchor);
+            }
+            let mut ancestors = vec![self.canonical(class)];
+            while let Some(parent) = self
+                .superclass
+                .get(ancestors.last().unwrap_or(&String::new()))
+            {
+                let parent = self.canonical(parent);
+                if ancestors.contains(&parent) {
+                    break;
+                }
+                ancestors.push(parent);
+            }
+            ancestors.iter().any(|x| {
+                if instance {
+                    self.includes_transitively(x, anchor, &mut HashSet::new())
+                } else {
+                    self.mixed_into(x, false)
+                        .any(|m| self.includes_transitively(m, anchor, &mut HashSet::new()))
+                        || (self.extends_itself(x)
+                            && self.includes_transitively(x, anchor, &mut HashSet::new()))
+                }
+            })
+        };
+        let (class, instance) = match owner {
+            Owner::Unknown => return true,
+            // `main` is an Object, which carries the variable only through a
+            // top-level `include`.
+            Owner::Main => {
+                return !singleton
+                    && self.includes_transitively("Object", anchor, &mut HashSet::new())
+                    && !self.same_class("Object", anchor);
+            }
+            Owner::Either(c) => {
+                return self.shares(&Owner::Instance(c.clone()), anchor, singleton, visited)
+                    || self.shares(&Owner::Class(c.clone()), anchor, singleton, visited);
+            }
+            Owner::Instance(c) => (c.as_str(), true),
+            Owner::Class(c) => (c.as_str(), false),
+        };
+        // Code that runs on every object, class objects included.
+        let everywhere: &[&str] = if instance && singleton {
+            &["Object", "BasicObject", "Kernel", "Module", "Class"]
+        } else if instance {
+            &["Object", "BasicObject", "Kernel"]
+        } else {
+            &["Object", "BasicObject"]
+        };
+        if everywhere.contains(&self.canonical(class).as_str()) {
+            return true;
+        }
+        if !visited.insert((instance, self.canonical(class))) {
+            return false;
+        }
+        if self.line_below(class).any(|d| carries(d, instance)) {
+            return true;
+        }
+        if !instance {
+            return false;
+        }
+        // A module's instance methods run wherever it is mixed in.
+        let hosts: Vec<(String, bool)> = self
+            .mixin_candidates
+            .iter()
+            .filter(|(_, m, _)| self.same_class(m, class))
+            .map(|(h, _, side)| (h.clone(), *side))
+            .collect();
+        hosts.into_iter().any(|(host, side)| {
+            let owner = if side {
+                Owner::Instance(host)
+            } else {
+                Owner::Class(host)
+            };
+            self.shares(&owner, anchor, singleton, visited)
+        }) || (self.extends_itself(class)
+            && self.shares(&Owner::Class(class.to_string()), anchor, singleton, visited))
     }
 
     /// Whether `class` is `ancestor` or descends from it.

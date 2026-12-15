@@ -2043,7 +2043,7 @@ impl SelfIs {
 }
 
 /// Whether a call runs its block with a different `self`.
-fn rebinds_self(node: &Node<'_>) -> bool {
+pub(crate) fn rebinds_self(node: &Node<'_>) -> bool {
     let Some(call) = node.as_call_node() else {
         return false;
     };

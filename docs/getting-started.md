@@ -252,12 +252,22 @@ nothing is written:
   assign it on its own line and rerun;
 - an ancestor, or a module also included elsewhere, uses `@label`: its methods
   run on objects the rename does not cover;
-- the `attr_*` is a module's, and a class that includes the module, or a
-  subclass of one, uses `@label`: rwr does not carry the rename into them;
+- the `attr_*` is a module's, and `@label` or the new name is used anywhere
+  rwr cannot show belongs to another object: a class that includes or extends
+  the module (directly, through another module, or through `send(:include)`), a
+  subclass or base class of one, the module itself when it uses `extend self`
+  or `module_function`, or a block that rebinds `self` to something rwr cannot
+  name (`obj.instance_eval`, `Class.new do`);
 - the new name ends in `?` or `!`, which no `attr_*` can declare: write a
   `def` and rerun;
 - a `Class.new(Widget) do ... end` block outside the class uses `@label` or
-  the new name: an anonymous subclass rwr cannot name.
+  the new name: an anonymous subclass rwr cannot name;
+- a block sent to the class from outside it (`Widget.class_eval do`,
+  `Widget.send(:define_method, :x) { }`) uses `@label`.
+
+A `@label` in a class that shares nothing with the anchor is another
+object's variable and stays, and so is one in a block written there: rwr reads
+a block's `self` as the class it is sent to, or else the code around it.
 
 A `@label` in a class method is the class object's own variable and is left
 alone. One in a block that may run with another `self` (a `before_save { }`
@@ -269,7 +279,9 @@ is not reported.
 An `attr_*` inside `class << self` (renamed as `Widget.label`) reads the class
 object's `@label`, which rwr does not move. Where the class or a subclass uses
 `@label` or the new name outside an instance method (the class body, a class
-method, a class-body block), the rename is refused (exit 5).
+method, a class-body block), the rename is refused (exit 5). So is one in a
+module the class extends, or named in reflection on the class
+(`Widget.instance_variable_set(:@label, 1)`).
 
 ## Read the residue report
 

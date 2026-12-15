@@ -4968,6 +4968,38 @@ covered class body the block is still residue.
 variable nodes alone. A symbol or string literal that is exactly `@dimension`, where a written one
 would collide, now refuses the same way. The old name's literals stay `symbol`/`string` residue.
 
+*Amended: the guard fails closed (`engine::unplaced_ivar`).* Three rounds of patches each found a
+neighbouring shape (a module that includes the anchor, `extend`, an includer's base class,
+`send(:include)`, `class_eval` from outside, reflection in `class << self`) where `@size` was
+classified "another object's, leave it" when it was not. Each was an allow-list missing one entry.
+The guard turns it round. **For a module's or a `class << self` `attr_*`: an `@old` or `@new`, or
+a literal `:@old`/`"@new"`, that the rename neither moves nor reports is left only where the
+hierarchy shows that no object running that code carries the anchor's variable; anywhere else the
+rename refuses (exit 5).** "Running that code" is read from `self`: an instance method's class, a
+class body's or class method's class object, a block's receiver when it is a named class
+(`Widget.class_eval`, `Widget.send(:define_method)`), otherwise the code around the block, and
+the receiver for a literal handed to a call. A rebinding call on anything else (`obj.instance_eval`,
+`Class.new do`) has no `self` to check, so it refuses. "Carries" follows `include`, `extend`,
+`include` in `class << self`, `extend self`/`module_function`, `send(:include, ...)`, a top-level
+`include` (into Object), inheritance both ways, and a module mixed into any of those, at any depth.
+The hierarchy walk follows the same links to find the files, and walks up from every carrier. A
+mixin whose short name more than one known constant could mean counts as all of them: the lexical
+lookup is a guess, and `class Admin::Widget; include Sizeable` is the case where it guessed wrong.
+A class anchor keeps the rules above, plus a block sent to a class in its line from outside it.
+
+The one assumption: a block that is not a rebinding call keeps the `self` of the code around it, so
+a DSL block in an unrelated class (`scope -> { @guardian }`, `advanced_filter { }`, an RSpec
+`before { }`) is that class's. Treating those as unknown refused `ReviewableActionBuilder#guardian`
+on discourse over four such blocks in unrelated classes. Measured with `check` on discourse and
+mastodon, before and after: `TimeSniffer::Parser#offset`, `AdminConfirmation#token`,
+`DistributedMutex#validity`, `Guardian#request`, `HasCustomFields#preloaded_custom_fields`,
+`HasErrors#forbidden`, `ReviewableActionBuilder#guardian` and `#actions`,
+`Scheduler::Deferrable#async`, `StatusFinder#url`, `UnblockDomainService#domain_block`,
+`FetchResourceService#response_code` and `BaseDimension#loaded` move the same sites with the same
+residue and no refusal; `GlobalSetting.provider` and `PostActionType.flag_settings` refuse on the
+class-level variable as before. Known false refusal: a nested `module Admin; class Widget; include
+Sizeable` whose `Admin::Sizeable` really is the one meant, when a top-level `Sizeable` is renamed.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,
