@@ -239,16 +239,20 @@ fn ivar_conflict(
     let old = format!("@{}", backing.name);
     let new = format!("@{}", backing.new);
     let mut found: Option<(usize, String)> = None;
+    // The fourth element is the superclass of the innermost `Class.new(X) do`
+    // block, a subclass with no class keyword for `scope` to name.
     let mut stack = vec![(
         crate::pattern::generated::dup(root),
         Vec::<String>::new(),
         SelfIs::Body,
+        None::<String>,
     )];
-    while let Some((node, scope, self_is)) = stack.pop() {
+    while let Some((node, scope, self_is, anonymous)) = stack.pop() {
+        let lexical = matcher::enclosing_class(&scope);
         if let Some(name) = residue::instance_variable_name(&node)
             // A class body's or class method's `@name` is the class object's.
             && matches!(self_is, SelfIs::Instance | SelfIs::Unknown)
-            && let Some(here) = matcher::enclosing_class(&scope)
+            && let Some(here) = anonymous.clone().or_else(|| lexical.clone())
         {
             let covered = hierarchy.same_class(&here, class)
                 || hierarchy.descends_from(&here, class)
@@ -261,6 +265,19 @@ fn ivar_conflict(
                 Some(format!(
                     "`{new}` is already an instance variable of {here}, so renaming `{old}` \
                      to it would merge the two"
+                ))
+            } else if name == old.as_bytes()
+                && anonymous.is_some()
+                && (covered || beyond || includer)
+                // Inside a covered class body it is already `instance_variable`
+                // residue.
+                && !lexical.as_deref().is_some_and(|l| {
+                    hierarchy.same_class(l, class) || hierarchy.descends_from(l, class)
+                })
+            {
+                Some(format!(
+                    "`{old}` is used in a `Class.new({here})` block, a subclass rwr cannot \
+                     name, so it can neither move nor stay"
                 ))
             } else if name == old.as_bytes() && includer {
                 Some(format!(
@@ -297,11 +314,28 @@ fn ivar_conflict(
             inner.push(name);
         }
         let inner_self = self_is.inside(&node);
+        let inner_anonymous = match &node {
+            ruby_prism::Node::ClassNode { .. } | ruby_prism::Node::ModuleNode { .. } => None,
+            _ => anonymous_superclass(&node).or(anonymous),
+        };
         for child in crate::pattern::generated::children(&node) {
-            stack.push((child, inner.clone(), inner_self));
+            stack.push((child, inner.clone(), inner_self, inner_anonymous.clone()));
         }
     }
     found
+}
+
+/// `X` in `Class.new(X) do ... end`.
+fn anonymous_superclass(node: &ruby_prism::Node<'_>) -> Option<String> {
+    let call = node.as_call_node()?;
+    if call.name().as_slice() != b"new" || call.block().is_none() {
+        return None;
+    }
+    if matcher::qualified(&call.receiver()?).as_deref() != Some("Class") {
+        return None;
+    }
+    let first = call.arguments()?.arguments().iter().next()?;
+    matcher::qualified(&first)
 }
 
 /// Why this source cannot take the rename of an `attr_*` in `class << self`,

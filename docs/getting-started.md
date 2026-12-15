@@ -254,7 +254,9 @@ nothing is written:
 - the `attr_*` is a module's, and a class that includes the module, or a
   subclass of one, uses `@label`: rwr does not carry the rename into them;
 - the new name ends in `?` or `!`, which no `attr_*` can declare: write a
-  `def` and rerun.
+  `def` and rerun;
+- a `Class.new(Widget) do ... end` block outside the class uses `@label` or
+  the new name: an anonymous subclass rwr cannot name.
 
 A `@label` in a class method is the class object's own variable and is left
 alone. One in a block that may run with another `self` (a `before_save { }`

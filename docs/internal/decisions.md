@@ -4956,6 +4956,13 @@ rename where the class or a descendant uses `@size` or `@dimension` anywhere but
 -- class-body blocks included, since their `self` is unknown. Moving it is not attempted: each
 subclass's class object holds its own copy, and nothing yet places those.
 
+*Amended: a `Class.new(Widget) do` block outside the covered classes refuses.* Its `def` has no class
+keyword, so `enclosing_class` was None and its `@size` was dropped without a word -- not the residue
+the rule above promises, which `residue::scoped_to` keeps only inside a covered class. `ivar_conflict`
+now reads the block's superclass argument as the class it sits in: its `@dimension` refuses as a
+merge, and its `@size`, which nothing would report, refuses as neither movable nor leavable. Inside a
+covered class body the block is still residue.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,

@@ -5819,6 +5819,19 @@ fn a_singleton_attr_rename_refuses_over_its_class_variable() {
     assert!(after.contains("def a; @size; end"), "{after}");
 }
 
+/// A `Class.new(Widget) do ... end` subclass has no class keyword to place its
+/// `@size` by; rwr cannot move it, so the rename refuses rather than drop it.
+#[test]
+fn an_instance_variable_in_an_anonymous_subclass_refuses() {
+    let widget = "class Widget\n  attr_accessor :size\n  def a; @size; end\nend\n";
+    let tiny = "Tiny = Class.new(Widget) do\n  def f; @size; end\nend\n";
+    let dir = files(&[("widget.rb", widget), ("tiny.rb", tiny)]);
+    let out = rename_size(dir.path());
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert_eq!(read(&dir, "widget.rb"), widget, "nothing is written");
+    assert!(stderr(&out).contains("tiny.rb"), "{}", stderr(&out));
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]
