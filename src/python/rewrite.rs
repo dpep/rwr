@@ -582,12 +582,12 @@ impl Site<'_, '_> {
     }
 
     /// The template's text with every capture written back, re-indented to
-    /// `indent`. `wrap` parenthesizes each capture that might need it.
-    fn render(&self, indent: &str, wrap: bool) -> Result<String, Refusal> {
+    /// `indent`. `wrap(i)` parenthesizes the `i`th capture if it might need it.
+    fn render(&self, indent: &str, wrap: impl Fn(usize) -> bool) -> Result<String, Refusal> {
         let template = self.template.spelled(self.eol);
         let t = template.source();
         let mut replacements: Vec<(usize, usize, String)> = Vec::new();
-        for var in template.vars() {
+        for (i, var) in template.vars().iter().enumerate() {
             let name = var.name.as_deref().unwrap_or_default();
             let sigil = match var.arity {
                 Arity::One => 0,
@@ -601,7 +601,7 @@ impl Site<'_, '_> {
             let text = match span {
                 Span::At(r) => {
                     let text = &self.src[r];
-                    if wrap && bound.is_some_and(|b| wants_parens(b, text)) {
+                    if wrap(i) && bound.is_some_and(|b| wants_parens(b, text)) {
                         format!("({text})")
                     } else {
                         text.to_string()
@@ -698,16 +698,29 @@ impl Site<'_, '_> {
     }
 
     fn rendered(&self, indent: &str) -> Result<Rendered, Refusal> {
-        let bare = self.render(indent, false)?;
+        let bare = self.render(indent, |_| false)?;
         if let Some(root) = self.reads_back(&bare) {
             return Ok(Rendered { text: bare, root });
         }
-        let wrapped = self.render(indent, true)?;
+        let mut wrap = vec![true; self.template.spelled(self.eol).vars().len()];
+        let wrapped = self.render(indent, |i| wrap[i])?;
         match self.reads_back(&wrapped) {
-            Some(root) => Ok(Rendered {
-                text: wrapped,
-                root,
-            }),
+            Some(mut root) => {
+                // Then unwrap each capture whose pair the reading does not need.
+                let mut text = wrapped;
+                for i in 0..wrap.len() {
+                    wrap[i] = false;
+                    let fewer = self.render(indent, |j| wrap[j])?;
+                    if fewer == text {
+                        continue;
+                    }
+                    match self.reads_back(&fewer) {
+                        Some(r) => (text, root) = (fewer, r),
+                        None => wrap[i] = true,
+                    }
+                }
+                Ok(Rendered { text, root })
+            }
             None => Err(Refusal::TemplateMismatch {
                 at: self.node.start().to_usize(),
                 error: match self.node {
@@ -1194,6 +1207,19 @@ mod tests {
             // A capture that would bind differently in the template, too.
             ("double($X)", "$X * 2", "double(a + b)\n", "(a + b) * 2\n"),
             ("double($X)", "$X * 2", "double(a)\n", "a * 2\n"),
+            // Only the capture that would bind differently gets a pair.
+            (
+                "self.assertEqual($A, $B)",
+                "assert $A == $B",
+                "self.assertEqual(x < y, True)\n",
+                "assert (x < y) == True\n",
+            ),
+            (
+                "$V = $X",
+                "$V = g($X)",
+                "a, b = 1, 2\n",
+                "a, b = g((1, 2))\n",
+            ),
             // A capture continued across lines by its enclosing brackets.
             (
                 "not $X",
