@@ -337,7 +337,8 @@ shapes; `$M` covers `mock`, `unittest.mock` and `mocker`. In Ruby the same idea
 reads `match: stub_const($C, *$A)` with `$C: { prefix: ['OurPkg::'] }`.
 
 An empty list is refused, as are an empty string (every string starts with it),
-an entry listed twice, `prefix:` beside `value:` or `name:`, and `prefix:` on a
+an entry listed twice, `prefix:` beside `value:`, `name:`, `type:`, `type_not:`
+or an `is:` other than `string` (none can match a string literal), and `prefix:` on a
 capture that binds a name (`$M` in `$R.$M`) or a run (`*$A`) rather than one
 value.
 

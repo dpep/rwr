@@ -509,6 +509,22 @@ pub(crate) fn prefix_list(constraint: &Constraint, prefixes: &[String]) -> Resul
     if constraint.name.is_some() {
         return Err("cannot stand beside `name:`: a name is never a string literal".into());
     }
+    if let Some(kind) = constraint.is.filter(|k| *k != NodeKind::String) {
+        let kind = format!("{kind:?}").to_lowercase();
+        return Err(format!(
+            "cannot stand beside `is: {kind}`: a {kind} is never a string literal"
+        ));
+    }
+    for (key, set) in [
+        ("type", constraint.receiver_type.is_some()),
+        ("type_not", constraint.type_not.is_some()),
+    ] {
+        if set {
+            return Err(format!(
+                "cannot stand beside `{key}:`: a string literal never resolves to a type"
+            ));
+        }
+    }
     if prefixes.iter().any(String::is_empty) {
         return Err("lists the empty string, which every string starts with".into());
     }
@@ -2007,6 +2023,18 @@ mod tests {
                 "beside `name:`",
             ),
             (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a], is: symbol }\n",
+                "beside `is: symbol`",
+            ),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a], type: String }\n",
+                "beside `type:`",
+            ),
+            (
+                "match: foo($V)\nwhere:\n  $V: { prefix: [a], type_not: [Integer] }\n",
+                "beside `type_not:`",
+            ),
+            (
                 "match: foo($V)\nwhere:\n  $V: { prefix: [''] }\n",
                 "empty string",
             ),
@@ -2019,6 +2047,7 @@ mod tests {
             assert!(err.contains(needle), "{yaml}: {err}");
         }
         assert!(refuse("match: foo($V)\nwhere:\n  $V: { prefix: [a] }\n").is_none());
+        assert!(refuse("match: foo($V)\nwhere:\n  $V: { prefix: [a], is: string }\n").is_none());
         let typo = parse(
             "match: foo($V)\nwhere:\n  $V: { prefixes: [a] }\n",
             "t",

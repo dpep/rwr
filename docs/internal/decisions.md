@@ -5007,6 +5007,9 @@ That volume is why the template is documented, not shipped: it is policy, not sl
 `name:` (a name is never a string literal, so the rule matches nothing), an empty-string entry
 (every string starts with it, so the key says nothing), and an entry listed twice, as `value:`
 refuses one. The checks are one function, `rule::prefix_list`, shared by both languages.
+`type:`, `type_not:` and an `is:` other than `string` are refused beside `prefix:` for the same
+reason as `name:`: `type:` never resolves a literal, `type_not:` needs a resolved type to pass, and
+the other `is:` kinds are never string literals, so each such rule would match nothing.
 
 *Reverses if:* rules turn up that need a prefix inside interpolated strings, or a suffix/contains
 form, often enough to justify a general string-matching predicate instead.
