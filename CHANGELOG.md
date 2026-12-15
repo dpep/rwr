@@ -118,7 +118,8 @@ checks every Ruby rewrite against the whole file before writing it.
   `:dimension` left `@size` behind, so `dimension` returned nil and `dimension=` wrote a variable
   nothing read, at exit 0 with nothing reported; `attr_reader` and `attr_writer` too. `@size` now
   moves wherever it is an instance's variable in the classes the rename covers. The rename is
-  refused (exit 5) where `@dimension` is already in use, where `@size` is an assignment target
+  refused (exit 5) where `@dimension` is already in use (written, or named as `:@dimension` or
+  `"@dimension"`, as `instance_variable_set` takes it), where `@size` is an assignment target
   (`@size, @n = ...`, `rescue => @size`), or where an ancestor or shared module also uses `@size`.
   Renaming a module's `attr_*` is refused where a class that includes the module uses `@size`.
   An `attr_*` in `class << self` does not carry the class's own `@size`: renaming it is refused

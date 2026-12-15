@@ -4963,6 +4963,11 @@ now reads the block's superclass argument as the class it sits in: its `@dimensi
 merge, and its `@size`, which nothing would report, refuses as neither movable nor leavable. Inside a
 covered class body the block is still residue.
 
+*Amended: the new name collides when it is named, not only written.* `instance_variable_set(:@dimension,
+1)` in a covered class merged with the renamed variable at exit 0, because the merge check read
+variable nodes alone. A symbol or string literal that is exactly `@dimension`, where a written one
+would collide, now refuses the same way. The old name's literals stay `symbol`/`string` residue.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,

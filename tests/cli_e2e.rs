@@ -5832,6 +5832,25 @@ fn an_instance_variable_in_an_anonymous_subclass_refuses() {
     assert!(stderr(&out).contains("tiny.rb"), "{}", stderr(&out));
 }
 
+/// `instance_variable_set(:@dimension, ...)` names the new variable as surely
+/// as `@dimension` does, so it collides the same way.
+#[test]
+fn a_reflective_use_of_the_new_name_refuses() {
+    for reach in [
+        "instance_variable_set(:@dimension, 1)",
+        "instance_variable_get(\"@dimension\")",
+    ] {
+        let source = format!(
+            "class Widget\n  attr_accessor :size\n  def a; @size; end\n  def b; {reach}; end\nend\n"
+        );
+        let dir = fixture(&source);
+        let out = rename_size(dir.path());
+        assert_eq!(out.status.code(), Some(5), "{reach}: {}", stderr(&out));
+        assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
+        assert!(stderr(&out).contains("@dimension"), "{}", stderr(&out));
+    }
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]

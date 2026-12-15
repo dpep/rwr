@@ -249,7 +249,23 @@ fn ivar_conflict(
     )];
     while let Some((node, scope, self_is, anonymous)) = stack.pop() {
         let lexical = matcher::enclosing_class(&scope);
-        if let Some(name) = residue::instance_variable_name(&node)
+        // `instance_variable_set(:@dimension, ...)` names the new variable as
+        // surely as `@dimension` does.
+        let named = residue::instance_variable_name(&node)
+            .map(<[u8]>::to_vec)
+            .or_else(|| {
+                let literal = match &node {
+                    ruby_prism::Node::SymbolNode { .. } => {
+                        node.as_symbol_node().map(|s| s.unescaped().to_vec())
+                    }
+                    ruby_prism::Node::StringNode { .. } => {
+                        node.as_string_node().map(|s| s.unescaped().to_vec())
+                    }
+                    _ => None,
+                };
+                literal.filter(|l| l == new.as_bytes())
+            });
+        if let Some(name) = named.as_deref()
             // A class body's or class method's `@name` is the class object's.
             && matches!(self_is, SelfIs::Instance | SelfIs::Unknown)
             && let Some(here) = anonymous.clone().or_else(|| lexical.clone())

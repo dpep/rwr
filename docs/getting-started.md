@@ -246,7 +246,8 @@ convention only, so renaming it leaves `@label` alone.
 Where rwr cannot move the variable safely, the rename is refused (exit 5) and
 nothing is written:
 
-- `@caption` is already a variable of those instances, so the two would merge;
+- `@caption` is already a variable of those instances, written or named as
+  `:@caption` (`instance_variable_set(:@caption, x)`), so the two would merge;
 - `@label` is an assignment target (`@label, @x = ...`, `rescue => @label`):
   assign it on its own line and rerun;
 - an ancestor, or a module also included elsewhere, uses `@label`: its methods
