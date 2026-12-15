@@ -613,6 +613,21 @@ impl Hierarchy {
                         grew = true;
                     }
                 }
+                // A root module's includers, and so their subclasses, when its
+                // `attr_*` may carry a variable: their instance methods share it
+                // (D149). Not for every module, which would pull in every
+                // includer of `Comparable`.
+                if !attrs.is_empty() {
+                    for (host, module) in &found.included {
+                        if roots
+                            .iter()
+                            .any(|r| last_segment(r) == last_segment(&module.written))
+                            && known.insert(last_segment(&host.written).to_string())
+                        {
+                            grew = true;
+                        }
+                    }
+                }
                 all.absorb(found);
             }
             if !grew {
@@ -818,6 +833,16 @@ impl Hierarchy {
             names.contains(name)
                 && (self.descends_from(host, class) || self.may_rename_into(host, class))
         })
+    }
+
+    /// Whether `here` includes the module `class`, itself or through an
+    /// ancestor: its instances get the module's methods, but a rename anchored
+    /// on the module does not follow it there.
+    pub(crate) fn includes(&self, here: &str, class: &str) -> bool {
+        let module = self.canonical(class);
+        self.included
+            .iter()
+            .any(|(host, modules)| modules.contains(&module) && self.descends_from(here, host))
     }
 
     /// Whether instance methods written in `here` also run on objects a rename

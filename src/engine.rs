@@ -251,10 +251,19 @@ fn ivar_conflict(
                 || hierarchy.descends_from(&here, class)
                 || hierarchy.may_rename_into(&here, class);
             let beyond = !covered && hierarchy.reaches_beyond(&here, class);
-            let reason = if name == new.as_bytes() && (covered || beyond) {
+            // The anchor is a module: its `attr_*` defines the method on `here`
+            // too, and the rename does not follow it there.
+            let includer = !covered && !beyond && hierarchy.includes(&here, class);
+            let reason = if name == new.as_bytes() && (covered || beyond || includer) {
                 Some(format!(
                     "`{new}` is already an instance variable of {here}, so renaming `{old}` \
                      to it would merge the two"
+                ))
+            } else if name == old.as_bytes() && includer {
+                Some(format!(
+                    "`{old}` is also used by {here}, which includes {class}; rwr does not \
+                     carry the rename into the classes that include a module, so it can \
+                     neither move nor stay"
                 ))
             } else if name == old.as_bytes() && beyond {
                 Some(format!(

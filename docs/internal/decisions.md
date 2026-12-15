@@ -4936,6 +4936,13 @@ wherever it sits.
 class-body-block residue becomes renames -- or attr renames turn out to hit the refusals often
 enough on real code that a per-site report serves better than a whole-run refusal.
 
+*Amended: a module's `attr_*` reaches the classes that include it.* `Sizeable#size` moved the
+module's `@size` and left an includer's, so `Widget.new(3).dimension` was nil at exit 0. The rename
+does not follow a module into its includers -- their call sites are already `call` residue -- so an
+includer's `@size`, or a subclass's, is refused as neither movable nor leavable, and its
+`@dimension` as a merge (`Hierarchy::includes`). For such a rename only, the walk down also learns a
+root module's includers, so a subclass whose file names only the includer is seen.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,

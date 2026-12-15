@@ -250,7 +250,9 @@ nothing is written:
 - `@label` is an assignment target (`@label, @x = ...`, `rescue => @label`):
   assign it on its own line and rerun;
 - an ancestor, or a module also included elsewhere, uses `@label`: its methods
-  run on objects the rename does not cover.
+  run on objects the rename does not cover;
+- the `attr_*` is a module's, and a class that includes the module, or a
+  subclass of one, uses `@label`: rwr does not carry the rename into them.
 
 A `@label` in a class method is the class object's own variable and is left
 alone. One in a block that may run with another `self` (a `before_save { }`

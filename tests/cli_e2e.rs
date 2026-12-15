@@ -5708,6 +5708,65 @@ fn an_instance_variable_rename_agrees_across_planes() {
     assert!(stderr(&text).contains("fixture.rb:12"), "{}", stderr(&text));
 }
 
+/// Runs `rewrite <designator> -r <new> .` in `dir`.
+fn rename_in(dir: &std::path::Path, designator: &str, new: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rwr"))
+        .args(["rewrite", designator, "-r", new, "."])
+        .current_dir(dir)
+        .output()
+        .expect("binary runs")
+}
+
+/// A module's `attr_*` defines the method on every class that includes it, and
+/// rwr does not follow the module into them: their `@size` can neither move nor
+/// stay, and their `@dimension` would merge (D149).
+#[test]
+fn a_module_attr_rename_refuses_over_an_includers_instance_variable() {
+    let shapes = [
+        "module Sizeable\n  attr_accessor :size\nend\n",
+        "module Sizeable\n  extend ActiveSupport::Concern\n  included do\n    \
+         attr_accessor :size\n  end\nend\n",
+    ];
+    for sizeable in shapes {
+        for body in ["@size = s", "@dimension = s"] {
+            let widget = format!(
+                "class Widget\n  include Sizeable\n  def initialize(s)\n    {body}\n  end\nend\n"
+            );
+            let dir = files(&[("sizeable.rb", sizeable), ("widget.rb", &widget)]);
+            let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+            assert_eq!(out.status.code(), Some(5), "{body}: {}", stderr(&out));
+            assert_eq!(read(&dir, "sizeable.rb"), sizeable, "nothing is written");
+            assert!(stderr(&out).contains("widget.rb"), "{}", stderr(&out));
+        }
+    }
+
+    // An includer's subclass, from a file that names only the includer.
+    let sizeable = shapes[0];
+    let dir = files(&[
+        ("sizeable.rb", sizeable),
+        ("widget.rb", "class Widget\n  include Sizeable\nend\n"),
+        (
+            "gadget.rb",
+            "class Gadget < Widget\n  def a; @size; end\nend\n",
+        ),
+    ]);
+    let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+    assert_eq!(out.status.code(), Some(5), "{}", stderr(&out));
+    assert!(stderr(&out).contains("gadget.rb"), "{}", stderr(&out));
+
+    // Where no includer touches the variable, the module's own moves.
+    let dir = files(&[
+        (
+            "sizeable.rb",
+            "module Sizeable\n  attr_accessor :size\n  def grow; @size += 1; end\nend\n",
+        ),
+        ("widget.rb", "class Widget\n  include Sizeable\nend\n"),
+    ]);
+    let out = rename_in(dir.path(), "Sizeable#size", "dimension");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(read(&dir, "sizeable.rb").contains("@dimension += 1"));
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]
