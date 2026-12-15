@@ -1709,6 +1709,13 @@ fn parse(raw: &str, id: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
         // A sequence is a rule set; a mapping is one rule. Trying the sequence
         // first keeps the single-rule spelling unchanged.
         rules
+    } else if serde_yaml::from_str::<Vec<serde_yaml::Value>>(raw).is_ok() {
+        // A sequence that is not a rule set: its own error names the field and
+        // line, where reading it as one rule says only "sequence".
+        serde_yaml::from_str::<Vec<Rule>>(raw).map_err(|e| RuleError::Malformed {
+            path: origin.to_string(),
+            message: e.to_string(),
+        })?
     } else {
         vec![serde_yaml::from_str::<Rule>(raw).map_err(|e| {
             let message = e.to_string();
@@ -1859,6 +1866,19 @@ pub(crate) fn load(rule: &str, replace: Option<&str>) -> Result<Rule, RuleError>
 
 #[cfg(test)]
 mod tests {
+
+    /// A typo in a rule set names its field and line, as in a single rule.
+    #[test]
+    fn a_typo_in_a_rule_set_names_the_field_and_line() {
+        let set =
+            "- id: a\n  match: foo($X)\n  scope: { lastlink: true }\n- id: b\n  match: bar($X)\n";
+        let Err(e) = super::parse(set, "r", "r.yml") else {
+            panic!("an unknown key is refused");
+        };
+        let message = e.to_string();
+        assert!(message.contains("unknown field `lastlink`"), "{message}");
+        assert!(message.contains("line 3"), "{message}");
+    }
 
     /// Python's key list is `Rule`'s, less the two rule-level keys a Python
     /// rule refuses -- derived from serde's own list, so a new key fails here.
