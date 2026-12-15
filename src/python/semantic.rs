@@ -361,9 +361,20 @@ impl SemanticSyntaxContext for Ctx<'_> {
             return;
         }
         let message = cpython(&error, self.source, self.store.get());
-        self.found
-            .borrow_mut()
-            .push((error.range.start().to_usize(), message));
+        let at = error.range.start().to_usize();
+        let mut found = self.found.borrow_mut();
+        // ruff reports a late import's unknown features first; CPython
+        // reports the lateness.
+        let index = if matches!(error.kind, Kind::LateFutureImport) {
+            let statement = error.range.start().to_usize()..error.range.end().to_usize();
+            found
+                .iter()
+                .rposition(|(b, _)| !statement.contains(b))
+                .map_or(0, |i| i + 1)
+        } else {
+            found.len()
+        };
+        found.insert(index, (at, message));
     }
     fn in_loop_context(&self) -> bool {
         true
@@ -586,6 +597,9 @@ mod tests {
                 Some("future feature nope is not defined"),
             ),
             ("from __future__ import braces\n", Some("not a chance")),
+            // CPython checks lateness before the feature.
+            ("import os\nfrom __future__ import nope\n", Some(late)),
+            ("import os\nfrom __future__ import braces\n", Some(late)),
             (
                 "def f():\n    from os import *\n",
                 Some("import * only allowed at module level"),
