@@ -5232,6 +5232,11 @@ inside `stub.to_return(1).times(2)`, so the documented rule ported to Python wro
 (`x.foo()()`, `x[0]()`, `(lambda: f)()`) is a value called on -- Ruby's `.()`, a link. A statement
 pattern is never called on, so `last_link:` on one is refused at load rather than matching nothing.
 
+**Amended: `::` and `begin` read as `.` and parentheses do.** `x.foo::Y` looks a constant up on
+the match's value and `begin; x.foo; end.y` calls `y` on it, yet both read as last links while
+`x.foo::y` and `(x.foo).y` did not. A constant path's parent is a link, and a `begin` block's body
+is transparent unless an `else` supplies the block's value.
+
 *Reverses if:* a rule needs operators counted as links (then a second value, not a redefinition),
 or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
 cases and the two should be designed together.

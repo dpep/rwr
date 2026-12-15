@@ -235,8 +235,8 @@ would read it. A `sig` on `Alpha::Parser#thing` says nothing about
 
 ## `last_link:`
 
-**`last_link: true` means nothing is called on the match: no `.`, `&.` or `[`
-follows it.** `last_link: false` means something is.
+**`last_link: true` means nothing is called on the match: no `.`, `&.`, `::` or
+`[` follows it.** `last_link: false` means something is.
 
 ```yaml
 match: $S.to_return
@@ -258,7 +258,11 @@ changing what a call returns when something is called on the result.
 - **Operators are not links.** `x.foo + 1` and `!x.foo` leave `x.foo` the last
   link, as Python's `x.foo() + 1` does. Assignment and argument positions are
   not links either: `a = x.foo` and `f(x.foo)` are last links.
-- **Parentheses are transparent.** In `(x.foo).bar`, `x.foo` is not a last link.
+- **Parentheses are transparent, and so is `begin ... end`.** In `(x.foo).bar`
+  and `begin; x.foo; end.bar`, `x.foo` is not a last link. A `begin` with an
+  `else` takes its value from the `else`, so there `x.foo` is.
+- **A constant lookup is a link.** In `x.foo::Bar`, as in `x.foo::bar`, `x.foo`
+  is not a last link.
 - **A `do ... end` block binds to the outermost call**, so in
   `f x.foo do ... end` it is `f`'s block and `x.foo` is `f`'s argument, a last
   link. In `x.foo(1) do ... end` the block is `foo`'s own, and part of the match.

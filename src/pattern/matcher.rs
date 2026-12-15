@@ -2469,6 +2469,8 @@ fn called_on<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
         Node::IndexOrWriteNode { .. } => node.as_index_or_write_node()?.receiver(),
         Node::CallTargetNode { .. } => Some(node.as_call_target_node()?.receiver()),
         Node::IndexTargetNode { .. } => Some(node.as_index_target_node()?.receiver()),
+        Node::ConstantPathNode { .. } => node.as_constant_path_node()?.parent(),
+        Node::ConstantPathTargetNode { .. } => node.as_constant_path_target_node()?.parent(),
         _ => None,
     }
 }
@@ -2688,12 +2690,19 @@ fn walk<'pr>(
     let called_on = called_on(target).map(|n| span(&n));
     let see_through = state.chained && target.as_parentheses_node().is_some()
         || state.chained && target.as_statements_node().is_some();
+    // A `begin` block's value is its body's, unless an `else` supplies it.
+    let begin_body = target
+        .as_begin_node()
+        .filter(|b| state.chained && b.else_clause().is_none())
+        .and_then(|b| b.statements())
+        .map(|s| span(&s.as_node()));
     let outer_chained = state.chained;
     let children = generated::children(target);
     let last = children.last().map(span);
     for child in &children {
-        state.chained =
-            called_on == Some(span(child)) || (see_through && last == Some(span(child)));
+        state.chained = called_on == Some(span(child))
+            || (see_through && last == Some(span(child)))
+            || begin_body == Some(span(child));
         walk(pattern, child, prepared, criteria, state);
     }
     state.chained = outer_chained;
@@ -2800,6 +2809,12 @@ mod tests {
             ("s.to_return.x ||= 1\n", false),
             ("s.to_return[0] += 1\n", false),
             ("(s.to_return).then\n", false),
+            ("begin; s.to_return; end.then\n", false),
+            ("begin; s.to_return; rescue; end.then\n", false),
+            // With `else`, the block's value is the `else` branch's.
+            ("begin; s.to_return; rescue; else; 1; end.then\n", true),
+            ("s.to_return::Then\n", false),
+            ("s.to_return::then\n", false),
             // An operator is a call in Ruby, not a link: Python agrees.
             ("s.to_return + 1\n", true),
             ("!s.to_return\n", true),

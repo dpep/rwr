@@ -430,7 +430,7 @@ refuses rather than guessing.
 
 And `scope:` constrains the match as a whole — `inside: Account`,
 `singleton: true`, `subclasses: true`, and `last_link: true` (nothing is called on
-the match: no `.`, `&.` or `[` follows it; `false` for the reverse).
+the match: no `.`, `&.`, `::` or `[` follows it; `false` for the reverse).
 
 A file may hold one rule or a list; a list applies in order, each rule seeing
 the last one's output. Point `rwr` at a directory to run all of them.
