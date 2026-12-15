@@ -29,7 +29,7 @@
 //! renderings. Anything else refuses the file, and the refusal is reported.
 
 use super::matcher::{self, Bound, Hit, Node, Span};
-use super::pattern::{Arity, Pattern, Root};
+use super::pattern::{Arity, Pattern, PatternError, Root};
 use crate::splat::{self, Slot, Splat};
 use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::token::{TokenKind, Tokens};
@@ -290,7 +290,13 @@ impl Template {
                     .to_string(),
             );
         }
-        let pattern = Pattern::prepare(text).map_err(|e| format!("in `rewrite:`, {e}"))?;
+        let pattern = Pattern::prepare(text).map_err(|e| match e {
+            PatternError::BareYield(y) => format!(
+                "in `rewrite:`, a bare `yield` is not a Python template -- write `({y})`, \
+                 which writes the same yield as a parenthesized expression"
+            ),
+            e => format!("in `rewrite:`, {e}"),
+        })?;
         let keyword = match pattern.stmt() {
             Some(Stmt::Global(_)) => Some("global"),
             Some(Stmt::Nonlocal(_)) => Some("nonlocal"),
@@ -1642,9 +1648,12 @@ mod tests {
             // each site's line.
             ("g($X)  # note", "comment"),
             ("(g($X))  # note", "comment"),
+            ("yield from $X", "write `(yield from $X)`"),
         ] {
             let e = Template::prepare(template, &p).expect_err(template);
             assert!(e.contains(needle), "{template}: {e}");
+            // Pattern advice does not belong to a template.
+            assert!(!e.contains("matches"), "{template}: {e}");
         }
     }
 

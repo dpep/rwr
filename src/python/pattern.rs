@@ -64,6 +64,9 @@ pub(crate) enum PatternError {
     Syntax(String),
     /// Well-formed, but a metavariable sits where the matcher cannot honour it.
     Unsupported(String),
+    /// A `yield` statement, which is not an expression on its own; holds the
+    /// text to parenthesize.
+    BareYield(String),
 }
 
 impl std::fmt::Display for PatternError {
@@ -71,6 +74,10 @@ impl std::fmt::Display for PatternError {
         match self {
             PatternError::Syntax(e) => write!(f, "not valid Python: {e}"),
             PatternError::Unsupported(why) => write!(f, "{why}"),
+            PatternError::BareYield(y) => write!(
+                f,
+                "a bare `yield` is not a Python pattern -- write `({y})`, which matches it too"
+            ),
         }
     }
 }
@@ -157,11 +164,7 @@ impl Pattern {
                 if let Stmt::Expr(e) = &stmt {
                     // Not an expression alone (`yield x`), so not one here.
                     if e.value.is_yield_expr() || e.value.is_yield_from_expr() {
-                        return Err(PatternError::Unsupported(format!(
-                            "a bare `yield` is not a Python pattern -- write `({})`, which \
-                             matches it too",
-                            pattern.trim()
-                        )));
+                        return Err(PatternError::BareYield(pattern.trim().to_string()));
                     }
                     return Err(syntax());
                 }
