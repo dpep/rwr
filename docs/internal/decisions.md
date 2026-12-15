@@ -5224,6 +5224,14 @@ is discarded", and a block's last expression is its return value -- the question
 the block's caller does with it, which rwr cannot see. So that predicate is not built, and
 `reverse-each` stays a finding.
 
+**Amended: in Python a called attribute is its call.** `$S.to_return` matches the `func` of
+`stub.to_return(1)`, and reading only `Attribute`/`Subscript` values left that match a last link
+inside `stub.to_return(1).times(2)`, so the documented rule ported to Python wrote
+`stub(1).times(2)`. Ruby has one call node there, and its chain position is the call's. So a
+`Call`'s `func` that is an attribute or a name takes the call's position, and any other callee
+(`x.foo()()`, `x[0]()`, `(lambda: f)()`) is a value called on -- Ruby's `.()`, a link. A statement
+pattern is never called on, so `last_link:` on one is refused at load rather than matching nothing.
+
 *Reverses if:* a rule needs operators counted as links (then a second value, not a redefinition),
 or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
 cases and the two should be designed together.

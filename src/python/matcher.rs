@@ -432,6 +432,14 @@ impl<'t> SourceOrderVisitor<'t> for Search<'_, 't> {
             Expr::Subscript(s) => {
                 self.receivers.insert(s.value.range());
             }
+            // A called attribute or name is the call itself, as one call node
+            // is in Ruby; any other callee is a value called on, Ruby's `.()`.
+            Expr::Call(c)
+                if !matches!(*c.func, Expr::Attribute(_) | Expr::Name(_))
+                    || self.receivers.contains(&c.range()) =>
+            {
+                self.receivers.insert(c.func.range());
+            }
             _ => {}
         }
         walk_expr(self, expr);
@@ -899,6 +907,30 @@ mod tests {
                 usize::from(!is_last),
                 "last_link: false on {src:?}"
             );
+        }
+    }
+
+    /// An attribute match that is called stands for the call: chained when the
+    /// call is, and calling the call's result is a link, Ruby's `.()`.
+    #[test]
+    fn last_link_reads_a_called_attribute_as_its_call() {
+        let cases = [
+            ("s.to_return\n", true),
+            ("s.to_return(1)\n", true),
+            ("x = s.to_return(1)\n", true),
+            ("s.to_return(1).times(2)\n", false),
+            ("s.to_return(1)[0]\n", false),
+            ("s.to_return(1)()\n", false),
+            ("(s.to_return)(1).then\n", false),
+            ("f(s.to_return).then\n", true),
+        ];
+        let p = Pattern::prepare("$S.to_return").expect("valid");
+        for (src, is_last) in cases {
+            let parsed = ruff_python_parser::parse_module(src).expect("parses");
+            let (last, _) = hits_where(&p, &parsed, &[], Some(true), false);
+            let (inner, _) = hits_where(&p, &parsed, &[], Some(false), false);
+            assert_eq!(last.len(), usize::from(is_last), "true on {src:?}");
+            assert_eq!(inner.len(), usize::from(!is_last), "false on {src:?}");
         }
     }
 

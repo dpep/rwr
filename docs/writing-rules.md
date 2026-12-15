@@ -266,7 +266,13 @@ changing what a call returns when something is called on the result.
   value is discarded is a question about the statement around the match, and a
   block's last expression is its return value, so rwr does not answer it.
 
-The key means the same in a Python rule, where `.` and `[` are the links.
+The key means the same in a Python rule, where `.` and `[` are the links. A
+Python attribute pattern also matches the method of a call, so `$S.to_return`
+matches inside `stub.to_return(1)`; there the match stands for the call, as
+the call is one node in Ruby, and `stub.to_return(1).times(2)` is not a last
+link. Calling a call's result (`x.foo()()`, Ruby's `x.foo.()`) is a link. A
+statement is never called on, so `last_link:` on a statement pattern is refused
+at load.
 
 ## `value:`
 
