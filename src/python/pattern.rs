@@ -114,6 +114,8 @@ pub(crate) struct Pattern {
 
 impl Pattern {
     pub(crate) fn prepare(pattern: &str) -> Result<Pattern, PatternError> {
+        // Indentation a copy-paste brought along means nothing here.
+        let pattern = pattern.trim();
         if pattern.contains(PREFIX) {
             return Err(PatternError::Unsupported(format!(
                 "`{PREFIX}` is reserved for rwr's placeholders"
@@ -145,8 +147,8 @@ impl Pattern {
                     1 => {}
                     _ => {
                         return Err(PatternError::Unsupported(
-                            "a Python pattern must be one statement -- a sequence of statements \
-                             is not supported"
+                            "a sequence of statements is not supported -- write one expression \
+                             or one statement"
                                 .to_string(),
                         ));
                     }
@@ -678,6 +680,12 @@ mod tests {
         // An expression stays an expression, so every existing pattern means
         // what it did.
         assert!(prepared("f($X)").stmt().is_none());
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed_like_a_templates() {
+        assert!(prepared("    return None").stmt().is_some());
+        assert!(prepared("\n    f($X)\n").stmt().is_none());
     }
 
     #[test]

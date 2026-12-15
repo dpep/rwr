@@ -6168,6 +6168,10 @@ fn python_find_matches_a_simple_statement() {
     );
     assert_eq!(doc["not_searched"], serde_json::json!([]), "{doc}");
 
+    // Indentation a copy-paste brought along is trimmed, as in a template.
+    let out = rwr(&["find", "        return None\n", path, "-j"]);
+    assert_eq!(json(&out)["matches"].as_array().map(Vec::len), Some(2));
+
     let out = rwr(&["find", "--lang", "python", "$V = None", path, "-j"]);
     let doc = json(&out);
     assert_eq!(doc["matches"][0]["line"], 4, "{doc}");

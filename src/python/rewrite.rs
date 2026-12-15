@@ -290,7 +290,7 @@ impl Template {
                     .to_string(),
             );
         }
-        let pattern = Pattern::prepare(text).map_err(|e| format!("`rewrite:` {e}"))?;
+        let pattern = Pattern::prepare(text).map_err(|e| format!("in `rewrite:`, {e}"))?;
         let keyword = match pattern.stmt() {
             Some(Stmt::Global(_)) => Some("global"),
             Some(Stmt::Nonlocal(_)) => Some("nonlocal"),
@@ -360,7 +360,7 @@ impl Template {
             .contains('\n')
             .then(|| Pattern::prepare(&text.replace("\r\n", "\n").replace('\n', "\r\n")))
             .transpose()
-            .map_err(|e| format!("`rewrite:` {e}"))?;
+            .map_err(|e| format!("in `rewrite:`, {e}"))?;
         let slots = slots(&pattern);
         Ok(Template {
             pattern,
@@ -1635,7 +1635,7 @@ mod tests {
             ("g($Y)", "never captures"),
             ("g($A)", "binds *$A"),
             ("if $X:\n    pass", "compound statements"),
-            ("x = $X\ny = 1", "one statement"),
+            ("x = $X\ny = 1", "in `rewrite:`, a sequence of statements"),
             ("global x", "`global`"),
             ("nonlocal x", "`nonlocal`"),
             // A comment outside every bracket would swallow the rest of
