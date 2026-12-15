@@ -110,7 +110,7 @@ pub(crate) enum Refusal {
     VerifyFailed { message: String },
     /// The rewritten source parses, but an edit put `yield` or `await` where
     /// CPython will not compile it.
-    Uncompilable { message: &'static str, at: usize },
+    Uncompilable { message: String, at: usize },
     /// A statement template, at a match that is part of a larger expression
     /// rather than a whole statement.
     NotAStatement { at: usize },
@@ -927,7 +927,7 @@ pub(crate) fn plan<'t>(
     }
 
     let (edits, text) = splice_verified(src, parsed.syntax(), &kept)?;
-    compiles_in_place(&text, &edits)?;
+    compiles_in_place(src, parsed.syntax(), &text, &edits)?;
     Ok(Some(Planned {
         edits,
         text,
@@ -935,9 +935,15 @@ pub(crate) fn plan<'t>(
     }))
 }
 
-/// Whether each `yield`/`await` the edits wrote sits where CPython compiles it,
-/// which ruff's parse does not check.
-fn compiles_in_place(text: &str, edits: &[Edit]) -> Result<(), Refusal> {
+/// Whether the rewritten `text` compiles where ruff's parse does not check:
+/// each `yield`/`await`/`return`/loop jump the edits wrote, and any compile
+/// error the checker finds that the original did not have.
+fn compiles_in_place(
+    src: &str,
+    original: &ModModule,
+    text: &str,
+    edits: &[Edit],
+) -> Result<(), Refusal> {
     // Each edit's span in `text`: edits are sorted and disjoint.
     let mut shift = 0isize;
     let written: Vec<(TextRange, usize)> = edits
@@ -953,16 +959,36 @@ fn compiles_in_place(text: &str, edits: &[Edit]) -> Result<(), Refusal> {
         message: e.error.to_string(),
     })?;
     let ranges: Vec<TextRange> = written.iter().map(|(r, _)| *r).collect();
-    match super::scope::misplaced(parsed.syntax(), &ranges) {
-        None => Ok(()),
-        Some((at, message)) => Err(Refusal::Uncompilable {
-            message,
-            at: written
-                .iter()
-                .find(|(r, _)| r.contains(TextSize::try_from(at).unwrap_or_default()))
-                .map_or(0, |(_, start)| *start),
-        }),
+    // An offset in `text` as one in `src`: an edit's start when it was written.
+    let back = |at: usize| {
+        let at_ = TextSize::try_from(at).unwrap_or_default();
+        let mut shift = 0isize;
+        for ((r, start), e) in written.iter().zip(edits) {
+            if r.contains(at_) {
+                return (*start, true);
+            }
+            if r.end() <= at_ {
+                shift += e.text.len() as isize - (e.end - e.start) as isize;
+            }
+        }
+        (at.saturating_add_signed(-shift), false)
+    };
+    if let Some((at, message)) = super::scope::misplaced(parsed.syntax(), &ranges) {
+        return Err(Refusal::Uncompilable {
+            message: message.to_string(),
+            at: back(at).0,
+        });
     }
+    // Code beside an edit can become the error (a future import made late),
+    // so an error outside every edit counts unless the original had it.
+    let before = super::semantic::errors(src, original);
+    for (at, message) in super::semantic::errors(text, parsed.syntax()) {
+        let (at, wrote) = back(at);
+        if wrote || !before.iter().any(|(b, m)| *b == at && *m == message) {
+            return Err(Refusal::Uncompilable { message, at });
+        }
+    }
+    Ok(())
 }
 
 /// Apply the edits (disjoint, sorted) to `src`, wrapping those `wrap` marks.

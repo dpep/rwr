@@ -100,7 +100,9 @@ checks every Ruby rewrite against the whole file before writing it.
   [A capture that holds a splat](docs/writing-rules.md#a-capture-that-holds-a-splat).
 - **Patterns and templates can hold `yield`, `next`, `break` and `redo`.** A rewrite that writes one
   where Ruby rejects it, such as `yield` outside any method, is refused. In Python, so is a `yield`,
-  `await`, `return`, `break` or `continue` written where CPython will not compile it.
+  `await`, `return`, `break` or `continue` written where CPython will not compile it, and a late or
+  unknown `from __future__` import, `import *` below module level, an annotated `global` or
+  `nonlocal` name, a write to `__debug__` or a repeated keyword argument.
 - **`prefix:` matches a string by how it starts.** `$T: { prefix: [our_pkg., 'our_pkg:'] }`
   matches a string literal without interpolation whose value starts with one of those, in Ruby
   and Python rules alike. Interpolation and f-strings never match. See

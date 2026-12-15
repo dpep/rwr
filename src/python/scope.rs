@@ -12,8 +12,10 @@
 //! every scope around it.
 
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_body, walk_expr, walk_stmt};
-use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt, TypeParam};
+use ruff_python_ast::{Comprehension, Expr, ModModule, Stmt, StmtTry, TypeParam};
 use ruff_text_size::{Ranged, TextRange, TextSize};
+
+const EXCEPT_STAR: &str = "'break', 'continue' and 'return' cannot appear in an except* block";
 
 #[derive(Clone, Copy)]
 enum Scope {
@@ -49,6 +51,7 @@ pub(super) fn misplaced(module: &ModModule, within: &[TextRange]) -> Option<(usi
         within,
         scopes: vec![Scope::Module],
         loops: vec![0],
+        stars: vec![None],
         generators: Vec::new(),
         found: None,
     };
@@ -62,6 +65,9 @@ struct Walk<'r> {
     /// Enclosing loop bodies, per function or class body: a loop outside one
     /// does not hold a `break` inside it.
     loops: Vec<usize>,
+    /// Per function or class body, the loop depth at the innermost `except*`
+    /// handler it is inside: a loop opened within the handler holds a `break`.
+    stars: Vec<Option<usize>>,
     /// One per enclosing `async def`, innermost last.
     generators: Vec<AsyncBody>,
     found: Option<(usize, &'static str)>,
@@ -85,7 +91,9 @@ impl Walk<'_> {
     /// A function or class body, where no enclosing loop reaches.
     fn body(&mut self, scope: Scope, body: &[Stmt]) {
         self.loops.push(0);
+        self.stars.push(None);
         self.inside(scope, |w| walk_body(w, body));
+        self.stars.pop();
         self.loops.pop();
     }
 
@@ -104,11 +112,18 @@ impl Walk<'_> {
     /// A written statement CPython's compiler refuses where it stands.
     fn place(&mut self, stmt: &Stmt) {
         let scope = *self.scopes.last().unwrap_or(&Scope::Module);
-        let in_loop = self.loops.last().is_some_and(|n| *n > 0);
+        let loops = self.loops.last().copied().unwrap_or(0);
+        let in_loop = loops > 0;
+        let star = self.stars.last().copied().flatten();
         let message = match stmt {
             Stmt::Return(_) if matches!(scope, Scope::Module | Scope::Class) => {
                 "'return' outside function"
             }
+            Stmt::Return(_) => match star {
+                Some(_) => EXCEPT_STAR,
+                None => return,
+            },
+            Stmt::Break(_) | Stmt::Continue(_) if star.is_some_and(|at| loops <= at) => EXCEPT_STAR,
             Stmt::Break(_) if !in_loop => "'break' outside loop",
             Stmt::Continue(_) if !in_loop => "'continue' not properly in loop",
             _ => return,
@@ -116,6 +131,25 @@ impl Walk<'_> {
         if self.found.is_none() && self.written(stmt.start()) {
             self.found = Some((stmt.start().to_usize(), message));
         }
+    }
+
+    /// An `except*` handler: its body may not leave it by `return`, nor by a
+    /// `break`/`continue` aimed at a loop outside it.
+    fn star_handlers(&mut self, try_: &StmtTry) {
+        walk_body(self, &try_.body);
+        for handler in &try_.handlers {
+            let outer = self.stars.last().copied().flatten();
+            let loops = self.loops.last().copied().unwrap_or(0);
+            if let Some(s) = self.stars.last_mut() {
+                *s = Some(loops);
+            }
+            self.visit_except_handler(handler);
+            if let Some(s) = self.stars.last_mut() {
+                *s = outer;
+            }
+        }
+        walk_body(self, &try_.orelse);
+        walk_body(self, &try_.finalbody);
     }
 
     fn written(&self, at: TextSize) -> bool {
@@ -251,6 +285,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'_> {
                 self.visit_expr(&w.test);
                 self.loop_body(&w.body, &w.orelse);
             }
+            Stmt::Try(t) if t.is_star => self.star_handlers(t),
             Stmt::Break(_) | Stmt::Continue(_) => self.place(stmt),
             Stmt::Return(ret) => {
                 self.place(stmt);
@@ -485,6 +520,30 @@ mod tests {
                 "while x:\n    class K:\n        continue",
                 Some("'continue' not properly in loop"),
             ),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        return",
+                Some(EXCEPT_STAR),
+            ),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        for x in y:\n            return",
+                Some(EXCEPT_STAR),
+            ),
+            (
+                "for z in w:\n    try:\n        pass\n    except* E:\n        continue",
+                Some(EXCEPT_STAR),
+            ),
+            (
+                "for z in w:\n    try:\n        pass\n    except* E:\n        while 1:\n            pass\n        else:\n            break",
+                Some(EXCEPT_STAR),
+            ),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        try:\n            pass\n        except E:\n            return",
+                Some(EXCEPT_STAR),
+            ),
+            (
+                "try:\n    pass\nexcept* E:\n    return",
+                Some("'return' outside function"),
+            ),
             // Accepted by CPython.
             ("def f():\n    return", None),
             ("for x in y:\n    if z:\n        break", None),
@@ -497,6 +556,22 @@ mod tests {
                 None,
             ),
             ("async def f():\n    async for x in y:\n        break", None),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        def g():\n            return",
+                None,
+            ),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        for x in y:\n            break",
+                None,
+            ),
+            (
+                "def f():\n    try:\n        pass\n    except* E:\n        pass\n    finally:\n        return",
+                None,
+            ),
+            (
+                "def f():\n    try:\n        return\n    except* E:\n        pass",
+                None,
+            ),
         ] {
             assert_eq!(judge(src), want, "{src}");
         }

@@ -559,7 +559,11 @@ scope searched -- a Ruby pack over a Python-only tree -- the run exits 3.
   belongs to a pytest migration; a helper such as `eq_($A, $B)` converts the
   same way. A template that writes
   `return`, `break` or `continue` where CPython will not compile it is refused
-  too, and one that writes `global` or `nonlocal` is refused at load.
+  too, and so, with CPython's message, is a rewrite that leaves a late or
+  unknown `from __future__` import, `import *` outside module level, `return`
+  or a loop jump leaving an `except*` block, an annotated `global` or
+  `nonlocal` name, a write to `__debug__` or a repeated keyword argument. One that writes `global`
+  or `nonlocal` is refused at load.
 - **Deletion is not supported in Python.** A comment must sit inside the
   template's own brackets, such as after an argument in a multi-line call: a
   trailing `# TODO` would comment out the rest of each site's line, so it is

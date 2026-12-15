@@ -12,6 +12,7 @@ mod matcher;
 mod pattern;
 mod rewrite;
 mod scope;
+mod semantic;
 
 pub(crate) use apply::Engine;
 pub(crate) use pattern::{Pattern, PatternError};

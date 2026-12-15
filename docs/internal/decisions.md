@@ -5161,6 +5161,21 @@ the corpora are counted, not a fixture), together with an alternation spelling i
 handful; statement sequences and `*$B` in bodies; deletion; placeholders in `import`/`global`/
 `nonlocal`/`type`; statement templates at sites that are not statements.
 
+**Amended: the compiler's other refusals.** `scope.rs` covered the jumps and `yield`/`await`;
+statement templates reach more that ruff parses and `compile()` refuses: a late or unknown
+`from __future__` import (including an untouched one an edit makes late), `import *` below module
+level, an annotated `global`/`nonlocal` name, a write to `__debug__`, a repeated keyword argument
+(expression templates too), and `return`/`break`/`continue` leaving an `except*` handler.
+`except*` joins `scope.rs`. The rest come from ruff's `SemanticSyntaxChecker`, run over the
+rewritten module by `python::semantic`, which supplies the scope facts the checker leaves to its
+caller and keeps only the kinds whose facts it supplies exactly, each mapped to CPython's message.
+An error counts when it lies in an edit, or outside every edit where the original had no such
+error at that place -- the original's own errors are not this rewrite's to refuse. Measured on
+copies of django and sqlalchemy, with rewrites that touch every `return`, assignment, one-argument
+call and `os` import: no refusal the release build did not make. The checker also covers what
+`scope.rs` hand-codes, but replacing it is a refactor, not a fix, and its async/loop context would
+need rebuilding to the same precision; both run.
+
 *Reverses if:* a compound-statement rule turns up real findings on real code (django, sqlalchemy,
 pytest, or a user's tree), at which point compound statements are built to the matching sentence
 above; or simple-statement templates go unused a cycle after shipping, in which case the cut was

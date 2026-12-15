@@ -9281,6 +9281,113 @@ fn a_python_template_writes_yield_and_await_only_where_they_compile() {
     }
 }
 
+/// What ruff parses and CPython's compiler refuses is refused with CPython's
+/// message, whether the edit itself or code beside it becomes the error.
+#[test]
+fn a_python_template_is_refused_where_cpython_will_not_compile_it() {
+    for (pattern, template, src, message) in [
+        (
+            "foo($X)",
+            "from __future__ import annotations",
+            "import os\nfoo(1)\n",
+            "from __future__ imports must occur at the beginning of the file",
+        ),
+        // The edit makes an untouched future import late.
+        (
+            "from __future__ import annotations",
+            "import os",
+            "from __future__ import annotations\nfrom __future__ import division\n",
+            "from __future__ imports must occur at the beginning of the file",
+        ),
+        (
+            "import os",
+            "from __future__ import nope",
+            "import os\n",
+            "future feature nope is not defined",
+        ),
+        (
+            "foo($X)",
+            "from os import *",
+            "def f():\n    foo(1)\n",
+            "import * only allowed at module level",
+        ),
+        (
+            "foo($X)",
+            "return $X",
+            "def f():\n    try:\n        pass\n    except* E:\n        foo(1)\n",
+            "'break', 'continue' and 'return' cannot appear in an except* block",
+        ),
+        (
+            "foo($X)",
+            "$X: int = 1",
+            "def f():\n    global x\n    foo(x)\n",
+            "annotated name 'x' can't be global",
+        ),
+        (
+            "foo($X)",
+            "$X: int = 1",
+            "def f():\n    x = 0\n    def g():\n        nonlocal x\n        foo(x)\n",
+            "annotated name 'x' can't be nonlocal",
+        ),
+        (
+            "foo($X)",
+            "$X = 1",
+            "foo(__debug__)\n",
+            "cannot assign to __debug__",
+        ),
+        (
+            "foo($X)",
+            "del $X",
+            "foo(__debug__)\n",
+            "cannot delete __debug__",
+        ),
+        (
+            "g($X, **$K)",
+            "g($X, k=1, **$K)",
+            "g(1, k=2)\n",
+            "keyword argument repeated: k",
+        ),
+    ] {
+        let dir = files(&[("a.py", src)]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "a.py")]);
+        assert_eq!(out.status.code(), Some(5), "{template} in {src}");
+        assert!(stderr(&out).contains(message), "{}", stderr(&out));
+        assert_eq!(read(&dir, "a.py"), src, "{template}");
+    }
+
+    // Each compiles, so each is written.
+    for (pattern, template, src) in [
+        (
+            "import os",
+            "from __future__ import annotations",
+            "\"\"\"doc\"\"\"\nimport os\n",
+        ),
+        ("foo($X)", "from os import *", "foo(1)\n"),
+        ("foo($X)", "$X: int = 1", "global x\nfoo(x)\n"),
+        (
+            "foo($X)",
+            "return $X",
+            "def f():\n    try:\n        pass\n    except* E:\n        def g():\n            foo(1)\n",
+        ),
+        (
+            "foo($X)",
+            "break",
+            "def f():\n    try:\n        pass\n    except* E:\n        for i in y:\n            foo(1)\n",
+        ),
+        ("g($X, k=$K)", "g($X, j=$K)", "g(1, k=2)\n"),
+    ] {
+        let dir = files(&[("a.py", src)]);
+        let out = rwr(&["rewrite", pattern, "-r", template, &arg(&dir, "a.py")]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{template} in {src}: {}",
+            stderr(&out)
+        );
+        assert_ne!(read(&dir, "a.py"), src, "{template}");
+    }
+}
+
 // ---- Rule language: `.` versus `&.`, negative scope ------------------------
 
 /// A rename reaches every spelling of a call on a resolved receiver, `&.`
