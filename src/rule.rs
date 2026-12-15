@@ -1679,17 +1679,19 @@ fn load_file(path: &Path, id: &str) -> Result<Vec<Rule>, RuleError> {
 }
 
 /// The keys a `lang: python` rule takes; the rest of `Rule`'s are refused for it.
-const PYTHON_KEYS: &str =
-    "`id`, `description`, `match`, `rewrite`, `lang`, `where`, `unsafe`, `review`, `tests`";
+const PYTHON_KEYS: &str = "`id`, `description`, `match`, `rewrite`, `lang`, `where`, `scope`, `unsafe`, `review`, `tests`";
 
 /// serde's unknown-field message for a Python rule, listing Python's keys in
-/// place of every key `Rule` has -- `scope` and `ruby` would only be refused.
+/// place of every key `Rule` has -- `ruby` would only be refused. Keeps a rule
+/// set's `.[1]: ` path.
 fn python_unknown_field(message: &str) -> Option<String> {
-    let rest = message.strip_prefix("unknown field `")?;
+    let start = message.find("unknown field `")?;
+    let rest = &message[start + "unknown field `".len()..];
     let field = &rest[..rest.find('`')?];
     let at = message.find(" at line").map_or("", |i| &message[i..]);
     Some(format!(
-        "unknown field `{field}`, expected one of {PYTHON_KEYS}{at}"
+        "{}unknown field `{field}`, expected one of {PYTHON_KEYS}{at}",
+        &message[..start]
     ))
 }
 
@@ -1727,9 +1729,20 @@ fn parse(raw: &str, id: &str, origin: &str) -> Result<Vec<Rule>, RuleError> {
     } else if serde_yaml::from_str::<Vec<serde_yaml::Value>>(raw).is_ok() {
         // A sequence that is not a rule set: its own error names the field and
         // line, where reading it as one rule says only "sequence".
-        serde_yaml::from_str::<Vec<Rule>>(raw).map_err(|e| RuleError::Malformed {
-            path: origin.to_string(),
-            message: e.to_string(),
+        serde_yaml::from_str::<Vec<Rule>>(raw).map_err(|e| {
+            let message = e.to_string();
+            let python = serde_yaml::from_str::<Vec<serde_yaml::Value>>(raw).is_ok_and(|items| {
+                items.iter().any(|i| {
+                    serde_yaml::from_value::<Probe>(i.clone()).is_ok_and(|p| p.lang == Lang::Python)
+                })
+            });
+            RuleError::Malformed {
+                path: origin.to_string(),
+                message: match python.then(|| python_unknown_field(&message)).flatten() {
+                    Some(said) => said,
+                    None => message,
+                },
+            }
         })?
     } else {
         vec![serde_yaml::from_str::<Rule>(raw).map_err(|e| {
@@ -1895,7 +1908,21 @@ mod tests {
         assert!(message.contains("line 3"), "{message}");
     }
 
-    /// Python's key list is `Rule`'s, less the two rule-level keys a Python
+    /// A Python rule set's typo lists Python's keys, as a single Python rule's does.
+    #[test]
+    fn a_typo_in_a_python_rule_set_lists_pythons_keys() {
+        let set = "- lang: python\n  match: foo($X)\n- lang: python\n  mach: bar($X)\n";
+        let Err(e) = super::parse(set, "r", "r.yml") else {
+            panic!("an unknown key is refused");
+        };
+        let message = e.to_string();
+        assert!(message.contains("unknown field `mach`"), "{message}");
+        assert!(message.contains("`scope`"), "{message}");
+        assert!(!message.contains("`ruby`"), "{message}");
+        assert!(message.contains("line 4"), "{message}");
+    }
+
+    /// Python's key list is `Rule`'s, less the rule-level key a Python
     /// rule refuses -- derived from serde's own list, so a new key fails here.
     #[test]
     fn python_keys_are_rules_keys_less_the_ruby_ones() {
@@ -1909,7 +1936,7 @@ mod tests {
             m[from..to].split(", ").map(str::to_string).collect()
         };
         let mut every = listed(&message);
-        every.retain(|k| k != "`scope`" && k != "`ruby`");
+        every.retain(|k| k != "`ruby`");
         assert_eq!(every, listed(super::PYTHON_KEYS));
     }
 

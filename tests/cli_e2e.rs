@@ -7452,7 +7452,7 @@ fn an_unknown_key_in_a_python_rule_lists_pythons_keys() {
     let err = stderr(&out);
     assert!(err.contains("mach"), "{err}");
     assert!(
-        err.contains("match") && !err.contains("scope") && !err.contains("ruby"),
+        err.contains("match") && err.contains("`scope`") && !err.contains("`ruby`"),
         "{err}"
     );
 }
