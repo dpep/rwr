@@ -5301,6 +5301,12 @@ the match's value and `begin; x.foo; end.y` calls `y` on it, yet both read as la
 `x.foo::y` and `(x.foo).y` did not. A constant path's parent is a link, and a `begin` block's body
 is transparent unless an `else` supplies the block's value.
 
+*Amended: every branch that can supply a `begin`'s value is chained.* `begin; x.foo; rescue; else;
+x.foo; end.y` read the `else` branch's `x.foo` as last, and a `rescue` branch's likewise, though
+`.y` is called on either. Seeing through such a `begin` reads the body (or the `else` in its place)
+and every `rescue` clause as chained, `ensure` not. The other fail-closed reading, not seeing
+through at all, makes the body a last link again, which is the bug the amendment above fixed.
+
 *Reverses if:* a rule needs operators counted as links (then a second value, not a redefinition),
 or a real void-context predicate becomes answerable, at which point `last_link:` is one of its
 cases and the two should be designed together.

@@ -2694,19 +2694,31 @@ fn walk<'pr>(
     let called_on = called_on(target).map(|n| span(&n));
     let see_through = state.chained && target.as_parentheses_node().is_some()
         || state.chained && target.as_statements_node().is_some();
-    // A `begin` block's value is its body's, unless an `else` supplies it.
-    let begin_body = target
-        .as_begin_node()
-        .filter(|b| state.chained && b.else_clause().is_none())
-        .and_then(|b| b.statements())
-        .map(|s| span(&s.as_node()));
+    // A `begin` block's value is any branch's that can supply it: the body, or
+    // the `else` in its place, and every `rescue`. Not `ensure`.
+    let mut branches = Vec::new();
+    if state.chained {
+        if let Some(b) = target.as_begin_node() {
+            match b.else_clause() {
+                Some(e) => branches.push(span(&e.as_node())),
+                None => branches.extend(b.statements().map(|s| span(&s.as_node()))),
+            }
+            branches.extend(b.rescue_clause().map(|r| span(&r.as_node())));
+        } else if let Some(r) = target.as_rescue_node() {
+            branches.extend(r.statements().map(|s| span(&s.as_node())));
+            branches.extend(r.subsequent().map(|s| span(&s.as_node())));
+        } else if let Some(e) = target.as_else_node() {
+            // Reached chained only from a `begin`; an `if`'s `else` never is.
+            branches.extend(e.statements().map(|s| span(&s.as_node())));
+        }
+    }
     let outer_chained = state.chained;
     let children = generated::children(target);
     let last = children.last().map(span);
     for child in &children {
         state.chained = called_on == Some(span(child))
             || (see_through && last == Some(span(child)))
-            || begin_body == Some(span(child));
+            || branches.contains(&span(child));
         walk(pattern, child, prepared, criteria, state);
     }
     state.chained = outer_chained;
@@ -2817,6 +2829,16 @@ mod tests {
             ("begin; s.to_return; rescue; end.then\n", false),
             // With `else`, the block's value is the `else` branch's.
             ("begin; s.to_return; rescue; else; 1; end.then\n", true),
+            // Every branch that can supply the value is called on.
+            ("begin; 1; rescue; else; s.to_return; end.then\n", false),
+            ("begin; 1; rescue; s.to_return; end.then\n", false),
+            (
+                "begin; 1; rescue A; 2; rescue; s.to_return; end.then\n",
+                false,
+            ),
+            ("begin; 1; ensure; s.to_return; end.then\n", true),
+            ("(c ? 1 : s.to_return).then\n", true),
+            ("(if c then 1 else s.to_return end).then\n", true),
             ("s.to_return::Then\n", false),
             ("s.to_return::then\n", false),
             // An operator is a call in Ruby, not a link: Python agrees.
