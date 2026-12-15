@@ -1187,6 +1187,14 @@ struct Unseen<'a> {
     /// none were skipped, so `REPORT_SCHEMA` stays where it is.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     opt_in_skipped: &'a [&'a str],
+    /// Rules held back as unsafe, which did not run (D57). Additive and absent
+    /// when none were, so `REPORT_SCHEMA` stays where it is.
+    #[serde(skip_serializing_if = "is_zero")]
+    held_back: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// How a method designator was read, reported so the reading is never implicit.
@@ -1626,6 +1634,7 @@ fn cmd_find(
                             unparsed: &unparsed,
                             unreadable: &unreadable,
                             opt_in_skipped: &[],
+                            held_back: 0,
                         },
                         // A bare pattern names a shape, so there is no reading
                         // to disclose.
@@ -2432,7 +2441,64 @@ fn cmd_apply(
     }
 
     if rules.is_empty() {
-        return Exit::Ok.into();
+        if held.is_empty() && too_new.is_empty() && opt_in_skipped.is_empty() {
+            eprintln!("rwr: the rule set has no rules to run");
+        }
+        // Nothing ran, which `-j`/`-J` still answer with a document: a
+        // consumer gets the held-back count rather than nothing at all (D57).
+        let audit = Audit {
+            suppressed: &[],
+            stale_suppressions: &[],
+            unknown_suppressions: &[],
+            malformed_directives: &[],
+            template_directives: &[],
+        };
+        let unseen = Unseen {
+            template_residue: &[],
+            templates_skipped: 0,
+            unparsed: &[],
+            unreadable: &[],
+            opt_in_skipped: &opt_in_skipped,
+            held_back: held.len(),
+        };
+        let emitted = if mode == Mode::Find {
+            emit_document(
+                out,
+                &Matches {
+                    schema: REPORT_SCHEMA,
+                    rwr_version: env!("CARGO_PKG_VERSION"),
+                    languages: &[],
+                    matches: &[],
+                    residue: None,
+                    not_searched: &[],
+                    not_computed: &[],
+                    refused: &[],
+                    audit,
+                    unseen,
+                    interpreted: designator,
+                },
+            )
+        } else {
+            emit_document(
+                out,
+                &Report {
+                    schema: REPORT_SCHEMA,
+                    rwr_version: env!("CARGO_PKG_VERSION"),
+                    changed: &[],
+                    findings: &[],
+                    residue: None,
+                    rejections: common.explain.then_some(&[]),
+                    wrote_beyond_scope: &[],
+                    languages: &[],
+                    not_searched: &[],
+                    not_computed: &[],
+                    refused: &[],
+                    audit,
+                    unseen,
+                },
+            )
+        };
+        return emitted.unwrap_or_else(|| Exit::Ok.into());
     }
     // A rule with no `rewrite:` is a *finding*: it flags a shape for a human
     // without proposing an edit. Some things are worth surfacing and not worth
@@ -3672,6 +3738,7 @@ fn cmd_apply(
                             unparsed: &every_unparsed,
                             unreadable: &unreadable,
                             opt_in_skipped: &opt_in_skipped,
+                            held_back: held.len(),
                         },
                         interpreted: designator,
                     },
@@ -3714,6 +3781,7 @@ fn cmd_apply(
                     unparsed: &every_unparsed,
                     unreadable: &unreadable,
                     opt_in_skipped: &opt_in_skipped,
+                    held_back: held.len(),
                 },
             };
             if emit_document(out, &report).is_some() {

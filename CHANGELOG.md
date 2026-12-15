@@ -132,6 +132,9 @@ checks every Ruby rewrite against the whole file before writing it.
   refuses the rename.
   A hand-written `def size` leaves `@size` alone. If you renamed an `attr_*` with 0.7.0, search
   the class and its subclasses for `@` followed by the old name.
+- **`-j`/`-J` answer a run with no rule left to run.** When every rule was held back as unsafe,
+  or the rule file was empty, they printed nothing. The document is now emitted, and
+  `held_back` counts the rules held back on every run. An empty rule file says so on stderr.
 - **A `class << self` `attr_accessor` rename carries its writer calls.** `Widget.size` renamed
   to `dimension` left `Widget.size = 3` and `self.size = 2` unrenamed and unreported, so loading
   the result raised NoMethodError; `Widget.size += 1` was residue. All three now move, as

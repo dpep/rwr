@@ -63,6 +63,10 @@ is the reason to prefer them in any script.
   (`["slop", "webmock"]`), on every verb that runs rules. Absent when none was skipped, so the
   schema number did not move.
 
+- **Rules held back as unsafe are in the document**: `held_back` counts them (D57). Absent when
+  none were. A run left with no rule to run (every rule held back, or an empty rule file) still
+  emits its document, empty, and exits 0 as any run with nothing to apply does.
+
 `rwr test` stopping before any case runs (a rule that does not load, no fixtures) still answers
 `-j`/`-J` with its document, `error` set and no cases.
 

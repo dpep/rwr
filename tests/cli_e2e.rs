@@ -1057,6 +1057,28 @@ fn a_site_counts_once_however_many_edits_it_takes() {
     assert_eq!(report["changed"][0]["sites"], 1, "{text}");
 }
 
+/// A run with no rule left to run still answers `-j`/`-J` with its document,
+/// carrying how many rules were held back, rather than printing nothing.
+#[test]
+fn a_run_with_no_rule_left_still_emits_its_document() {
+    let dir = fixture("a = xs.inject(:+)\n");
+    let path = dir.path().to_str().expect("utf8");
+    for flag in ["-j", "-J"] {
+        let out = rwr(&["check", "performance/sum", path, flag]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a document");
+        assert_eq!(doc["held_back"], 1, "{doc}");
+        assert_eq!(doc["changed"], serde_json::json!([]), "{doc}");
+    }
+
+    let rule = rule_with(dir.path(), "empty.yml", "[]\n");
+    let out = rwr(&["check", rule.to_str().expect("utf8"), path, "-j"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a document");
+    assert!(doc.get("held_back").is_none(), "{doc}");
+    assert!(stderr(&out).contains("no rules"), "{}", stderr(&out));
+}
+
 /// A rule held back for being unsafe must not look like a rule that found
 /// nothing: the run always says how many were skipped (D57). The reasons are
 /// one flag away rather than on every run -- six lines of stderr per
