@@ -252,7 +252,9 @@ nothing is written:
 - an ancestor, or a module also included elsewhere, uses `@label`: its methods
   run on objects the rename does not cover;
 - the `attr_*` is a module's, and a class that includes the module, or a
-  subclass of one, uses `@label`: rwr does not carry the rename into them.
+  subclass of one, uses `@label`: rwr does not carry the rename into them;
+- the new name ends in `?` or `!`, which no `attr_*` can declare: write a
+  `def` and rerun.
 
 A `@label` in a class method is the class object's own variable and is left
 alone. One in a block that may run with another `self` (a `before_save { }`

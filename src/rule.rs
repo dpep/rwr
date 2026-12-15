@@ -296,6 +296,11 @@ pub(crate) struct Constraint {
     #[serde(skip)]
     pub macro_writer: Option<String>,
 
+    /// The capture is an `attr_*` macro this rename moves from `name` to `new`.
+    /// Set only by the designator expansion, on the macro rules.
+    #[serde(skip)]
+    pub renames_attr: Option<Backing>,
+
     /// The capture must be this kind of node.
     ///
     /// The predicate a *literal* rule needs. Sorting array elements is only
@@ -1184,6 +1189,12 @@ impl MethodRename {
                     "$MACRO".to_string(),
                     Constraint {
                         name: Some(spellings.iter().map(|m| (*m).to_string()).collect()),
+                        renames_attr: (*spellings == DEFINES_ON_THE_ENCLOSING_TABLE
+                            && self.rename.is_some())
+                        .then(|| Backing {
+                            name: name.to_string(),
+                            new: new.to_string(),
+                        }),
                         ..Default::default()
                     },
                 );

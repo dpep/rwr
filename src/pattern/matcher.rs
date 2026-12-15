@@ -1025,6 +1025,10 @@ pub(crate) enum ConstraintMiss {
         /// leaving it behind is half a rename rather than another method's call.
         op_assign: bool,
     },
+    /// An `attr_*` this rename would move to a name no `attr_*` can declare.
+    AttrName {
+        new: String,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1148,6 +1152,23 @@ pub(crate) fn verdict(
                     },
                 };
             }
+        }
+
+        // `attr_accessor :big?` raises NameError when the class loads, and
+        // there is nothing to write instead.
+        if let Some(attr) = &constraint.renames_attr
+            && !attr
+                .new
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return Verdict::BadBinding {
+                capture: short,
+                miss: ConstraintMiss::AttrName {
+                    new: attr.new.clone(),
+                },
+            };
         }
 
         if let Some(excluded) = &constraint.name_not {
@@ -2203,7 +2224,7 @@ impl Verdict {
                 miss: ConstraintMiss::MacroWriter {
                     op_assign: true,
                     ..
-                },
+                } | ConstraintMiss::AttrName { .. },
                 ..
             }
         )
@@ -2239,6 +2260,7 @@ impl Verdict {
                 ConstraintMiss::Length { .. } => "length",
                 ConstraintMiss::SameNameAs { .. } => "same_name_as",
                 ConstraintMiss::MacroWriter { .. } => "macro_writer",
+                ConstraintMiss::AttrName { .. } => "attr_name",
             },
         }
     }
@@ -2392,6 +2414,10 @@ impl Verdict {
                 ConstraintMiss::SameNameAs { other } => {
                     format!("does not name the same identifier as {other}")
                 }
+                ConstraintMiss::AttrName { new } => format!(
+                    "an attr_* cannot declare `{new}` (Ruby raises NameError when the class \
+                     loads), so this macro can neither move nor stay; write a `def` and rerun"
+                ),
             },
         }
     }

@@ -5767,6 +5767,28 @@ fn a_module_attr_rename_refuses_over_an_includers_instance_variable() {
     assert!(read(&dir, "sizeable.rb").contains("@dimension += 1"));
 }
 
+/// An `attr_*` cannot declare `big?` (NameError when the class loads), so an
+/// attr rename to a predicate or bang name refuses; a `def` rename to one does
+/// not.
+#[test]
+fn an_attr_rename_to_a_predicate_refuses() {
+    for new in ["big?", "big!"] {
+        for macro_name in ["attr_accessor", "attr_reader"] {
+            let source =
+                format!("class Widget\n  {macro_name} :size\n  def a; @size + 1; end\nend\n");
+            let dir = fixture(&source);
+            let out = rename_in(dir.path(), "Widget#size", new);
+            assert_eq!(out.status.code(), Some(5), "{new}: {}", stderr(&out));
+            assert_eq!(read(&dir, "fixture.rb"), source, "nothing is written");
+            assert!(stderr(&out).contains("attr_*"), "{}", stderr(&out));
+        }
+    }
+    let dir = fixture("class Widget\n  def size; 1; end\nend\n");
+    let out = rename_in(dir.path(), "Widget#size", "big?");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(read(&dir, "fixture.rb").contains("def big?; 1; end"));
+}
+
 /// D129. A bare `**` forwards on disk what the pattern's `**` matched, in
 /// source order, and a template sigil `match:` lacks is a rule error (exit 3).
 #[test]

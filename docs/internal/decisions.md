@@ -4943,6 +4943,12 @@ includer's `@size`, or a subclass's, is refused as neither movable nor leavable,
 `@dimension` as a merge (`Hierarchy::includes`). For such a rename only, the walk down also learns a
 root module's includers, so a subclass whose file names only the includer is seen.
 
+*Amended: a rename no `attr_*` can spell is refused at the macro.* `-r 'big?'` wrote `attr_accessor
+:big?` (NameError at load) and, having no `@big?` to write, skipped the variable without a word.
+The macro rules carry the rename (`Constraint::renames_attr`), and a macro whose new name does not
+end in an identifier character refuses the rename (exit 5) the way a half-moved operator assignment
+does. A `def` renamed to `big?` is unaffected; refusing at load would have vetoed it.
+
 ## D150 - `prefix:` reads a string literal's value, or does not match
 
 **Decided.** A predicate for policy rules about string targets -- `mock.patch("our_pkg.x")`,
