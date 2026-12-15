@@ -1062,9 +1062,7 @@ impl MethodRename {
         // is a second method the caller did not ask about, and moving its call
         // sites would break the rename that works today.
         //
-        // Instance side only: an `attr_accessor` in a `class << self` body is not
-        // collected as a macro writer, so a `.` rename has nothing to gate on and
-        // the rule would be dead weight.
+        // A `.` rename gates the same way on an `attr_accessor` in `class << self`.
         // `$R.suspended? = $V` is a syntax error, and a pattern that does not
         // parse fails the whole run at `Engine::new` -- so a predicate rename
         // died at exit 3 until this gate existed. Only a plain identifier can
@@ -1073,7 +1071,7 @@ impl MethodRename {
             .chars()
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if class.is_some() && kind == Kind::Instance && can_take_a_writer {
+        if class.is_some() && can_take_a_writer {
             let mut constraints = receiver();
             if let Some(c) = constraints.get_mut("$R") {
                 c.macro_writer = Some(name.to_string());
@@ -1113,7 +1111,8 @@ impl MethodRename {
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
-            if new_is_a_variable {
+            // A class's own variable is not carried (`engine::class_ivar_conflict`).
+            if new_is_a_variable && kind == Kind::Instance {
                 let scope = Scope {
                     backing: Some(Backing {
                         name: name.to_string(),

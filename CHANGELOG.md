@@ -132,6 +132,11 @@ checks every Ruby rewrite against the whole file before writing it.
   refuses the rename.
   A hand-written `def size` leaves `@size` alone. If you renamed an `attr_*` with 0.7.0, search
   the class and its subclasses for `@` followed by the old name.
+- **A `class << self` `attr_accessor` rename carries its writer calls.** `Widget.size` renamed
+  to `dimension` left `Widget.size = 3` and `self.size = 2` unrenamed and unreported, so loading
+  the result raised NoMethodError; `Widget.size += 1` was residue. All three now move, as
+  `w.size = 3` does for an instance `attr_accessor`. If you renamed one with 0.7.0, search for
+  `.` and the old name followed by `=`.
 - **An `attr_*` rename to a name ending in `?` or `!` is refused** (exit 5, nothing written).
   `-r 'big?'` wrote `attr_accessor :big?`, which raises NameError when the class loads, at exit
   0. A `def` renamed to such a name is renamed as before.

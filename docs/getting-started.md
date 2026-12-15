@@ -226,7 +226,9 @@ definition is still reported rather than moved.
 `attr_accessor :label` defines `label` **and** `label=` from one symbol, so
 renaming it to `caption` renames both — and the rename carries the `w.label = 1`
 call sites with it. A hand-written `def label=` is a separate method: the rename
-leaves it, and its callers, exactly where they are.
+leaves it, and its callers, exactly where they are. An `attr_accessor` in
+`class << self`, renamed as `Widget.label`, carries `Widget.label = 1` and
+`self.label = 1` the same way.
 
 An operator assignment — `w.label += 1`, `||=`, `&&=` — calls `label` and
 `label=` at once, so it moves with an `attr_accessor` rename. Where only the

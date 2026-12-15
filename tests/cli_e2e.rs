@@ -5914,6 +5914,30 @@ fn a_singleton_attr_rename_refuses_where_it_cannot_place_the_variable() {
     }
 }
 
+/// A `class << self` `attr_accessor` defines the class's writer too, so its
+/// rename carries `Widget.size = 3` and `self.size = 2` as the instance side
+/// carries `w.size = 3`; a hand-written `def self.size=` keeps its callers.
+#[test]
+fn a_singleton_attr_rename_carries_the_writer_call_sites() {
+    let widget = "class Widget\n  class << self\n    attr_accessor :size\n  end\n  \
+                  def self.setup; self.size = 2; end\nend\n";
+    let user = "Widget.size = 3\nWidget.size += 1\np Widget.size\n";
+    let dir = files(&[("widget.rb", widget), ("user.rb", user)]);
+    let out = rename_in(dir.path(), "Widget.size", "dimension");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(read(&dir, "widget.rb").contains("self.dimension = 2"));
+    assert_eq!(
+        read(&dir, "user.rb"),
+        "Widget.dimension = 3\nWidget.dimension += 1\np Widget.dimension\n"
+    );
+
+    let widget = "class Widget\n  def self.size=(v); end\n  def self.size; end\nend\n";
+    let dir = files(&[("widget.rb", widget), ("user.rb", "Widget.size = 3\n")]);
+    let out = rename_in(dir.path(), "Widget.size", "dimension");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir, "user.rb"), "Widget.size = 3\n");
+}
+
 /// A block sent to the anchor class from outside it runs as the class or its
 /// instances, where rwr cannot carry the variable.
 #[test]

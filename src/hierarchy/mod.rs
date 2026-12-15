@@ -79,6 +79,9 @@ pub(crate) struct Hierarchy {
     /// Names an `attr_*` in each class's `class << self` declares: each reads
     /// or writes the class object's variable of that name.
     singleton_attrs: HashMap<String, HashSet<String>>,
+    /// The subset of `singleton_attrs` an `attr_accessor` / `attr_writer`
+    /// declares, so that `Widget.name = v` is the macro's writer.
+    singleton_writers: HashMap<String, HashSet<String>>,
     /// `Alias = Account` -- another name for the same class.
     ///
     /// A constant alias is not inheritance and not a mixin: it is the *same*
@@ -156,6 +159,8 @@ struct Collected {
     /// `(class body, name)` for every symbol an `attr_*` in `class << self`
     /// declares.
     singleton_attrs: Vec<(Ref, String)>,
+    /// The subset of `singleton_attrs` that declares a writer.
+    singleton_writers: Vec<(Ref, String)>,
 }
 
 impl Collected {
@@ -172,6 +177,7 @@ impl Collected {
         self.macro_writers.extend(other.macro_writers);
         self.macro_attrs.extend(other.macro_attrs);
         self.singleton_attrs.extend(other.singleton_attrs);
+        self.singleton_writers.extend(other.singleton_writers);
     }
 
     /// Every constant name this file saw, declared or referred to.
@@ -441,12 +447,15 @@ fn links(root: &Node<'_>) -> Collected {
                 out.macro_attrs.push((host(), name));
             }
         } else if let Some(host) = &here {
+            let host = || Ref {
+                written: host.clone(),
+                enclosing: None,
+            };
             for name in macro_names(&node, ATTR_MACROS) {
-                let host = Ref {
-                    written: host.clone(),
-                    enclosing: None,
-                };
-                out.singleton_attrs.push((host, name));
+                out.singleton_attrs.push((host(), name));
+            }
+            for name in macro_names(&node, WRITER_MACROS) {
+                out.singleton_writers.push((host(), name));
             }
         }
         let in_block = match node {
@@ -872,6 +881,12 @@ impl Hierarchy {
                 .or_default()
                 .insert(name.clone());
         }
+        for (host, name) in &all.singleton_writers {
+            h.singleton_writers
+                .entry(h.resolve(host))
+                .or_default()
+                .insert(name.clone());
+        }
         h.self_extended = all
             .self_extended
             .iter()
@@ -939,6 +954,15 @@ impl Hierarchy {
             names.contains(name)
                 && (self.descends_from(class, host) || self.may_rename_into(host, class))
         })
+    }
+
+    /// Whether the class object `class` gets a writer for `name` from an
+    /// `attr_accessor` / `attr_writer` in its own or an ancestor's
+    /// `class << self` -- [`macro_writer`](Self::macro_writer) for `Widget.name = v`.
+    pub(crate) fn singleton_macro_writer(&self, class: &str, name: &str) -> bool {
+        self.singleton_writers
+            .iter()
+            .any(|(host, names)| names.contains(name) && self.descends_from(class, host))
     }
 
     /// Whether a rename anchored on `class` moves an `attr_*` declaring `name`

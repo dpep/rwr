@@ -1324,7 +1324,11 @@ pub(crate) fn verdict(
             // macro as the reader, so that the edit renaming one has already
             // renamed the other. Two hand-written `def`s are two methods.
             if let Some(name) = &constraint.macro_writer
-                && !hierarchy.macro_writer(got, name)
+                && !(if resolved.is_instance() {
+                    hierarchy.macro_writer(got, name)
+                } else {
+                    hierarchy.singleton_macro_writer(got, name)
+                })
             {
                 return Verdict::BadBinding {
                     capture: short.clone(),
